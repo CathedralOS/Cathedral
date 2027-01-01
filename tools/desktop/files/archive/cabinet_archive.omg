@@ -23,7 +23,7 @@ public machine reference(
 {
     let at: u64 = base(realm);
     |snapshot|::put(root, at +| 16, c.role, 0);
-    transition c.revision > 0 {
+    match c.revision > 0 {
         true -> {
             mutable page: |snapshot|::Image;
             pack(@mutable page, c, realm, |snapshot|::word(root, 16));
@@ -32,7 +32,7 @@ public machine reference(
             |snapshot|::put(root, at +| 8, sum, 0);
         },
         false -> {}
-    }
+    };
 }
 
 // Resolve only after the same generation's package bank passed validation.
@@ -47,7 +47,8 @@ public machine handler(
 {
     let role: u64 = |snapshot|::word(root, base(realm) +| 16);
     let slot: u64 = role -| 5;
-    transition role >= 5 && slot < 2 && |explorer|::compatible(@shelf.items[slot]) {
+    let condition: bool8 = role >= 5 && slot < 2 && |explorer|::compatible(@shelf.items[slot]);
+    transition condition {
         true -> (role),
         false -> (0)
     }
@@ -70,6 +71,7 @@ public machine pack(
     transition {
         _ -> entries(page, c, 0)
     }
+
     machine entries(
         page: @mutable |snapshot|::Image,
         c: @|cabinet|::Cabinet,
@@ -77,7 +79,7 @@ public machine pack(
     )
         terminates?
     {
-        transition i < 32 {
+        match i < 32 {
             true -> {
                 let at: u64 = 64 + i * 320;
                 let e: |cabinet|::Entry = c.items[i];
@@ -102,12 +104,12 @@ public machine pack(
                     },
                     false -> {}
                 };
-                transition {
+                match {
                     _ -> entries(page, c, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -116,36 +118,36 @@ public machine restore(
     page: @|snapshot|::Image,
     root: @|snapshot|::Image,
     realm: u64
-) -> bool
+) -> bool8
     terminates?
 {
     let at: u64 = base(realm);
     let expected: u64 = |snapshot|::word(root, at +| 8);
     mutable restored: |cabinet|::Cabinet;
     restored.revision = |snapshot|::word(root, at);
-    transition realm < 9 && restored.revision > 0 && |snapshot|::word(page, 0) == MAGIC && |snapshot|::word(page, 8) == realm && |snapshot|::word(page, 16) == |snapshot|::word(
-            root,
-            16
-        ) && |snapshot|::word(page, 24) == restored.revision && |snapshot|::checksum(page, 0, |snapshot|::FNV_OFFSET_BASIS) == expected && decode(
-            @mutable restored,
+    let outcome: bool8 = match realm < 9 && restored.revision > 0 && |snapshot|::word(page, 0) == MAGIC && |snapshot|::word(page, 8) == realm
+            && |snapshot|::word(page, 16) == |snapshot|::word(root, 16) && |snapshot|::word(page, 24) == restored.revision && |snapshot|::checksum(
             page,
-            0
-        ) && |cabinet|::valid(@restored) {
+            0,
+            |snapshot|::FNV_OFFSET_BASIS
+        ) == expected && decode(@mutable restored, page, 0) && |cabinet|::valid(@restored) {
         true -> {
             $c = restored;
             true
         },
         false -> (false)
-    }
+    };
+    outcome
+
     machine decode(
         c: @mutable |cabinet|::Cabinet,
         page: @|snapshot|::Image,
         i: u64
-    ) -> bool
+    ) -> bool8
         terminates?
     {
         let at: u64 = 64 +| i *| 320;
-        transition {
+        let outcome: bool8 = match {
             i >= 32 -> (true),
             |snapshot|::word(page, at) == 0 -> decode(c, page, i +| 1),
             _ -> {
@@ -157,18 +159,19 @@ public machine restore(
                 e.executable = kind == 2;
                 e.length = |snapshot|::word(page, at +| 24);
                 e.record.length = |snapshot|::word(page, at +| 56);
-                transition kind <= 2 && e.length <= 24 && e.record.length <= 244 {
+                match kind <= 2 && e.length <= 24 && e.record.length <= 244 {
                     true -> {
                         |snapshot|::copy_out(page, at +| 32, @mutable e.name[..], e.length, 0);
                         |snapshot|::copy_out(page, at +| 64, @mutable e.record.bytes[..], e.record.length, 0);
                         c.items[i] = e;
-                        transition {
+                        match {
                             _ -> decode(c, page, i + 1)
                         }
                     },
                     false -> (false)
                 }
             }
-        }
+        };
+        outcome
     }
 }

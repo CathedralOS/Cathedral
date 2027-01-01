@@ -15,11 +15,11 @@ use protocol.omg;
 use storage/provider.omg;
 
 public data Watchdog [copy] {
-    replacing: bool;
-    has_pending: bool;
+    replacing: bool8;
+    has_pending: bool8;
     pending_deadline: u64;
     next_probe: u64;
-    offline: bool;
+    offline: bool8;
     restarts: u64;
 }
 
@@ -34,7 +34,7 @@ public machine manual_start(
 
 public machine allow_restart(
     watch: @mutable Watchdog
-) -> bool
+) -> bool8
     reaches none
 {
     watch.has_pending = false;
@@ -45,7 +45,7 @@ public machine allow_restart(
 
     machine mark_offline(
         watch: @mutable Watchdog
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         watch.offline = true;
@@ -54,7 +54,7 @@ public machine allow_restart(
 
     machine consume_restart(
         watch: @mutable Watchdog
-    ) -> bool
+    ) -> bool8
         requires watch.restarts < |protocol|::MAX_RESTARTS
         reaches none
     {
@@ -499,11 +499,12 @@ public machine supervise(
         blocks?
         terminates?
     {
-        transition {
+        let outcome: u64 = match {
             watch.has_pending -> blocks? poll_pending_probe(gate, clock, session_peer, prov, watch, probe, now),
             |time|::reached(now, watch.next_probe) -> blocks? start_probe(gate, clock, session_peer, prov, watch, probe, now),
             _ -> (0u64)
-        }
+        };
+        outcome
     }
 
     machine poll_pending_probe(
@@ -550,7 +551,8 @@ public machine supervise(
         blocks?
         terminates?
     {
-        transition |time|::reached(now, watch.pending_deadline) {
+        let condition: bool8 = |time|::reached(now, watch.pending_deadline);
+        transition condition {
             true -> blocks? handle_failure(gate, clock, session_peer, prov, watch, probe, false),
             _ -> (0u64)
         }
@@ -585,7 +587,7 @@ public machine supervise(
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
-        dead: bool
+        dead: bool8
     ) -> u64
         reaches none
         blocks?
@@ -602,7 +604,7 @@ public machine supervise(
 
     machine log_stalled_if_alive(
         gate: @|kernel|::Gate,
-        dead: bool
+        dead: bool8
     )
         reaches none
     {
@@ -649,6 +651,7 @@ public machine supervise(
                 _ -> done()
             }
         }
+
         machine put(
             out: @mutable [u8; 66],
             msg: @[u8; 64],
@@ -661,6 +664,7 @@ public machine supervise(
             out[i] = msg[i];
             copy_64(out, msg, i + 1u64)
         }
+
         machine done()
             reaches none
         {
@@ -678,7 +682,8 @@ public machine supervise(
         blocks?
         terminates?
     {
-        transition allow_restart(watch) {
+        let condition: bool8 = allow_restart(watch);
+        transition condition {
             true -> blocks? replacement_begin(gate, clock, prov, watch, probe),
             _ -> log_exhausted(gate)
         }

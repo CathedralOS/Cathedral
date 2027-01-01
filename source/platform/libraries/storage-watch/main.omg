@@ -51,6 +51,7 @@ public machine open(
         true -> blocks? fund(gate, peer, clock, request, ring),
         _ -> error_reply(|kernel|::INVALID_ARGUMENT)
     }
+
     machine fund(
         gate: @|kernel|::Gate,
         peer: @mutable |conn|::Peer,
@@ -68,6 +69,7 @@ public machine open(
             _ -> error_reply(page)
         }
     }
+
     machine transfer(
         gate: @|kernel|::Gate,
         peer: @mutable |conn|::Peer,
@@ -81,7 +83,7 @@ public machine open(
         terminates?
     {
         let reply: |call|::CallReply = blocks? |call|::exchange_backing(gate, peer, clock, request, page);
-        transition reply {
+        let outcome: [u64; 8] = match reply {
             |call|::CallReply::Object { frame, object } -> blocks? accept(gate, ring, frame, object, request[4]),
             |call|::CallReply::Received { frame, notification } -> {
                 match notification != 0u64 {
@@ -97,8 +99,10 @@ public machine open(
                 error_reply(|kernel|::IO_ERROR)
             },
             |call|::CallReply::Failed { code } -> error_reply(code)
-        }
+        };
+        outcome
     }
+
     machine refused(
         frame: |conn|::Frame
     ) -> [u64; 8]
@@ -109,6 +113,7 @@ public machine open(
             _ -> error_reply(|kernel|::IO_ERROR)
         }
     }
+
     machine accept(
         gate: @|kernel|::Gate,
         ring: @mutable Ring,
@@ -119,12 +124,14 @@ public machine open(
         reaches none
         blocks?
     {
-        transition frame.bytes == 64u64 && frame.attachment == |mailbox|::SHARED_READER && frame.payload[0] == 0u64 && frame.payload[1] != 0u64
-                && capacity >= 1u64 && capacity <= |watch|::MAX_LIVE_RING_SLOTS && frame.payload[4] == capacity && |kernel|::Kernel::memory_pages(gate, reader) == 1u64 {
+        let condition: bool8 = frame.bytes == 64u64 && frame.attachment == |mailbox|::SHARED_READER && frame.payload[0] == 0u64 && frame.payload[1] != 0u64
+            && capacity >= 1u64 && capacity <= |watch|::MAX_LIVE_RING_SLOTS && frame.payload[4] == capacity && |kernel|::Kernel::memory_pages(gate, reader) == 1u64;
+        transition condition {
             true -> opened(ring, frame, reader, capacity),
             _ -> blocks? discard(gate, reader)
         }
     }
+
     machine opened(
         ring: @mutable Ring,
         frame: |conn|::Frame,
@@ -138,6 +145,7 @@ public machine open(
         ring.capacity = capacity;
         frame.payload
     }
+
     machine discard(
         gate: @|kernel|::Gate,
         reader: u64
@@ -148,6 +156,7 @@ public machine open(
         _ = blocks? |kernel|::Kernel::memory_release(gate, reader);
         error_reply(|kernel|::IO_ERROR)
     }
+
     machine error_reply(
         status: u64
     ) -> [u64; 8]
@@ -190,6 +199,7 @@ public machine read(
         Snapshot::Ready { producer, head, flags, gap } -> blocks? visible(gate, ring.reader, ring.capacity, sequence, producer, head),
         _ -> (|watch|::WatchEventDecode::Invalid)
     }
+
     machine visible(
         gate: @|kernel|::Gate,
         reader: u64,
@@ -206,6 +216,7 @@ public machine read(
             _ -> (|watch|::WatchEventDecode::Invalid)
         }
     }
+
     machine fetch(
         gate: @|kernel|::Gate,
         reader: u64,

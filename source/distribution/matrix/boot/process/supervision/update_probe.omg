@@ -30,6 +30,7 @@ public machine step(
         true -> blocks? missing(gate, clock, peer, notice),
         _ -> blocks? observe(gate, clock, peer, notice, incarnation)
     }
+
     machine missing(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -41,9 +42,9 @@ public machine step(
         terminates?
     {
         let absent: |activation|::Notice = |activation|::Notice { slot: 3, request_id: 16, version: 2, object: 0 };
-        transition blocks? |activation|::submit(gate, peer, clock, absent) {
+        let outcome: Progress = match blocks? |activation|::submit(gate, peer, clock, absent) {
             |activation|::Submission::Failed { code } -> {
-                transition code == |kernel|::PEER_CLOSED {
+                match code == |kernel|::PEER_CLOSED {
                     true -> {
                         |diagnostic|::write_line(gate, "Cathedral probe: vacant slot reported update submission failure\n");
                         blocks? submit(gate, clock, peer, notice)
@@ -52,8 +53,10 @@ public machine step(
                 }
             },
             _ -> (Progress::Failed { code: |kernel|::IO_ERROR })
-        }
+        };
+        outcome
     }
+
     machine submit(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -64,14 +67,16 @@ public machine step(
         blocks?
         terminates?
     {
-        transition blocks? |activation|::submit(gate, peer, clock, notice) {
+        let outcome: Progress = match blocks? |activation|::submit(gate, peer, clock, notice) {
             |activation|::Submission::Failed { code } -> (Progress::Failed { code: code }),
             |activation|::Submission::Sent { incarnation } -> {
                 |diagnostic|::write_line(gate, "Cathedral probe: update submitted to user Matrix\n");
                 Progress::Waiting { incarnation: incarnation }
             }
-        }
+        };
+        outcome
     }
+
     machine observe(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -83,10 +88,10 @@ public machine step(
         blocks?
         terminates?
     {
-        transition blocks? |activation|::observe(gate, peer, clock, notice, incarnation) {
+        let outcome: Progress = match blocks? |activation|::observe(gate, peer, clock, notice, incarnation) {
             |control|::PacketResult::Failed { code } -> (Progress::Failed { code: code }),
             |control|::PacketResult::Ok { words } -> {
-                transition {
+                match {
                     words[1] == |matrix|::UPDATE_STATE_PENDING -> (Progress::Waiting { incarnation: incarnation }),
                     words[1] == |matrix|::UPDATE_STATE_DEFERRED && words[5] == 0 -> {
                         |diagnostic|::write_line(gate, "Cathedral probe: Notes deferred update with draft intact\n");
@@ -95,6 +100,7 @@ public machine step(
                     _ -> (Progress::Failed { code: |kernel|::IO_ERROR })
                 }
             }
-        }
+        };
+        outcome
     }
 }

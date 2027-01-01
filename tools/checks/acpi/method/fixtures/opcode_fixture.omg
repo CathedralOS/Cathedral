@@ -21,15 +21,16 @@ machine result_matches(
     state: @|program|::Program,
     result: |engine|::ExecutionResult,
     expected: ExpectedResult
-) -> bool {
-    transition expected {
+) -> bool8 {
+    let outcome: bool8 = match expected {
         ExpectedResult::Integer { number } -> |methods|::number(result, number),
         ExpectedResult::String { length, bytes } ->
             match length <= 256 {
                 true -> |objects|::bytes(state, result, |byte_storage|::ByteKind::String, @bytes[0..length]),
                 false -> false
             }
-    }
+    };
+    outcome
 }
 
 // MethodOp, self-inclusive PkgLength, MAIN, MethodFlags, then the supplied opcodes.
@@ -38,11 +39,11 @@ machine wrap(
     body: @[u8],
     output: @mutable [u8; 1024]
 ) -> u64 {
-    transition body.length <= 1016 {
+    let outcome: u64 = match body.length <= 1016 {
         false -> 0,
         true -> {
             let length: |lengths|::Encoding = |lengths|::encode(body.length + 5);
-            transition length.count == 1 || length.count == 2 {
+            match length.count == 1 || length.count == 2 {
                 false -> 0,
                 true -> {
                     let name: u64 = 1 + length.count;
@@ -59,8 +60,10 @@ machine wrap(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine copy(
     body: @[u8],
     output: @mutable [u8; 1024],
@@ -70,37 +73,41 @@ machine copy(
     requires start <= 8 && at <= 1016
     terminates by 1016 - at
 {
-    transition at < body.length && at < 1016 {
+    match at < body.length && at < 1016 {
         true -> {
             output[start + at] = body[at];
             copy(body, output, start, at + 1)
         },
         false -> {}
-    }
+    };
 }
+
 machine run(
     body: @[u8],
     size: |integers|::IntegerSize,
     expected: ExpectedResult
-) -> bool {
+) -> bool8 {
     mutable output: [u8; 1024];
     let count: u64 = wrap(body, @mutable output);
-    transition count > 0 && count <= 1024 {
+    let dispatch_result: bool8 = match count > 0 && count <= 1024 {
         false -> false,
         true -> {
             mutable loaded: |init|::Initialized = |fixture|::load(@output[0..count], size);
             let result: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x4e49414d);
             loaded.outcome in |init|::InitializationOutcome::Loaded && result_matches(@loaded.program, result, expected)
         }
-    }
+    };
+    dispatch_result
 }
+
 public machine check(
     stray: @[u8]
-) -> bool {
+) -> bool8 {
     |lengths|::check() && limits() && width(stray, |integers|::IntegerSize::FourBytes) && width(stray, |integers|::IntegerSize::EightBytes)
 }
+
 machine limits(
-) -> bool {
+) -> bool8 {
     mutable body: [u8; 1017];
     mutable output: [u8; 1024];
     body[1015] = 0xa3;
@@ -108,10 +115,11 @@ machine limits(
         && output[2] == 4 && output[3] == 0x4d && wrap(@body[0..1016], @mutable output) == 1024 && output[1] == 0x4f && output[2] == 63 && output[1023] == 0xa3
         && wrap(@body[..], @mutable output) == 0 && output[1023] == 0xa3
 }
+
 machine width(
     stray: @[u8],
     size: |integers|::IntegerSize
-) -> bool {
+) -> bool8 {
     let zero: ExpectedResult = ExpectedResult::Integer { number: 0 };
     mutable string: [u8; 256];
     string[0] = 0x30;

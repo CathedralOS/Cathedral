@@ -7,13 +7,15 @@ public data Result [copy] {
     case Failure(status: |status|::Status);
     case Checksum(value: u32);
 }
+
 public machine calculate_crc32(
     bytes: @[u8]
 ) -> Result {
-    transition bytes.length == 0 {
+    let outcome: Result = match bytes.length == 0 {
         true -> Result::Failure { status: |status|::STATUS_INVALID_PARAMETER },
         false -> Result::Checksum { value: checksum(bytes, false) }
-    }
+    };
+    outcome
 }
 
 // Compute over exactly HeaderSize bytes with the CRC32 field logically zero.
@@ -21,35 +23,37 @@ public machine calculate_crc32(
 public machine table_crc(
     bytes: @[u8]
 ) -> Result {
-    transition bytes.length >= 24 {
+    let outcome: Result = match bytes.length >= 24 {
         false -> Result::Failure { status: |status|::STATUS_INVALID_PARAMETER },
         true -> {
             let size: u64 = (bytes[12] as u64) | ((bytes[13] as u64) << 8) | ((bytes[14] as u64) << 16) | ((bytes[15] as u64) << 24);
-            transition size >= 24 && size <= bytes.length {
+            match size >= 24 && size <= bytes.length {
                 true -> Result::Checksum { value: checksum(@bytes[0..size], true) },
                 false -> Result::Failure { status: |status|::STATUS_INVALID_PARAMETER }
             }
         }
-    }
+    };
+    outcome
 }
 
 public machine table_matches(
     bytes: @[u8]
-) -> bool {
-    transition table_crc(bytes) {
+) -> bool8 {
+    let outcome: bool8 = match table_crc(bytes) {
         Result::Failure { .. } -> false,
         Result::Checksum { value } ->
             match bytes.length >= 24 {
                 true -> value == ((bytes[16] as u32) | ((bytes[17] as u32) << 8) | ((bytes[18] as u32) << 16) | ((bytes[19] as u32) << 24)),
                 false -> false
             }
-    }
+    };
+    outcome
 }
 
 public machine seal_table(
     bytes: @mutable [u8]
-) -> bool {
-    transition table_crc(bytes) {
+) -> bool8 {
+    let outcome: bool8 = match table_crc(bytes) {
         Result::Failure { .. } -> false,
         Result::Checksum { value } ->
             match bytes.length >= 24 {
@@ -62,16 +66,18 @@ public machine seal_table(
                 },
                 false -> false
             }
-    }
+    };
+    outcome
 }
 
 machine checksum(
     bytes: @[u8],
-    table: bool
+    table: bool8
 ) -> u32 {
     let polynomial: u32 = reflect(|tables|::TABLE_CRC32_POLYNOMIAL, 0, 32);
     scan(bytes, table, polynomial, 0, 0xffffffff)
 }
+
 machine reflect(
     value: u32,
     result: u32,
@@ -84,9 +90,10 @@ machine reflect(
         false -> result
     }
 }
+
 machine scan(
     bytes: @[u8],
-    table: bool,
+    table: bool8,
     polynomial: u32,
     at: u64,
     crc: u32
@@ -94,7 +101,7 @@ machine scan(
     requires at <= bytes.length
     terminates by bytes.length - at
 {
-    transition at < bytes.length {
+    let outcome: u32 = match at < bytes.length {
         true -> {
             let octet: u8 = match table && at >= 16 && at < 20 {
                 true -> 0,
@@ -103,8 +110,10 @@ machine scan(
             scan(bytes, table, polynomial, at + 1, octet_crc(crc ^ (octet as u32), polynomial, 8))
         },
         false -> crc ^ 0xffffffff
-    }
+    };
+    outcome
 }
+
 machine octet_crc(
     crc: u32,
     polynomial: u32,
@@ -112,7 +121,7 @@ machine octet_crc(
 ) -> u32
     terminates by left
 {
-    transition left > 0 {
+    let outcome: u32 = match left > 0 {
         true -> {
             let reduce: u32 = match (crc & 1) == 1 {
                 true -> polynomial,
@@ -121,5 +130,6 @@ machine octet_crc(
             octet_crc((crc >> 1) ^ reduce, polynomial, left - 1)
         },
         false -> crc
-    }
+    };
+    outcome
 }

@@ -8,7 +8,7 @@ use {omega}/language/core/math/nat.omg;
 public data Object {
     serial: u64;
     pages: u64;
-    frozen: bool;
+    frozen: bool8;
     pending: u64;
     destination: u64;
 }
@@ -26,12 +26,12 @@ public machine handle(
     m: @mutable |cpu|::Cpu,
     o: @mutable Object,
     tx: u64
-) -> bool {
+) -> bool8 {
     let op: u64 = m.regs[0];
     let a: u64 = m.regs[7];
     let b: u64 = m.regs[6];
     let name: u64 = o.serial +| 32;
-    transition {
+    let outcome: bool8 = match {
         m.status != |cpu|::TRAP || m.regs[2] != 0 -> (false),
         op == |user|::MEMORY_ALLOCATE && b == 0 && o.pages == 0 && a > 0 && a <= 16 && o.serial < 0x7fffffffffffff00 -> {
             o.serial = o.serial +| 1;
@@ -39,7 +39,7 @@ public machine handle(
             o.frozen = false;
             |cpu|::reset_buffer(m);
             m.block = a *| 4096;
-            transition {
+            match {
                 _ -> |execute|::reply(m, name +| 1)
             }
         },
@@ -48,7 +48,7 @@ public machine handle(
         op == |user|::IPC_SEND_MEMORY && a == tx && o.frozen && o.pending == 0 && |cpu|::permits(m, b, 24, |cpu|::READ) && |cpu|::input(m, b, 8) == 8 && |cpu|::input(m, b +| 8, 8) == name && |cpu|::input(m, b +| 16, 8) != 0 -> {
             o.destination = tx;
             o.pending = |cpu|::input(m, b +| 16, 8);
-            transition {
+            match {
                 _ -> |execute|::reply(m, 8)
             }
         },
@@ -58,7 +58,7 @@ public machine handle(
         op == |user|::MEMORY_FREEZE && !o.frozen -> {
             o.frozen = true;
             m.block = 0;
-            transition {
+            match {
                 _ -> |execute|::reply(m, 0)
             }
         },
@@ -67,12 +67,13 @@ public machine handle(
             m.block = 0;
             o.pages = 0;
             o.frozen = false;
-            transition {
+            match {
                 _ -> |execute|::reply(m, 0)
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
 
 public machine retain(
@@ -80,11 +81,11 @@ public machine retain(
     m: @|cpu|::Cpu,
     o: @Object,
     frame: @[u64; 8]
-) -> bool {
+) -> bool8 {
     let width: u64 = frame[5];
     let height: u64 = frame[6];
     let total: u64 = width *| height;
-    transition o.frozen && o.pending != 0 && width > 0 && height > 0 && width == frame[7] && total <= PIXELS && total *| 4 <= o.pages *| 4096 {
+    let outcome: bool8 = match o.frozen && o.pending != 0 && width > 0 && height > 0 && width == frame[7] && total <= PIXELS && total *| 4 <= o.pages *| 4096 {
         true -> {
             layer.x = frame[3];
             layer.y = frame[4];
@@ -94,7 +95,9 @@ public machine retain(
             true
         },
         false -> (false)
-    }
+    };
+    outcome
+
     machine copy(
         layer: @mutable Layer,
         m: @|cpu|::Cpu,
@@ -103,14 +106,14 @@ public machine retain(
     )
         terminates by i -> |nat|::Nat::IncreasingTo(PIXELS)
     {
-        transition i < PIXELS && i < total {
+        match i < PIXELS && i < total {
             true -> {
                 layer.pixels[i] = |cpu|::pixel(m, i);
-                transition {
+                match {
                     _ -> copy(layer, m, total, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }

@@ -20,38 +20,43 @@ public data Location [copy] {
 
 public machine supports(
     space: |regions|::Space
-) -> bool {
+) -> bool8 {
     space in |regions|::Space::SystemMemory || space in |regions|::Space::SystemIO || space in |regions|::Space::EmbeddedControl
 }
+
 public machine locate(
     state: @|program|::Program,
     object: u64
 ) -> Location {
-    transition |region_field|::resolve(state, object) {
+    let outcome: Location = match |region_field|::resolve(state, object) {
         |region_field|::Binding::InvalidState -> Location::InvalidState,
         |region_field|::Binding::UnsupportedField -> Location::UnsupportedField,
         |region_field|::Binding::Bound { region_object, region, kind, field } -> describe(region, kind, @field, state.initial_size)
-    }
+    };
+    outcome
 }
+
 public machine describe(
     region: |regions|::Descriptor,
     kind: |field_model|::DeclarationKind,
     field: @|field_model|::Field,
     size: |integers|::IntegerSize
 ) -> Location {
-    transition {
+    let outcome: Location = match {
         !supports(region.space) -> Location::UnsupportedField,
         kind != |field_model|::DeclarationKind::Field -> Location::Geometry { error: |fields|::Error::UnsupportedKind },
         _ -> transfer(region, field, size)
-    }
+    };
+    outcome
 }
+
 // Normal Fields and the payload of a selected BankField share the region transfer.
 public machine transfer(
     region: |regions|::Descriptor,
     field: @|field_model|::Field,
     size: |integers|::IntegerSize
 ) -> Location {
-    transition {
+    let outcome: Location = match {
         !supports(region.space) -> Location::UnsupportedField,
         region.space in |regions|::Space::EmbeddedControl && field.access.kind != |field_model|::AccessType::Byte -> Location::UnsupportedWidth,
         _ ->
@@ -59,13 +64,15 @@ public machine transfer(
                 |fields|::PlanResult::Failure { error } -> Location::Geometry { error: error },
                 |fields|::PlanResult::Ready { plan } -> address(region, plan)
             }
-    }
+    };
+    outcome
 }
+
 machine address(
     region: |regions|::Descriptor,
     plan: |fields|::Plan
 ) -> Location {
-    let io: bool = region.space in |regions|::Space::SystemIO;
+    let io: bool8 = region.space in |regions|::Space::SystemIO;
     let maximum: u64 = match region.space {
         |regions|::Space::EmbeddedControl -> 0xff,
         |regions|::Space::SystemIO -> 0xffff,
@@ -75,7 +82,7 @@ machine address(
     let length: u64 = region.length;
     let start: u64 = plan.start;
     let end: u64 = plan.end;
-    transition {
+    let outcome: Location = match {
         start >= end || end > length || length == 0 || end == 0 -> Location::InvalidState,
         base > maximum || length - 1 > maximum - base -> Location::OutsideSpace,
         io && plan.width == 8 -> Location::UnsupportedWidth,
@@ -93,5 +100,6 @@ machine address(
                 false -> Location::OutsideSpace
             }
         }
-    }
+    };
+    outcome
 }

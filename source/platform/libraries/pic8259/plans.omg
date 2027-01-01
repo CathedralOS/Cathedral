@@ -40,19 +40,22 @@ public data PicEoiPlan {
 // Local validation: generic hardware geometry, not Cathedral vector admission.
 public machine pic_offset_valid(
     offset: u8
-) -> bool {
+) -> bool8 {
     (offset & 7) == 0
 }
+
 public machine pic_offsets_valid(
     offsets: PicOffsets
-) -> bool {
+) -> bool8 {
     pic_offset_valid(offsets.master) && pic_offset_valid(offsets.slave) && offsets.master != offsets.slave
 }
+
 public machine pic_contiguous_valid(
     primary_offset: u8
-) -> bool {
+) -> bool8 {
     pic_offset_valid(primary_offset) && primary_offset <= 240
 }
+
 public machine pic_contiguous_offsets(
     primary_offset: u8
 ) -> PicOffsets
@@ -60,19 +63,21 @@ public machine pic_contiguous_offsets(
 {
     PicOffsets { master: primary_offset, slave: primary_offset + 8 }
 }
+
 // Upstream computes offset+8 in u8; widen to represent the exclusive bound256.
 // Reject a truncated final range for malformed offsets249..255, rather than
 // reproducing build-profile-dependent Rust overflow behavior.
 public machine pic_handles_interrupt(
     offset: u8,
     interrupt_id: u8
-) -> bool {
+) -> bool8 {
     offset <= 248 && offset <= interrupt_id && (interrupt_id as u16) < (offset as u16) + 8
 }
+
 public machine pic_chain_handles_interrupt(
     offsets: PicOffsets,
     interrupt_id: u8
-) -> bool {
+) -> bool8 {
     pic_handles_interrupt(offsets.master, interrupt_id) || pic_handles_interrupt(offsets.slave, interrupt_id)
 }
 
@@ -121,6 +126,7 @@ public machine pic_initialization_plan(
         delayed_write_count: 8
     }
 }
+
 public machine pic_read_masks_plan(
 ) -> PicMaskReadPlan {
     PicMaskReadPlan {
@@ -128,6 +134,7 @@ public machine pic_read_masks_plan(
         slave_port: |pic_8259|::PIC_SLAVE_DATA_PORT
     }
 }
+
 public machine pic_write_masks_plan(
     masks: PicMasks
 ) -> PicMaskWritePlan {
@@ -136,20 +143,24 @@ public machine pic_write_masks_plan(
         slave: PicWrite { port: |pic_8259|::PIC_SLAVE_DATA_PORT, value: masks.slave }
     }
 }
+
 public machine pic_disable_plan(
 ) -> PicMaskWritePlan {
     pic_write_masks_plan(PicMasks { master: |pic_8259|::OCW1_MASK_ALL, slave: |pic_8259|::OCW1_MASK_ALL })
 }
+
 // Slave first, then master; unrelated vectors produce no writes. This only
 // routes ordinary real interrupts, and does not detect spurious IRQ7/IRQ15.
 public machine pic_eoi_plan(
     offsets: PicOffsets,
     interrupt_id: u8
 ) -> PicEoiPlan {
-    transition pic_handles_interrupt(offsets.slave, interrupt_id) {
+    let condition: bool8 = pic_handles_interrupt(offsets.slave, interrupt_id);
+    transition condition {
         true -> slave(),
         _ -> master_or_none(offsets.master, interrupt_id)
     }
+
     machine slave(
     ) -> PicEoiPlan {
         mutable writes: [PicWrite; 2];
@@ -163,15 +174,18 @@ public machine pic_eoi_plan(
         };
         PicEoiPlan { writes: writes, count: 2 }
     }
+
     machine master_or_none(
         master_offset: u8,
         vector: u8
     ) -> PicEoiPlan {
-        transition pic_handles_interrupt(master_offset, vector) {
+        let condition: bool8 = pic_handles_interrupt(master_offset, vector);
+        transition condition {
             true -> master(),
             _ -> none()
         }
     }
+
     machine master(
     ) -> PicEoiPlan {
         mutable writes: [PicWrite; 2];
@@ -181,6 +195,7 @@ public machine pic_eoi_plan(
         };
         PicEoiPlan { writes: writes, count: 1 }
     }
+
     machine none(
     ) -> PicEoiPlan {
         let writes: [PicWrite; 2];

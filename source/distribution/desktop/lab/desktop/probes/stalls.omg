@@ -16,7 +16,7 @@ use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
 
 public data Source {
-    admitted: bool;
+    admitted: bool8;
     peer: |conn|::Peer;
 }
 
@@ -37,6 +37,7 @@ machine source_request(
         |call|::CallReply::Endpoint { frame, endpoint } -> close_ep(gate, endpoint),
         |call|::CallReply::Failed { code } -> (|control|::PacketResult::Failed { code: code })
     }
+
     machine check_plain(
         gate: @|kernel|::Gate,
         frame: |conn|::Frame,
@@ -49,6 +50,7 @@ machine source_request(
             _ -> drop_notify(gate, notification)
         }
     }
+
     machine drop_notify(
         gate: @|kernel|::Gate,
         notification: u64
@@ -58,6 +60,7 @@ machine source_request(
         let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
         |control|::PacketResult::Failed { code: |kernel|::IO_ERROR }
     }
+
     machine drop_obj(
         gate: @|kernel|::Gate,
         object: u64
@@ -68,6 +71,7 @@ machine source_request(
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
         |control|::PacketResult::Failed { code: |kernel|::IO_ERROR }
     }
+
     machine close_ep(
         gate: @|kernel|::Gate,
         endpoint: u64
@@ -83,17 +87,17 @@ public machine open_source(
     gate: @|kernel|::Gate,
     session: @mutable |admission|::Session,
     src: @mutable Source
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
-    transition {
+    let outcome: bool8 = match {
         src.admitted -> true,
         session.has_source -> {
-            let accepted: bool = blocks? do_open(gate, session, src);
+            let accepted: bool8 = blocks? do_open(gate, session, src);
             src.admitted = accepted;
-            transition accepted {
+            match accepted {
                 true -> true,
                 false -> {
                     |protocol|::write_line(gate, "Stall probe: source admission failed\n");
@@ -102,19 +106,20 @@ public machine open_source(
             }
         },
         _ -> false
-    }
+    };
+    outcome
 
     machine do_open(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         src: @mutable Source
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, session.clock);
-        transition tick {
+        let outcome: bool8 = match tick {
             |time|::Tick::Read { value } -> {
                 let send: u64 = session.source_send;
                 let recv: u64 = session.source_recv;
@@ -125,7 +130,8 @@ public machine open_source(
                 blocks? connect_and_probe(gate, session.clock, src, send, recv, |time|::after(value, 300u64))
             },
             |time|::Tick::Failed { code } -> false
-        }
+        };
+        outcome
     }
 
     machine connect_and_probe(
@@ -135,19 +141,19 @@ public machine open_source(
         send: u64,
         recv: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         let st: u64 = blocks? |conn|::connect(gate, @mutable src.peer, send, recv, deadline);
-        transition st == 0 {
+        let outcome: bool8 = match st == 0 {
             false -> false,
             true -> {
-                let spawn_denied: bool = blocks? expect_denied(gate, src, clock, |matrix|::SPAWN);
-                let capture_denied: bool = blocks? expect_denied(gate, src, clock, |matrix|::READ_PIXEL);
-                let bind_denied: bool = blocks? expect_denied(gate, src, clock, |matrix|::BIND);
-                transition spawn_denied && capture_denied && bind_denied {
+                let spawn_denied: bool8 = blocks? expect_denied(gate, src, clock, |matrix|::SPAWN);
+                let capture_denied: bool8 = blocks? expect_denied(gate, src, clock, |matrix|::READ_PIXEL);
+                let bind_denied: bool8 = blocks? expect_denied(gate, src, clock, |matrix|::BIND);
+                match spawn_denied && capture_denied && bind_denied {
                     true -> announce(gate),
                     false -> {
                         let ignored: u64 = blocks? |conn|::close(gate, @mutable src.peer);
@@ -155,7 +161,8 @@ public machine open_source(
                     }
                 }
             }
-        }
+        };
+        outcome
     }
 
     machine expect_denied(
@@ -163,22 +170,23 @@ public machine open_source(
         src: @mutable Source,
         clock: u64,
         op: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         let exp: [u64; 8] = |matrix|::error(|kernel|::DENIED);
         let r: |control|::PacketResult = blocks? source_request(gate, src, clock, [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        transition r {
+        let outcome: bool8 = match r {
             |control|::PacketResult::Ok { words } -> (|protocol|::words_equal(@words, @exp)),
             |control|::PacketResult::Failed { code } -> (false)
-        }
+        };
+        outcome
     }
 
     machine announce(
         gate: @|kernel|::Gate
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let msg: [u8; 64] = "Cathedral source probe: shared ingress; owner operations denied\n";
@@ -192,7 +200,7 @@ machine src_ok(
     src: @mutable Source,
     clock: u64,
     req: [u64; 8]
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -220,7 +228,7 @@ machine peer_interact(
     gate: @|kernel|::Gate,
     session: @mutable |admission|::Session,
     src: @mutable Source
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -237,15 +245,15 @@ machine peer_interact(
         src: @mutable Source,
         prev_alt: u64,
         prev_ptrs: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
-        let p1: bool = blocks? src_ok(gate, src, session.clock, [|matrix|::POINTER_SOURCE, 170u64, 330u64, 1u64, 0u64, 0u64, 0u64, 0u64]);
-        let p2: bool = blocks? src_ok(gate, src, session.clock, [|matrix|::POINTER_SOURCE, 170u64, 330u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let k1: bool = blocks? src_ok(gate, src, session.clock, [|matrix|::KEY_SOURCE, |inp|::ENTER as u64, |inp|::PRESS as u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let k2: bool = blocks? src_ok(
+        let p1: bool8 = blocks? src_ok(gate, src, session.clock, [|matrix|::POINTER_SOURCE, 170u64, 330u64, 1u64, 0u64, 0u64, 0u64, 0u64]);
+        let p2: bool8 = blocks? src_ok(gate, src, session.clock, [|matrix|::POINTER_SOURCE, 170u64, 330u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let k1: bool8 = blocks? src_ok(gate, src, session.clock, [|matrix|::KEY_SOURCE, |inp|::ENTER as u64, |inp|::PRESS as u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let k2: bool8 = blocks? src_ok(
             gate,
             src,
             session.clock,
@@ -261,13 +269,13 @@ machine peer_interact(
             ]
         );
         let want_col: u64 = pick_col(prev_alt == 0u64);
-        let px: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 320u64, want_col);
+        let px: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 320u64, want_col);
         let after: |control|::PacketResult = blocks? peer_health(gate, session);
         p1 && p2 && k1 && k2 && px && check_after(after, prev_alt, prev_ptrs)
     }
 
     machine pick_col(
-        z: bool
+        z: bool8
     ) -> u64
         reaches none
     {
@@ -276,8 +284,9 @@ machine peer_interact(
             _ -> (|protocol|::RIGHT)
         }
     }
+
     machine pick_alt(
-        z: bool
+        z: bool8
     ) -> u64
         reaches none
     {
@@ -286,11 +295,12 @@ machine peer_interact(
             _ -> (0u64)
         }
     }
+
     machine check_after(
         r: |control|::PacketResult,
         prev_alt: u64,
         prev_ptrs: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let wa: u64 = pick_alt(prev_alt == 0u64);
@@ -306,15 +316,15 @@ machine replace_writer(
     session: @mutable |admission|::Session,
     src: @mutable Source,
     cfg: @|protocol|::LabConfig
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let k: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, true, 10u64);
-    let p0: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::BACKGROUND);
-    let i1: bool = blocks? peer_interact(gate, session, src);
-    let o1: bool = blocks? inner_ok(
+    let p0: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::BACKGROUND);
+    let i1: bool8 = blocks? peer_interact(gate, session, src);
+    let o1: bool8 = blocks? inner_ok(
         gate,
         session,
         [
@@ -328,7 +338,7 @@ machine replace_writer(
             0u64
         ]
     );
-    let o2: bool = blocks? inner_ok(
+    let o2: bool8 = blocks? inner_ok(
         gate,
         session,
         [
@@ -342,12 +352,13 @@ machine replace_writer(
             0u64
         ]
     );
-    let o4: bool = blocks? inner_ok(gate, session, [|matrix|::SURFACE_LIMIT, 0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let o4: bool8 = blocks? inner_ok(gate, session, [|matrix|::SURFACE_LIMIT, 0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
     let enter_mask: u64 = 1u64 << ((|inp|::ENTER as u64) - 1u64);
-    let o5: bool = blocks? inner_ok(gate, session, [|matrix|::PLACE, 0u64, 24u64, 40u64, 200u64, 130u64, enter_mask, 0u64]);
-    let p1: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::LEFT);
-    let i2: bool = blocks? peer_interact(gate, session, src);
-    transition check_status(k, |kernel|::PEER_CLOSED) && p0 && i1 && o1 && o2 && o4 && o5 && p1 && i2 {
+    let o5: bool8 = blocks? inner_ok(gate, session, [|matrix|::PLACE, 0u64, 24u64, 40u64, 200u64, 130u64, enter_mask, 0u64]);
+    let p1: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::LEFT);
+    let i2: bool8 = blocks? peer_interact(gate, session, src);
+    let condition: bool8 = check_status(k, |kernel|::PEER_CLOSED) && p0 && i1 && o1 && o2 && o4 && o5 && p1 && i2;
+    transition condition {
         true -> announce(gate),
         _ -> (false)
     }
@@ -356,7 +367,7 @@ machine replace_writer(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         req: [u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -367,10 +378,11 @@ machine replace_writer(
             _ -> (false)
         }
     }
+
     machine check_status(
         r: |control|::PacketResult,
         want: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition r {
@@ -378,9 +390,10 @@ machine replace_writer(
             _ -> (false)
         }
     }
+
     machine announce(
         gate: @|kernel|::Gate
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let msg: [u8; 106] = "Cathedral matrix desktop: nested peer survived storage revocation, provider replacement and sibling death\n";
@@ -397,14 +410,13 @@ public machine close_source(
     blocks?
     terminates?
 {
-    transition src.admitted {
+    match src.admitted {
         true -> {
             let ignored: u64 = blocks? |conn|::close(gate, @mutable src.peer);
             src.admitted = false;
         },
-        false -> {
-        }
-    }
+        false -> {}
+    };
 }
 
 public machine exercise(
@@ -412,17 +424,17 @@ public machine exercise(
     session: @mutable |admission|::Session,
     src: @mutable Source,
     cfg: @|protocol|::LabConfig
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
-    let sp: bool = blocks? |setup|::stalls_peer_start(gate, @mutable session.matrix, session.clock, session.pressure);
-    let m0: bool = blocks? run_mode(gate, session, src, 0u64);
-    let m1: bool = blocks? run_mode(gate, session, src, 1u64);
-    let m2: bool = blocks? run_mode(gate, session, src, 2u64);
-    let rw: bool = blocks? replace_writer(gate, session, src, cfg);
-    let stp: bool = blocks? |setup|::stalls_peer_stop(gate, session);
+    let sp: bool8 = blocks? |setup|::stalls_peer_start(gate, @mutable session.matrix, session.clock, session.pressure);
+    let m0: bool8 = blocks? run_mode(gate, session, src, 0u64);
+    let m1: bool8 = blocks? run_mode(gate, session, src, 1u64);
+    let m2: bool8 = blocks? run_mode(gate, session, src, 2u64);
+    let rw: bool8 = blocks? replace_writer(gate, session, src, cfg);
+    let stp: bool8 = blocks? |setup|::stalls_peer_stop(gate, session);
     transition {
         !sp -> failure(gate, "Stall probe: peer setup failed\n"),
         !m0 -> failure(gate, "Stall probe: released save failed\n"),
@@ -436,7 +448,7 @@ public machine exercise(
     machine failure(
         gate: @|kernel|::Gate,
         message: @[u8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         |protocol|::write_line(gate, message);
@@ -448,7 +460,7 @@ public machine exercise(
         session: @mutable |admission|::Session,
         src: @mutable Source,
         mode: u64
-    ) -> bool
+    ) -> bool8
         requires mode <= 2u64
         reaches none
         blocks?
@@ -456,18 +468,18 @@ public machine exercise(
     {
         log_mode(gate, mode);
         let phase: u64 = pick_phase(mode);
-        let armed: bool = blocks? |provider|::gate_arm(gate, session.clock, @mutable session.storage, phase);
+        let armed: bool8 = blocks? |provider|::gate_arm(gate, session.clock, @mutable session.storage, phase);
         let t0: |time|::Tick = |time|::read(gate, session.clock);
-        let a12: bool = blocks? app_st(gate, session, true, 12u64, 0u64);
-        let blk: bool = blocks? |provider|::gate_blocked(gate, session.clock, @mutable session.storage);
-        let s0: bool = blocks? src_ok(gate, src, session.clock, [|matrix|::POINTER_SOURCE, 550u64, 220u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let sib1: bool = blocks? app_st(gate, session, false, 1u64, 0u64);
-        let px1: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 540u64, 225u64, |protocol|::RIGHT);
-        let sib2: bool = blocks? app_st(gate, session, false, 2u64, 0u64);
-        let px2: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 540u64, 225u64, |protocol|::ACCENT);
-        let pi: bool = blocks? peer_interact(gate, session, src);
+        let a12: bool8 = blocks? app_st(gate, session, true, 12u64, 0u64);
+        let blk: bool8 = blocks? |provider|::gate_blocked(gate, session.clock, @mutable session.storage);
+        let s0: bool8 = blocks? src_ok(gate, src, session.clock, [|matrix|::POINTER_SOURCE, 550u64, 220u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let sib1: bool8 = blocks? app_st(gate, session, false, 1u64, 0u64);
+        let px1: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 540u64, 225u64, |protocol|::RIGHT);
+        let sib2: bool8 = blocks? app_st(gate, session, false, 2u64, 0u64);
+        let px2: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 540u64, 225u64, |protocol|::ACCENT);
+        let pi: bool8 = blocks? peer_interact(gate, session, src);
         let t1: |time|::Tick = |time|::read(gate, session.clock);
-        let fast: bool = elapsed_under(t0, t1, 300u64);
+        let fast: bool8 = elapsed_under(t0, t1, 300u64);
         transition armed && a12 && blk && s0 && sib1 && px1 && sib2 && px2 && pi && fast {
             true -> blocks? finish_mode(gate, session, src, mode),
             _ -> (false)
@@ -497,6 +509,7 @@ public machine exercise(
             mode == 1u64 -> log1(gate),
             _ -> log2(gate)
         }
+
         machine log0(
             gate: @|kernel|::Gate
         )
@@ -505,6 +518,7 @@ public machine exercise(
             let m: [u8; 31] = "Cathedral storage stall mode=0\n";
             |protocol|::write_line(gate, @m[..]);
         }
+
         machine log1(
             gate: @|kernel|::Gate
         )
@@ -513,6 +527,7 @@ public machine exercise(
             let m: [u8; 31] = "Cathedral storage stall mode=1\n";
             |protocol|::write_line(gate, @m[..]);
         }
+
         machine log2(
             gate: @|kernel|::Gate
         )
@@ -528,7 +543,7 @@ public machine exercise(
         session: @mutable |admission|::Session,
         src: @mutable Source,
         mode: u64
-    ) -> bool
+    ) -> bool8
         requires mode <= 2u64
         reaches none
         blocks?
@@ -544,15 +559,15 @@ public machine exercise(
     machine finish_mode0(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
-        let rel: bool = blocks? |provider|::gate_release(gate, session.clock, @mutable session.storage);
-        let completed: bool = blocks? |saves|::completed(gate, @mutable session.matrix, session.clock, true, 0u64);
-        let px: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::ALTERNATE);
-        let tog: bool = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
+        let rel: bool8 = blocks? |provider|::gate_release(gate, session.clock, @mutable session.storage);
+        let completed: bool8 = blocks? |saves|::completed(gate, @mutable session.matrix, session.clock, true, 0u64);
+        let px: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::ALTERNATE);
+        let tog: bool8 = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
         rel && completed && px && tog
     }
 
@@ -560,16 +575,17 @@ public machine exercise(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         src: @mutable Source
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, session.clock);
-        transition tick {
+        let outcome: bool8 = match tick {
             |time|::Tick::Read { value } -> blocks? wait_timeout(gate, session, src, |time|::after(value, |matrix|::STORAGE_DEADLINE_TICKS + 50u64)),
             |time|::Tick::Failed { code } -> (false)
-        }
+        };
+        outcome
     }
 
     machine wait_timeout(
@@ -577,7 +593,7 @@ public machine exercise(
         session: @mutable |admission|::Session,
         src: @mutable Source,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -595,9 +611,10 @@ public machine exercise(
             0u64
         ];
         let busy: |control|::PacketResult = blocks? |control|::request(gate, @mutable session.matrix, session.clock, @b_req);
-        let rel: bool = blocks? |provider|::gate_release(gate, session.clock, @mutable session.storage);
-        let rdy: bool = blocks? |provider|::gate_expect_ready(gate, session.clock, @mutable session.storage);
-        transition check_w5(h, |kernel|::TIMED_OUT) && check_w0(busy, |kernel|::BUSY) && rel && rdy {
+        let rel: bool8 = blocks? |provider|::gate_release(gate, session.clock, @mutable session.storage);
+        let rdy: bool8 = blocks? |provider|::gate_expect_ready(gate, session.clock, @mutable session.storage);
+        let condition: bool8 = check_w5(h, |kernel|::TIMED_OUT) && check_w0(busy, |kernel|::BUSY) && rel && rdy;
+        transition condition {
             true -> blocks? retire_and_reconcile(gate, session, src, 1u64),
             _ -> (false)
         }
@@ -608,7 +625,7 @@ public machine exercise(
         session: @mutable |admission|::Session,
         src: @mutable Source,
         mode: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -616,8 +633,8 @@ public machine exercise(
         let c1: u64 = blocks? |task|::cancel(gate, session.storage.child);
         let w1: |task|::Exit = blocks? |task|::wait(gate, session.storage.child);
         let h: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, true, |matrix|::HEALTH);
-        let h_ok: bool = check_mode_health(h, mode);
-        let r0: bool = blocks? |control|::owner(
+        let h_ok: bool8 = check_mode_health(h, mode);
+        let r0: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -632,7 +649,7 @@ public machine exercise(
                 0u64
             ]
         );
-        let r1: bool = blocks? |control|::owner(
+        let r1: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -647,10 +664,10 @@ public machine exercise(
                 0u64
             ]
         );
-        let pi1: bool = blocks? peer_interact(gate, session, src);
+        let pi1: bool8 = blocks? peer_interact(gate, session, src);
         blocks? |provider|::retire(gate, @mutable session.storage);
         let st_new: u64 = blocks? |provider|::start(gate, session.clock, @mutable session.storage);
-        let g0: bool = blocks? |control|::owner(
+        let g0: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -665,7 +682,7 @@ public machine exercise(
                 0u64
             ]
         );
-        let g1: bool = blocks? |control|::owner(
+        let g1: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -680,26 +697,26 @@ public machine exercise(
                 0u64
             ]
         );
-        let gi: bool = blocks? |control|::owner(
+        let gi: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
             |protocol|::route([|matrix|::STORAGE_GRANT, 0u64, 0u64, |protocol|::STORED_APP, 0u64, 0u64, 0u64, 0u64], 0u64)
         );
-        let d8: bool = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, |kernel|::DENIED);
-        let rl0: bool = blocks? app_st(gate, session, true, 7u64, 0u64);
-        let rl1: bool = blocks? app_st(gate, session, false, 7u64, 0u64);
+        let d8: bool8 = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, |kernel|::DENIED);
+        let rl0: bool8 = blocks? app_st(gate, session, true, 7u64, 0u64);
+        let rl1: bool8 = blocks? app_st(gate, session, false, 7u64, 0u64);
         let want_col: u64 = pick_reconcile_col(mode == 1u64);
-        let px1: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, want_col);
-        let t1: bool = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
-        let t_extra: bool = blocks? maybe_toggle_back(gate, session, mode == 1u64);
-        let px2: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::LEFT);
-        let pi2: bool = blocks? peer_interact(gate, session, src);
+        let px1: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, want_col);
+        let t1: bool8 = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
+        let t_extra: bool8 = blocks? maybe_toggle_back(gate, session, mode == 1u64);
+        let px2: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::LEFT);
+        let pi2: bool8 = blocks? peer_interact(gate, session, src);
         c1 == 0u64 && h_ok && r0 && r1 && pi1 && st_new == 0u64 && g0 && g1 && gi && d8 && rl0 && rl1 && px1 && t1 && t_extra && px2 && pi2
     }
 
     machine pick_reconcile_col(
-        is_m1: bool
+        is_m1: bool8
     ) -> u64
         reaches none
     {
@@ -712,8 +729,8 @@ public machine exercise(
     machine maybe_toggle_back(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
-        is_m1: bool
-    ) -> bool
+        is_m1: bool8
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -722,16 +739,17 @@ public machine exercise(
             true -> blocks? do_toggle_back(gate, session),
             _ -> (true)
         }
+
         machine do_toggle_back(
             gate: @|kernel|::Gate,
             session: @mutable |admission|::Session
-        ) -> bool
+        ) -> bool8
             reaches none
             blocks?
             terminates?
         {
-            let px: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::ALTERNATE);
-            let t: bool = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
+            let px: bool8 = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::ALTERNATE);
+            let t: bool8 = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
             px && t
         }
     }
@@ -739,7 +757,7 @@ public machine exercise(
     machine check_mode_health(
         r: |control|::PacketResult,
         mode: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition r {
@@ -751,7 +769,7 @@ public machine exercise(
     machine check_w0(
         r: |control|::PacketResult,
         want: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition r {
@@ -763,7 +781,7 @@ public machine exercise(
     machine check_w5(
         r: |control|::PacketResult,
         want: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition r {
@@ -775,10 +793,10 @@ public machine exercise(
     machine app_st(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
-        nested: bool,
+        nested: bool8,
         op: u64,
         want: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -794,18 +812,19 @@ public machine exercise(
         t0: |time|::Tick,
         t1: |time|::Tick,
         bound: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition t0 {
             |time|::Tick::Read { value } -> check_t1(value, t1, bound),
             |time|::Tick::Failed { code } -> (false)
         }
+
         machine check_t1(
             start: u64,
             t1: |time|::Tick,
             bound: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition t1 {
@@ -818,7 +837,7 @@ public machine exercise(
 
     machine announce_done(
         gate: @|kernel|::Gate
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let m1: [u8; 112] = "Cathedral matrix desktop: nested sibling consumed pointer and keyboard and repainted during blocked persistence\n";

@@ -25,6 +25,7 @@ use operands/supername_operands.omg;
 use names/region_declarations.omg;
 use frames/scope_execution.omg;
 use names/name_declarations.omg;
+
 public machine decode_target(
     input: @[u8; 1024],
     space: @|model|::ObjectStore,
@@ -32,11 +33,13 @@ public machine decode_target(
 ) -> |execution_model|::ExecutionOutcome {
     let operation: |execution_model|::Operation = |operands|::current_operation(frame);
     let next: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
-    transition next.outcome == |model|::Outcome::Success && |operator_specs|::computed_destination(@operation, next.value) {
+    let condition: bool8 = next.outcome == |model|::Outcome::Success && |operator_specs|::computed_destination(@operation, next.value);
+    transition condition {
         true -> decode_term(input, space, frame),
         false -> simple_target(input, space, frame, operation)
     }
 }
+
 machine simple_target(
     input: @[u8; 1024],
     space: @|model|::ObjectStore,
@@ -44,7 +47,7 @@ machine simple_target(
     operation: |execution_model|::Operation
 ) -> |execution_model|::ExecutionOutcome {
     let role: |operator_specs|::OperandRole = |operator_specs|::role(@operation);
-    let conditional_source: bool = role == |operator_specs|::OperandRole::OptionalName;
+    let conditional_source: bool8 = role == |operator_specs|::OperandRole::OptionalName;
     let parsed: |execution_model|::TargetResult = match conditional_source {
         true -> conditional_location(input, space, frame),
         false -> |execution_names|::parse_target(input, @space.space, frame)
@@ -53,8 +56,8 @@ machine simple_target(
         true -> data_target(@space.space, parsed),
         false -> parsed
     };
-    let allowed: bool = target_allowed(operation.opcode, role, selected.target);
-    transition {
+    let allowed: bool8 = target_allowed(operation.opcode, role, selected.target);
+    let dispatch_result: |execution_model|::ExecutionOutcome = match {
         parsed.outcome != |execution_model|::ExecutionOutcome::Success -> parsed.outcome,
         !allowed -> (|execution_model|::ExecutionOutcome::InvalidTarget),
         parsed.next <= frame.pc || parsed.next > frame.end -> (|execution_model|::ExecutionOutcome::Truncated),
@@ -62,8 +65,8 @@ machine simple_target(
         _ -> {
             // Preserve the real encoded target for grammar and read-side checks.
             // A host without a debugger accepts a completed write as a discard.
-            let output: bool = operation.value_arity > 0 || (operation.opcode == 0x5b12 && !conditional_source);
-            let ignored: bool = space.debug_output == |model|::DebugOutput::NoDebugger && selected.target in |execution_model|::Target::Debug
+            let output: bool8 = operation.value_arity > 0 || (operation.opcode == 0x5b12 && !conditional_source);
+            let ignored: bool8 = space.debug_output == |model|::DebugOutput::NoDebugger && selected.target in |execution_model|::Target::Debug
                 && output;
             let destination: |execution_model|::TargetResult = match ignored {
                 true -> |execution_model|::TargetResult {
@@ -75,7 +78,9 @@ machine simple_target(
             };
             contribute(frame, destination)
         }
-    }
+    };
+    dispatch_result
+
     machine contribute(
         frame: @mutable |execution_model|::Frame,
         parsed: |execution_model|::TargetResult
@@ -85,11 +90,12 @@ machine simple_target(
         committed
     }
 }
+
 machine data_target(
     space: @|model|::Namespace,
     location: |execution_model|::TargetResult
 ) -> |execution_model|::TargetResult {
-    transition location.target {
+    let dispatch_result: |execution_model|::TargetResult = match location.target {
         |execution_model|::Target::Named { object_id } -> {
             let data: |model|::ReferenceState = |generic_values|::data_object(space, object_id);
             |execution_model|::TargetResult {
@@ -99,8 +105,10 @@ machine data_target(
             }
         },
         _ -> location
-    }
+    };
+    dispatch_result
 }
+
 // Existence also includes namespace levels with no data object. A nearer
 // level shadows an outer value, just as it does for ObjectType.
 machine conditional_location(
@@ -110,11 +118,12 @@ machine conditional_location(
 ) -> |execution_model|::TargetResult {
     let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
     let code: u64 = token.value;
-    transition token.outcome == |model|::Outcome::Success && (|names|::lead_char(code) || code == 0x5c || code == 0x5e || code == 0x2e || code == 0x2f) {
+    let dispatch_result: |execution_model|::TargetResult = match token.outcome == |model|::Outcome::Success && (|names|::lead_char(code) || code == 0x5c
+            || code == 0x5e || code == 0x2e || code == 0x2f) {
         false -> |execution_names|::parse_target(input, @store.space, frame),
         true -> {
             let name: |model|::PathResult = |names|::namestring(input, frame.end, frame.pc);
-            transition name.outcome == |model|::Outcome::Success {
+            match name.outcome == |model|::Outcome::Success {
                 false ->
                     |execution_model|::TargetResult {
                         outcome: |execution_names|::decode_outcome(name.outcome),
@@ -140,19 +149,22 @@ machine conditional_location(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine target_allowed(
     opcode: u64,
     role: |operator_specs|::OperandRole,
     target: |execution_model|::Target
-) -> bool {
+) -> bool8 {
     transition target {
         |execution_model|::Target::Null -> role == |operator_specs|::OperandRole::Target,
         |execution_model|::Target::Debug -> opcode != 0x71 && role != |operator_specs|::OperandRole::SimpleName,
         _ -> (true)
     }
 }
+
 public machine decode_term(
     input: @[u8; 1024],
     space: @|model|::ObjectStore,
@@ -161,13 +173,14 @@ public machine decode_term(
     let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
     let current: |execution_model|::Operation = |operands|::current_operation(frame);
     let role: |operator_specs|::OperandRole = |operator_specs|::role(@current);
-    transition {
+    let outcome: |execution_model|::ExecutionOutcome = match {
         role == |operator_specs|::OperandRole::MatchCode -> |match_execution|::read_code(input, frame),
         role == |operator_specs|::OperandRole::SuperName && !|operator_specs|::reference_expression(token.value) ->
             |supername_operands|::location(input, space, frame, token),
         role == |operator_specs|::OperandRole::LoadName -> load_source(input, space, frame, token),
         _ -> decode_read(input, space, frame, token)
-    }
+    };
+    outcome
 }
 
 // Runtime decoding can publish source-backed identities into its own store.
@@ -178,13 +191,13 @@ public machine decode_stored_term(
     frame: @mutable |execution_model|::Frame
 ) -> |execution_model|::ExecutionOutcome {
     let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
-    let region: bool = token.value == 0x5b88 || token.value == 0x5b80 || token.value == 0x5b81 || token.value == 0x5b86 || token.value == 0x5b87;
-    let synchronization: bool = token.value == 0x5b01 || token.value == 0x5b02;
-    let scoped: bool = token.value == 0x10 || (token.value >= 0x5b82 && token.value <= 0x5b85);
-    let declaration: bool = scoped || token.value == 0x06 || token.value == 0x08 || region || synchronization;
+    let region: bool8 = token.value == 0x5b88 || token.value == 0x5b80 || token.value == 0x5b81 || token.value == 0x5b86 || token.value == 0x5b87;
+    let synchronization: bool8 = token.value == 0x5b01 || token.value == 0x5b02;
+    let scoped: bool8 = token.value == 0x10 || (token.value >= 0x5b82 && token.value <= 0x5b85);
+    let declaration: bool8 = scoped || token.value == 0x06 || token.value == 0x08 || region || synchronization;
     let current: |execution_model|::Operation = |operands|::current_operation(frame);
     let role: |operator_specs|::OperandRole = |operator_specs|::role(@current);
-    transition {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match {
         role == |operator_specs|::OperandRole::MatchCode -> |match_execution|::read_code(input, frame),
         token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
         role == |operator_specs|::OperandRole::SuperName && !|operator_specs|::reference_expression(token.value) ->
@@ -203,8 +216,10 @@ public machine decode_stored_term(
         token.value == 0x12 -> |package_literals|::contribute(input, store, unit, frame),
         name_token(token.value) -> stored_name(input, store, frame),
         _ -> decode_read(input, store, frame, token)
-    }
+    };
+    dispatch_result
 }
+
 machine sized_object(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -213,14 +228,14 @@ machine sized_object(
     token: |model|::Read
 ) -> |execution_model|::ExecutionOutcome {
     let body: |model|::Envelope = |bytes|::envelope(input, frame.end, token.next);
-    transition {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match {
         unit != frame.body.unit -> |execution_model|::ExecutionOutcome::SourceUnit,
         frame.source_length > 1024 || frame.end > frame.source_length || frame.pc >= frame.end || store.space.object_count > 64 ->
             |execution_model|::ExecutionOutcome::InvalidState,
         body.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(body.outcome),
         _ -> {
             let count: |model|::Read = |values|::integer(input, body.end, body.body);
-            transition count.outcome {
+            match count.outcome {
                 |model|::Outcome::Success ->
                     match token.value == 0x11 {
                         true -> |byte_literals|::contribute(input, store, unit, frame),
@@ -230,8 +245,10 @@ machine sized_object(
                 _ -> |execution_names|::decode_outcome(count.outcome)
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine begin_window(
     frame: @mutable |execution_model|::Frame,
     token: |model|::Read,
@@ -245,11 +262,13 @@ machine begin_window(
     let committed: |execution_model|::ExecutionOutcome = decode_commit_window(frame, body.body, body.end, result);
     committed
 }
+
 machine name_token(
     opcode: u64
-) -> bool {
+) -> bool8 {
     |names|::lead_char(opcode) || opcode == 0x5c || opcode == 0x5e || opcode == 0x2e || opcode == 0x2f
 }
+
 // DefLoad takes a NameString, including an alias to a region. Keep its
 // identity without invoking methods or issuing field reads while parsing.
 machine load_source(
@@ -258,12 +277,12 @@ machine load_source(
     frame: @mutable |execution_model|::Frame,
     token: |model|::Read
 ) -> |execution_model|::ExecutionOutcome {
-    transition {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match {
         token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
         !name_token(token.value) -> |execution_model|::ExecutionOutcome::BadEncoding,
         _ -> {
             let found: |execution_names|::NamedResult = |execution_names|::cached_named(input, @store.space, frame);
-            transition found.outcome == |execution_model|::ExecutionOutcome::Success {
+            match found.outcome == |execution_model|::ExecutionOutcome::Success {
                 true -> {
                     let status: |execution_model|::ExecutionOutcome = |operands|::contribute_operand(
                         frame,
@@ -274,20 +293,22 @@ machine load_source(
                 false -> found.outcome
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine stored_name(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution_model|::Frame
 ) -> |execution_model|::ExecutionOutcome {
     let found: |execution_names|::NamedResult = |execution_names|::cached_named(input, @store.space, frame);
-    transition {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match {
         found.outcome != |execution_model|::ExecutionOutcome::Success -> found.outcome,
         found.object_id >= store.space.object_count || found.object_id >= 64 -> |execution_model|::ExecutionOutcome::MissingObject,
         _ -> {
             let value: |model|::Value = store.space.objects[found.object_id].value;
-            transition value in |model|::Value::BufferField || value in |model|::Value::VariableBufferField {
+            match value in |model|::Value::BufferField || value in |model|::Value::VariableBufferField {
                 true -> {
                     let read: |execution_model|::ExecutionOutcome = |field_operands|::read(input, store, frame, found.object_id);
                     decode_commit_cursor(frame, found.next, read)
@@ -295,7 +316,8 @@ machine stored_name(
                 false -> named_operand(input, store, frame, found, value)
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine decode_read(
@@ -309,14 +331,15 @@ machine decode_read(
         true -> dispatch_token(input, space, frame, token),
         _ -> (outcome)
     }
+
     machine dispatch_token(
         input: @[u8; 1024],
         space: @|model|::ObjectStore,
         frame: @mutable |execution_model|::Frame,
         token: |model|::Read
     ) -> |execution_model|::ExecutionOutcome {
-        let is_named: bool = name_token(token.value);
-        transition {
+        let is_named: bool8 = name_token(token.value);
+        let outcome: |execution_model|::ExecutionOutcome = match {
             frame.operation_count > 0 && ((token.value >= 0x8a && token.value <= 0x8d) || token.value == 0x8f || token.value == 0x5b13 || token.value == 0xcc) ->
                 |execution_model|::ExecutionOutcome::BadEncoding,
             is_named -> named(input, space, frame),
@@ -345,8 +368,10 @@ machine decode_read(
             },
             token.value == 0x5b31 -> |execution_model|::ExecutionOutcome::UnresolvedService,
             _ -> operation(frame, token)
-        }
+        };
+        outcome
     }
+
     machine constant(
         frame: @mutable |execution_model|::Frame,
         next: u64,
@@ -356,6 +381,7 @@ machine decode_read(
         let committed: |execution_model|::ExecutionOutcome = decode_commit_cursor(frame, next, result);
         committed
     }
+
     machine ones(
         frame: @mutable |execution_model|::Frame,
         next: u64
@@ -365,6 +391,7 @@ machine decode_read(
         let committed: |execution_model|::ExecutionOutcome = decode_commit_cursor(frame, next, result);
         committed
     }
+
     machine literal(
         input: @[u8; 1024],
         frame: @mutable |execution_model|::Frame,
@@ -378,6 +405,7 @@ machine decode_read(
             _ -> (outcome)
         }
     }
+
     machine local(
         input: @[u8; 1024],
         space: @|model|::ObjectStore,
@@ -393,6 +421,7 @@ machine decode_read(
         let result: |execution_model|::ExecutionOutcome = decode_generic_value(input, space, frame, next, found);
         result
     }
+
     machine argument(
         input: @[u8; 1024],
         space: @|model|::ObjectStore,
@@ -414,6 +443,7 @@ machine decode_read(
         let result: |execution_model|::ExecutionOutcome = decode_generic_value(input, space, frame, next, found);
         result
     }
+
     // SimpleName and Debug are metadata queries. A reference expression uses
     // the ordinary operand stack so its nested work and target are evaluated once.
     machine object_query(
@@ -423,25 +453,27 @@ machine decode_read(
         token: |model|::Read
     ) -> |execution_model|::ExecutionOutcome {
         let operand: |model|::Read = |bytes|::opcode(input, frame.end, token.next);
-        transition {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match {
             operand.outcome == |model|::Outcome::Success && |operator_specs|::reference_expression(operand.value) -> push(frame, token, 1, 0),
             token.value == 0x87 -> operation(frame, token),
             _ -> {
                 let found: |object_type_execution|::ObjectTypeResult = |object_type_execution|::inspect_object_type(input, space, frame, token.next);
-                transition found.outcome == |execution_model|::ExecutionOutcome::Success {
+                match found.outcome == |execution_model|::ExecutionOutcome::Success {
                     true -> constant(frame, found.next, found.number),
                     false -> found.outcome
                 }
             }
-        }
+        };
+        dispatch_result
     }
+
     machine fatal(
         input: @[u8; 1024],
         frame: @mutable |execution_model|::Frame,
         token: |model|::Read
     ) -> |execution_model|::ExecutionOutcome {
         let encoded: |model|::Read = |bytes|::read_le(input, frame.end, token.next, 5);
-        transition {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match {
             frame.operation_count != 0 -> |execution_model|::ExecutionOutcome::BadEncoding,
             encoded.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(encoded.outcome),
             _ -> {
@@ -452,7 +484,7 @@ machine decode_read(
                     offset: token.offset
                 };
                 let opened: |execution_model|::ExecutionOutcome = operation(frame, next);
-                transition opened {
+                match opened {
                     |execution_model|::ExecutionOutcome::Success -> {
                         let tag: |execution_model|::ExecutionOutcome = |operands|::contribute_integer(frame, encoded.value & 255);
                         match tag {
@@ -463,8 +495,10 @@ machine decode_read(
                     _ -> opened
                 }
             }
-        }
+        };
+        dispatch_result
     }
+
     machine operation(
         frame: @mutable |execution_model|::Frame,
         token: |model|::Read
@@ -478,6 +512,7 @@ machine decode_read(
             _ -> push(frame, token, values, targets)
         }
     }
+
     machine push(
         frame: @mutable |execution_model|::Frame,
         token: |model|::Read,
@@ -489,6 +524,7 @@ machine decode_read(
         let committed: |execution_model|::ExecutionOutcome = decode_commit_cursor(frame, token.next, result);
         committed
     }
+
     machine branch(
         input: @[u8; 1024],
         frame: @mutable |execution_model|::Frame,
@@ -499,6 +535,7 @@ machine decode_read(
             _ -> (|execution_model|::ExecutionOutcome::BadEncoding)
         }
     }
+
     machine package(
         input: @[u8; 1024],
         frame: @mutable |execution_model|::Frame,
@@ -511,6 +548,7 @@ machine decode_read(
             _ -> (outcome)
         }
     }
+
     machine noop(
         frame: @mutable |execution_model|::Frame,
         next: u64
@@ -520,6 +558,7 @@ machine decode_read(
             _ -> (|execution_model|::ExecutionOutcome::BadEncoding)
         }
     }
+
     machine advance(
         frame: @mutable |execution_model|::Frame,
         next: u64
@@ -527,14 +566,16 @@ machine decode_read(
         frame.pc = next;
         |execution_model|::ExecutionOutcome::Success
     }
+
     machine loop_control(
         frame: @mutable |execution_model|::Frame,
         token: |model|::Read
     ) -> |execution_model|::ExecutionOutcome {
-        let again: bool = token.value == 0x9f;
+        let again: bool8 = token.value == 0x9f;
         let result: |execution_model|::ExecutionOutcome = |control|::leave_loop(frame, again);
         result
     }
+
     machine named(
         input: @[u8; 1024],
         space: @|model|::ObjectStore,
@@ -546,6 +587,7 @@ machine decode_read(
             _ -> (found.outcome)
         }
     }
+
     machine named_value(
         input: @[u8; 1024],
         space: @|model|::ObjectStore,
@@ -558,6 +600,7 @@ machine decode_read(
             _ -> (|execution_model|::ExecutionOutcome::MissingObject)
         }
     }
+
     machine named_slot(
         input: @[u8; 1024],
         space: @|model|::ObjectStore,
@@ -572,6 +615,7 @@ machine decode_read(
         result
     }
 }
+
 machine named_operand(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -579,14 +623,16 @@ machine named_operand(
     found: |execution_names|::NamedResult,
     value: |model|::Value
 ) -> |execution_model|::ExecutionOutcome {
-    transition value {
+    let outcome: |execution_model|::ExecutionOutcome = match value {
         |model|::Value::Method { flags, body } -> method(frame, found, flags, body),
         |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> {
             let status: |execution_model|::ExecutionOutcome = |dereference|::read_field(input, store, frame, found.object_id);
             decode_commit_cursor(frame, found.next, status)
         },
         _ -> data_operand(input, store, frame, found)
-    }
+    };
+    outcome
+
     machine data_operand(
         input: @[u8; 1024],
         store: @|model|::ObjectStore,
@@ -613,6 +659,7 @@ machine named_operand(
         };
         result
     }
+
     machine method(
         frame: @mutable |execution_model|::Frame,
         found: |execution_names|::NamedResult,
@@ -629,6 +676,7 @@ machine named_operand(
         committed
     }
 }
+
 machine decode_generic_value(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -640,6 +688,7 @@ machine decode_generic_value(
         true -> admit(input, store, frame, next, found.operand),
         _ -> (found.outcome)
     }
+
     machine admit(
         input: @[u8; 1024],
         store: @|model|::ObjectStore,
@@ -662,6 +711,7 @@ machine decode_generic_value(
             _ -> (value)
         }
     }
+
     machine contribute(
         frame: @mutable |execution_model|::Frame,
         next: u64,
@@ -684,6 +734,7 @@ machine decode_commit_cursor(
         true -> commit(frame, next),
         _ -> (outcome)
     }
+
     machine commit(
         frame: @mutable |execution_model|::Frame,
         next: u64
@@ -692,6 +743,7 @@ machine decode_commit_cursor(
         |execution_model|::ExecutionOutcome::Success
     }
 }
+
 machine decode_commit_window(
     frame: @mutable |execution_model|::Frame,
     next: u64,
@@ -702,6 +754,7 @@ machine decode_commit_window(
         true -> commit(frame, next, end),
         _ -> (outcome)
     }
+
     machine commit(
         frame: @mutable |execution_model|::Frame,
         next: u64,

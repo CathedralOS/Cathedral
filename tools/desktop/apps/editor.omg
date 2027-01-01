@@ -16,13 +16,13 @@ use {notes}/document/document.omg;
 
 public data Task {
     rights: |acquisition|::Rights;
-    no_storage: bool;
+    no_storage: bool8;
     scope: |storage|::Scope;
-    read_only: bool;
+    read_only: bool8;
     app: |local_state|::State;
     files: |documents|::Files;
     epoch: u64;
-    waiting: bool;
+    waiting: bool8;
     background: u64;
     text_image: |op|::Image;
     close_image: |op|::Image;
@@ -32,7 +32,7 @@ public data Task {
 
 public machine loss(
     t: @Task
-) -> bool {
+) -> bool8 {
     t.app.error != 0 || |document|::changed(@t.app)
 }
 
@@ -41,8 +41,8 @@ public machine run(
     t: @mutable Task,
     s: @mutable |screen|::Screen,
     e: |screen|::Event,
-    focus: bool
-) -> bool
+    focus: bool8
+) -> bool8
     terminates?
 {
     match focus {
@@ -68,12 +68,12 @@ machine drive(
     reply: |op|::Reply,
     status: u64,
     remaining: u64
-) -> bool
+) -> bool8
     terminates?
 {
     let done: |op|::Completion = |op|::Completion { transport_status: status, reply: reply };
     let cmd: |op|::Command = |app|::advance(@mutable t.app, @done);
-    transition {
+    let outcome: bool8 = match {
         remaining == 0 || cmd in |op|::Command::Exit -> retire(t),
         cmd in |op|::Command::Wait -> {
             t.waiting = true;
@@ -81,7 +81,7 @@ machine drive(
         },
         cmd in |op|::Command::AcquireInteraction || cmd in |op|::Command::AcquireStorage -> {
             let result: u64 = |acquisition|::acquire(b, @mutable t.rights, cmd in |op|::Command::AcquireStorage, !t.no_storage, 1, 1);
-            transition {
+            match {
                 _ -> drive(b, t, s, e, |op|::Reply::Complete, result, remaining -| 1)
             }
         },
@@ -92,14 +92,16 @@ machine drive(
                 true -> |screen|::Event { kind: 0, a: 0, b: 0 },
                 false -> e
             };
-            transition {
+            match {
                 _ -> drive(b, t, s, next, result, 0, remaining -| 1)
             }
         }
-    }
+    };
+    outcome
+
     machine retire(
         t: @mutable Task
-    ) -> bool {
+    ) -> bool8 {
         mutable empty: |acquisition|::Rights;
         t.rights = empty;
         mutable fresh: |local_state|::State;
@@ -118,7 +120,7 @@ machine execute(
 ) -> |op|::Reply
     terminates?
 {
-    transition cmd {
+    let outcome: |op|::Reply = match cmd {
         |op|::Command::Poll -> decode(cmd, |presentation|::view(b, s, t.epoch, e, true)),
         |op|::Command::View -> decode(cmd, |presentation|::view(b, s, t.epoch, e, false)),
         |op|::Command::CreateSurface { epoch, rank } -> decode(cmd, |presentation|::create(b, t.epoch, epoch, rank)),
@@ -143,7 +145,7 @@ machine execute(
                 },
                 false -> {}
             };
-            transition {
+            match {
                 _ -> decode(cmd, words)
             }
         },
@@ -158,7 +160,7 @@ machine execute(
                 false -> {}
             };
             t.text_image = image;
-            transition {
+            match {
                 _ -> draw(@t.app, s, image, 3, 0)
             }
         },
@@ -178,10 +180,10 @@ machine execute(
                 }
             };
             // On very narrow panes the close button outranks the toolbar.
-            transition kind != 0 && t.close_image.epoch == image.epoch && t.close_image.x < image.x +| image.width {
+            match kind != 0 && t.close_image.epoch == image.epoch && t.close_image.x < image.x +| image.width {
                 true -> {
                     _ = draw(@t.app, s, image, kind, 0);
-                    transition {
+                    match {
                         _ -> draw(@t.app, s, t.close_image, 0, 0)
                     }
                 },
@@ -194,7 +196,8 @@ machine execute(
                 true -> |op|::Reply::Complete,
                 false -> |documents|::execute(b, @mutable t.scope, @mutable t.files, cmd, t.read_only)
             }
-    }
+    };
+    outcome
 }
 
 machine draw(
@@ -210,6 +213,7 @@ machine draw(
         true -> paint(t, s, img, kind, i),
         false -> (|op|::Reply::Presented { status: 0 })
     }
+
     machine paint(
         t: @|local_state|::State,
         s: @mutable |screen|::Screen,

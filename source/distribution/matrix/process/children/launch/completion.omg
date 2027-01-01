@@ -19,7 +19,7 @@ public const PHASE: u64 = 5u64;
 public machine retire(
     context: @mutable |shared_state|::State,
     status: u64,
-    login: bool
+    login: bool8
 ) {
     let slot: u64 = |bounds|::child_slot(context.launch.slot);
     context.launch.phase = PHASE;
@@ -27,6 +27,7 @@ public machine retire(
     context.launch.recover_picker = login;
     |child_retirement|::request_retirement(context, slot);
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -36,10 +37,12 @@ public machine step(
     terminates?
 {
     let slot: u64 = |bounds|::child_slot(context.launch.slot);
-    transition !context.retire_after_present[slot] && context.retirement_failure == 0u64 && ready(context) {
+    let condition: bool8 = !context.retire_after_present[slot] && context.retirement_failure == 0u64 && ready(context);
+    transition condition {
         true -> blocks? finished(gate, context),
         _ -> done()
     }
+
     machine finished(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -50,25 +53,27 @@ public machine step(
     {
         mutable words: [u64; 8];
         words[0] = context.launch.refusal;
-        let login: bool = context.launch.recover_picker;
+        let login: bool8 = context.launch.recover_picker;
         |report|::launch_refused(gate, words[0]);
         blocks? answer(gate, context, words, login);
     }
 }
+
 machine ready(
     context: @|shared_state|::State
-) -> bool {
+) -> bool8 {
     let requester: u64 = |bounds|::child_slot(context.launch.requester);
     // A replacement's outbox cannot keep an obsolete request alive.
     !|deferred|::matches(@context.slots[requester].listener, context.launch.ticket) || !context.answers[requester].active
 }
+
 // Callers with a current ticket first ensure the requester's outbox is free.
 // responses then owns any reply backpressure; stale callers receive nothing.
 public machine answer(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     words: [u64; 8],
-    login: bool
+    login: bool8
 )
     reaches none
     blocks?
@@ -79,7 +84,7 @@ public machine answer(
     trace_answer(gate, context.probe.flags, slot, rev, words[0]);
     let requester: u64 = |bounds|::child_slot(context.launch.requester);
     let ticket: |main|::Ticket = context.launch.ticket;
-    let current: bool = |deferred|::matches(@context.slots[requester].listener, ticket);
+    let current: bool8 = |deferred|::matches(@context.slots[requester].listener, ticket);
     match |authority|::invitation(context) {
         true -> |review|::finish(context, words[0] == 0),
         false -> {}
@@ -98,6 +103,7 @@ public machine answer(
         true -> blocks? sent(gate, context, requester, ticket, answer),
         _ -> done()
     }
+
     machine trace_answer(
         gate: @|kernel|::Gate,
         flags: u64,
@@ -107,11 +113,13 @@ public machine answer(
     )
         reaches none
     {
-        transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
+        let condition: bool8 = |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE);
+        transition condition {
             true -> emit_answer(gate, slot, rev, status),
             _ -> done()
         }
     }
+
     machine emit_answer(
         gate: @|kernel|::Gate,
         slot: u64,
@@ -125,6 +133,7 @@ public machine answer(
             _ -> emit_refused(gate, slot, status)
         }
     }
+
     machine emit_published(
         gate: @|kernel|::Gate,
         slot: u64,
@@ -135,6 +144,7 @@ public machine answer(
         let lbl: [u8; 23] = "stored-launch-published";
         |probe|::sample2(gate, @lbl[..], slot, rev);
     }
+
     machine emit_refused(
         gate: @|kernel|::Gate,
         slot: u64,
@@ -145,6 +155,7 @@ public machine answer(
         let lbl: [u8; 21] = "stored-launch-refused";
         |probe|::sample2(gate, @lbl[..], slot, status);
     }
+
     machine sent(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -160,14 +171,16 @@ public machine answer(
         let ignored: u64 = blocks? |responses|::send(gate, context, requester, ticket, words);
     }
 }
+
 machine recover(
     context: @mutable |shared_state|::State,
-    failed: bool
+    failed: bool8
 ) {
     transition failed {
         true -> selected(context),
         _ -> done()
     }
+
     machine selected(
         context: @mutable |shared_state|::State
     ) {
@@ -175,5 +188,6 @@ machine recover(
         let effect: |startup_main|::RetirementEffect = |startup_main|::selection_failed(@mutable context.startup, false);
     }
 }
+
 machine done() {
 }

@@ -15,19 +15,22 @@ public data Description [copy] {
     case Failure(reason: |object_conversions|::ConversionFailure);
     case String(length: u64, bytes: [u8; 256]);
 }
+
 // Direct labels never inspect a payload or resolve a reference.
 public machine describe(
     store: @|model|::ObjectStore,
     object: u64
 ) -> Description {
     let count: u64 = store.space.object_count;
-    transition count <= 64 && object < count && object < 64 {
+    let outcome: Description = match count <= 64 && object < count && object < 64 {
         true -> describe_type(|types|::raw_type(store.space.objects[object].value)),
         _ -> Description::Failure {
                 reason: |object_conversions|::ConversionFailure::InvalidState
             }
-    }
+    };
+    outcome
 }
+
 public machine describe_type(
     kind: |types|::ObjectType
 ) -> Description {
@@ -51,18 +54,21 @@ public machine describe_type(
             }
     }
 }
+
 machine label(
     text: @[u8]
 ) -> Description {
     mutable output: [u8; 256];
-    transition text.length <= 256 {
+    let outcome: Description = match text.length <= 256 {
         true -> {
             copy(text, @mutable output, 0);
             Description::String { length: text.length, bytes: output }
         },
         false -> Description::Failure { reason: |object_conversions|::ConversionFailure::Capacity }
-    }
+    };
+    outcome
 }
+
 machine copy(
     text: @[u8],
     output: @mutable [u8; 256],
@@ -71,13 +77,13 @@ machine copy(
     requires index <= text.length && text.length <= 256
     terminates by text.length - index
 {
-    transition index < text.length && index < 256 {
+    match index < text.length && index < 256 {
         true -> {
             output[index] = text[index];
             copy(text, output, index + 1)
         },
         false -> {}
-    }
+    };
 }
 
 // The pinned helper unwraps ID references but prints lexical package names
@@ -91,14 +97,14 @@ public machine resolve_as_string(
 ) -> Description {
     let resolved: |model|::ReferenceState = |object_references|::unwrap_all(@store.space, object, 64);
     let id: u64 = resolved.object;
-    transition {
+    let dispatch_result: Description = match {
         resolved.outcome == |model|::Outcome::ReferenceCycle -> Description::Failure {
                 reason: |object_conversions|::ConversionFailure::ReferenceCycle
             },
         resolved.outcome == |model|::Outcome::WorkLimit -> Description::Failure { reason: |object_conversions|::ConversionFailure::WorkLimit },
         resolved.outcome == |model|::Outcome::Success && id < 64 && id < store.space.object_count -> {
             let value: |model|::Value = store.space.objects[id].value;
-            transition value {
+            match value {
                 |model|::Value::Integer { number } -> decimal(number),
                 |model|::Value::NameReference { name, scope } -> path(name),
                 |model|::Value::String { string_storage } -> text(input, length, unit, store, id),
@@ -109,23 +115,29 @@ public machine resolve_as_string(
         _ -> Description::Failure {
                 reason: |object_conversions|::ConversionFailure::InvalidState
             }
-    }
+    };
+    dispatch_result
+
     machine decimal(
         number: u64
     ) -> Description {
-        transition |numeric|::from_integer(number, |integers|::IntegerSize::EightBytes, |string_numbers|::NumberFormat::Decimal) {
+        let outcome: Description = match |numeric|::from_integer(number, |integers|::IntegerSize::EightBytes, |string_numbers|::NumberFormat::Decimal) {
             |numeric|::NumericStringResult::String { length, bytes } -> Description::String { length: length, bytes: bytes },
             |numeric|::NumericStringResult::Failure { reason } -> Description::Failure { reason: reason }
-        }
+        };
+        outcome
     }
+
     machine path(
         name: |model|::Path
     ) -> Description {
-        transition |name_text|::format(name) {
+        let outcome: Description = match |name_text|::format(name) {
             |name_text|::TextResult::Text { length, bytes } -> Description::String { length: length, bytes: bytes },
             _ -> Description::Failure { reason: |object_conversions|::ConversionFailure::Encoding }
-        }
+        };
+        outcome
     }
+
     machine text(
         input: @[u8; 1024],
         length: u64,
@@ -150,6 +162,7 @@ public machine resolve_as_string(
                 }
         }
     }
+
     machine ascii(
         bytes: @[u8; 256],
         count: u64

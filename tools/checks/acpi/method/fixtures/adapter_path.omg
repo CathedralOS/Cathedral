@@ -14,11 +14,12 @@ data Result [copy] {
 machine change_exec_name(
     path: @[u8]
 ) -> Result {
-    transition {
+    let outcome: Result = match {
         path.length > 256 -> Result::Capacity,
         path.length == 0 || !|bytes|::valid_utf8(path) || !|bytes|::no_nul(path) -> Result::Invalid,
         _ -> scan(path, 0, 0, path.length)
-    }
+    };
+    outcome
 }
 
 // A leading dot belongs to the filename. A final dot removes the extension.
@@ -31,7 +32,7 @@ machine scan(
     requires at <= path.length && path.length <= 256
     terminates by path.length - at
 {
-    transition {
+    let outcome: Result = match {
         at == path.length -> render(path, start, suffix),
         path[at] == 47 || path[at] == 92 -> scan(path, at + 1, at + 1, path.length),
         path[at] == 46 && at > start -> {
@@ -42,7 +43,8 @@ machine scan(
             scan(path, at + 1, start, dot)
         },
         _ -> scan(path, at + 1, start, suffix)
-    }
+    };
+    outcome
 }
 
 machine render(
@@ -50,7 +52,7 @@ machine render(
     start: u64,
     suffix: u64
 ) -> Result {
-    transition {
+    let outcome: Result = match {
         start >= path.length || suffix < start || suffix > path.length -> Result::Invalid,
         path[start] == 46 && path.length - start == 1 -> Result::Invalid,
         path.length - start == 2 && path[start] == 46 && path[start + 1] == 46 -> Result::Invalid,
@@ -62,7 +64,8 @@ machine render(
             let end: u64 = append(@mutable out, stem, @path[suffix..path.length], 0);
             Result::Path { bytes: out, length: end }
         }
-    }
+    };
+    outcome
 }
 
 machine append(
@@ -74,27 +77,29 @@ machine append(
     requires at <= input.length
     terminates by input.length - at
 {
-    transition at < input.length && used < 256 {
+    let outcome: u64 = match at < input.length && used < 256 {
         true -> {
             out[used] = input[at];
             append(out, used + 1, input, at + 1)
         },
         false -> used
-    }
+    };
+    outcome
 }
 
 machine expect(
     path: @[u8],
     expected: @[u8]
-) -> bool {
-    match change_exec_name(path) {
+) -> bool8 {
+    let outcome: bool8 = match change_exec_name(path) {
         Result::Path { bytes, length } -> length == expected.length && |objects|::equal(@bytes, expected, 0),
         _ -> false
-    }
+    };
+    outcome
 }
 
 public machine check(
-) -> bool {
+) -> bool8 {
     let invalid: [u8; 3] = [65, 0, 66];
     let malformed: [u8; 2] = [0xc3, 0x28];
     expect("/a/b/c/uacpi-test-adapter.ext", "/a/b/c/aml-tester.ext") && expect("C:\\bin\\adapter.debug.exe", "C:\\bin\\aml-tester.exe") && expect(
@@ -112,21 +117,21 @@ machine fill(
     requires at <= 257
     terminates by 257 - at
 {
-    transition at < 257 {
+    match at < 257 {
         true -> {
             path[at] = 65;
             fill(path, at + 1)
         },
         false -> {}
-    }
+    };
 }
 
 machine limits(
-) -> bool {
+) -> bool8 {
     mutable path: [u8; 257];
     fill(@mutable path, 0);
     path[245] = 47;
-    let exact: bool = match change_exec_name(@path[0..247]) {
+    let exact: bool8 = match change_exec_name(@path[0..247]) {
         Result::Path { bytes, length } -> length == 256 && bytes[245] == 47 && bytes[246] == 97 && bytes[255] == 114,
         _ -> false
     };

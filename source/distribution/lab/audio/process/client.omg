@@ -36,16 +36,16 @@ data ClientState {
     coord_rx: u64;
     coord_tx: u64;
     writer: |rmem|::Writer;
-    has_ring: bool;
+    has_ring: bool8;
     stream_id: u64;
     write_pos: u64;
     seq: u64;
-    dev_denied: bool;
+    dev_denied: bool8;
 }
 
 machine is_err(
     v: u64
-) -> bool
+) -> bool8
     reaches none
 {
     v >= |kernel|::ERROR_BASE
@@ -262,11 +262,12 @@ machine run_client_common(
 {
     // Verify least privilege: ordinary leaf app CANNOT access AC'97 hardware!
     let dev_probe: u64 = blocks? |kernel|::Kernel::device_op(gate, 0u64, 0u64, 0u64, 0u64);
-    let dev_denied: bool = dev_probe == |uabi|::BAD_HANDLE;
+    let dev_denied: bool8 = dev_probe == |uabi|::BAD_HANDLE;
 
     let c_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let c_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition is_err(c_rx) || is_err(c_tx) {
+    let condition: bool8 = is_err(c_rx) || is_err(c_tx);
+    transition condition {
         true -> (|uabi|::BAD_HANDLE),
         _ -> blocks? read_env(gate, c_rx, c_tx, dev_denied)
     }
@@ -275,16 +276,17 @@ machine run_client_common(
         gate: @|kernel|::Gate,
         c_rx: u64,
         c_tx: u64,
-        dev_denied: bool
+        dev_denied: bool8
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        transition |rtm|::start(gate) {
+        let outcome: u64 = match |rtm|::start(gate) {
             |rtm|::Startup::Ready { environment } -> blocks? check_env(gate, c_rx, c_tx, @environment, dev_denied),
             _ -> (|uabi|::BAD_HANDLE)
-        }
+        };
+        outcome
     }
 
     machine check_env(
@@ -292,7 +294,7 @@ machine run_client_common(
         c_rx: u64,
         c_tx: u64,
         env: @|rtm|::Environment,
-        dev_denied: bool
+        dev_denied: bool8
     ) -> u64
         reaches none
         blocks?
@@ -311,7 +313,7 @@ machine run_client_common(
         a_sh_tx: u64,
         c_rx: u64,
         c_tx: u64,
-        dev_denied: bool
+        dev_denied: bool8
     ) -> u64
         reaches none
         blocks?
@@ -343,7 +345,8 @@ machine run_client_common(
     {
         mutable cmd: [u64; 8];
         let r: u64 = blocks? |kernel|::Kernel::receive(gate, st.coord_rx, @mutable cmd);
-        transition is_err(r) {
+        let condition: bool8 = is_err(r);
+        transition condition {
             true -> (0u64),
             _ -> blocks? dispatch(gate, st, @cmd)
         }
@@ -406,10 +409,11 @@ machine run_client_common(
         blocks?
         terminates?
     {
-        transition blocks? |rmem|::allocate(gate, |aring|::DEFAULT_RING_PAGES) {
+        let outcome: u64 = match blocks? |rmem|::allocate(gate, |aring|::DEFAULT_RING_PAGES) {
             |rmem|::Allocation::Failed { code } -> blocks? rep_open_err(gate, st, code),
             |rmem|::Allocation::Ready { writer } -> blocks? send_open(gate, st, writer, init_gain)
-        }
+        };
+        outcome
     }
 
     machine rep_open_err(
@@ -451,7 +455,7 @@ machine run_client_common(
         let s1: u64 = |kernel|::Kernel::shared_send(gate, st.audio_sh_tx, @pkt);
         mutable ack: [u64; 8];
         let r1: u64 = blocks? |kernel|::Kernel::receive(gate, st.audio_rx, @mutable ack);
-        let ok: bool = !is_err(s1) && !is_err(r1) && ack[0] == 0u64;
+        let ok: bool8 = !is_err(s1) && !is_err(r1) && ack[0] == 0u64;
         let dev_u: u64 = match st.dev_denied {
             true -> 1u64,
             _ -> 0u64
@@ -613,14 +617,15 @@ machine run_client_common(
         _ = send_w(gate, tx, req);
         mutable ack: [u64; 8];
         let r: u64 = blocks? |kernel|::Kernel::receive(gate, rx, @mutable ack);
-        transition is_err(r) {
+        let condition: bool8 = is_err(r);
+        transition condition {
             true -> (r),
             _ -> (ack[0])
         }
     }
 
     machine b2u(
-        v: bool
+        v: bool8
     ) -> u64
         ensures result <= 1u64
         reaches none
@@ -767,6 +772,7 @@ machine run_client_common(
             true -> blocks? rel_w(gate, st),
             _ -> done_c()
         }
+
         machine rel_w(
             gate: @|kernel|::Gate,
             st: @mutable ClientState

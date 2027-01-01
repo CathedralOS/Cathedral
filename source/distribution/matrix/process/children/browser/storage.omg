@@ -21,7 +21,7 @@ use launch/funding.omg;
 
 public machine valid(
     o: @|transfer|::Offer
-) -> bool {
+) -> bool8 {
     let r: |notes|::Record = |notes|::Record { length: o.length, bytes: o.bytes };
     |encoding|::valid(@r)
 }
@@ -30,7 +30,7 @@ public machine prepare(
     gate: @|kernel|::Gate,
     s: @mutable |desktop|::State,
     now: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -52,7 +52,7 @@ public machine prepare(
     let reader: |object|::Object = |object|::Object { handle: r.attachment };
     |transfer|::discard(@mutable s.invitation);
     s.invitation.length = n;
-    let ok: bool = r.words[0] == 0 && r.words[1] == id && r.words[2] == revision && r.words[3] == n && n >= 4 && n <= 244 && r.attachment != 0
+    let ok: bool8 = r.words[0] == 0 && r.words[1] == id && r.words[2] == revision && r.words[3] == n && n >= 4 && n <= 244 && r.attachment != 0
         && (blocks? read(gate, @reader, @mutable s.invitation, 0));
     blocks? |exchange|::release(gate, r.attachment);
     ok && valid(@s.invitation)
@@ -63,7 +63,7 @@ machine read(
     file: @|object|::Object,
     o: @mutable |transfer|::Offer,
     at: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -74,17 +74,18 @@ machine read(
         true -> 8,
         false -> size
     };
-    transition {
+    let outcome: bool8 = match {
         at >= o.length -> (true),
         at >= 244 || count == 0 || count > 8 -> (false),
         blocks? |object|::read(gate, file, at / 8, @mutable data, count) != 0 -> (false),
         _ -> {
             unpack(o, @data, at, 0);
-            transition {
+            match {
                 _ -> blocks? read(gate, file, o, at +| 64)
             }
         }
-    }
+    };
+    outcome
 }
 
 machine unpack(
@@ -96,22 +97,22 @@ machine unpack(
     terminates by i -> |nat|::Nat::IncreasingTo(64u64)
 {
     let k: u64 = at +| i;
-    transition i < 64 && k < 244 && k < o.length {
+    match i < 64 && k < 244 && k < o.length {
         true -> {
             o.bytes[k] = ((words[i / 8] >>((i % 8) * 8)) & 255) as u8;
-            transition {
+            match {
                 _ -> unpack(o, words, at, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
 
 public machine create(
     gate: @|kernel|::Gate,
     s: @mutable |desktop|::State,
     now: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -197,15 +198,15 @@ machine pack(
 )
     terminates by i -> |nat|::Nat::IncreasingTo(244u64)
 {
-    transition i < o.length && i < 244 {
+    match i < o.length && i < 244 {
         true -> {
             words[i / 8] = words[i / 8] | ((o.bytes[i] as u64) << ((i % 8) * 8));
-            transition {
+            match {
                 _ -> pack(words, o, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
 
 machine send(
@@ -223,15 +224,15 @@ machine send(
     // Child admission accounts for the child's own pages and its links.
     // Cover the owner's single outgoing page before creating it. A later
     // publication reuses that capacity after releasing the sealed object.
-    transition frame[4] >= 4 && frame[4] <= 244 && (blocks? |funding|::ensure(gate, s, now, [1, 0, 0, 0, 1])) == 0 {
+    let outcome: [u64; 8] = match frame[4] >= 4 && frame[4] <= 244 && (blocks? |funding|::ensure(gate, s, now, [1, 0, 0, 0, 1])) == 0 {
         true -> {
             let result: |object|::Creation = blocks? |object|::create(gate, words, frame[4]);
-            transition result {
+            match result {
                 |object|::Creation::Ready { object } -> {
                     let r: |storage|::Outcome = blocks? |synchronous|::request(gate, s, now, 0, frame, object.handle);
                     blocks? |exchange|::release(gate, object.handle);
                     blocks? |exchange|::release(gate, r.attachment);
-                    transition r.attachment == 0 {
+                    match r.attachment == 0 {
                         true -> (r.words),
                         false -> (denied)
                     }
@@ -240,5 +241,6 @@ machine send(
             }
         },
         false -> (denied)
-    }
+    };
+    outcome
 }

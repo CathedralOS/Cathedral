@@ -19,7 +19,8 @@ public machine run(
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
     let port: u64 = |kernel|::Kernel::task_port(gate, 0u64);
-    transition denied == |kernel|::BAD_HANDLE && |uart|::is_ok(clock) && |uart|::is_ok(launch) && |uart|::is_ok(port) {
+    let condition: bool8 = denied == |kernel|::BAD_HANDLE && |uart|::is_ok(clock) && |uart|::is_ok(launch) && |uart|::is_ok(port);
+    transition condition {
         true -> blocks? run_modes(gate, clock, launch, port, 0u64, 0u64),
         _ -> (1u64)
     }
@@ -54,10 +55,11 @@ public machine run(
         blocks?
         terminates?
     {
-        transition mode_index < 5u64 {
+        let outcome: u64 = match mode_index < 5u64 {
             true -> blocks? spawn_driver(gate, clock, launch, port, mode_index, mode_at(mode_index), previous),
             _ -> write_markers(gate)
-        }
+        };
+        outcome
     }
 
     machine spawn_driver(
@@ -76,7 +78,8 @@ public machine run(
     {
         let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, previous);
         let first: u64 = |kernel|::Kernel::task_connect(gate, port);
-        transition |uart|::is_ok(child) && first < |kernel|::ERROR_BASE {
+        let condition: bool8 = |uart|::is_ok(child) && first < |kernel|::ERROR_BASE;
+        transition condition {
             true -> blocks? open_pair(gate, clock, launch, port, mode_index, mode, previous, child, first),
             _ -> (2u64)
         }
@@ -100,7 +103,8 @@ public machine run(
     {
         let requests: u64 = |kernel|::Kernel::bootstrap(gate, first);
         let replies: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
-        transition |uart|::is_ok(requests) && |uart|::is_ok(replies) {
+        let condition: bool8 = |uart|::is_ok(requests) && |uart|::is_ok(replies);
+        transition condition {
             true -> blocks? recv_name(gate, clock, launch, port, mode_index, mode, previous, child, requests, replies),
             _ -> (3u64)
         }
@@ -220,10 +224,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? yield_until(gate, clock, launch, port, mode_index, child, name, |time|::after(value, 2u64)),
             |time|::Tick::Failed { code } -> (7u64)
-        }
+        };
+        outcome
     }
 
     machine yield_until(
@@ -264,7 +269,8 @@ public machine run(
         blocks?
         terminates?
     {
-        transition !|time|::reached(now, until) {
+        let condition: bool8 = !|time|::reached(now, until);
+        transition condition {
             true -> blocks? do_yield(gate, clock, launch, port, mode_index, child, name, until),
             _ -> blocks? do_cancel(gate, clock, launch, port, mode_index, child, name)
         }
@@ -419,7 +425,8 @@ public machine run(
         terminates?
     {
         let ex: |task|::Exit = blocks? |task|::wait(gate, child);
-        transition outcome_ok(mode, ex) {
+        let condition: bool8 = outcome_ok(mode, ex);
+        transition condition {
             true -> blocks? run_modes(gate, clock, launch, port, mode_index + 1u64, name),
             _ -> (13u64)
         }
@@ -428,7 +435,7 @@ public machine run(
     machine outcome_ok(
         mode: u64,
         ex: |task|::Exit
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition ex {
@@ -445,7 +452,8 @@ public machine run(
     {
         let m0: [u8; 76] = "device grant isolation, IRQ loopback, fault and blocked cancellation passed\n";
         let m1: [u8; 51] = "combined IPC, device IRQ and deadline waits passed\n";
-        transition write_line(gate, @m0[..]) && write_line(gate, @m1[..]) {
+        let condition: bool8 = write_line(gate, @m0[..]) && write_line(gate, @m1[..]);
+        transition condition {
             true -> (0u64),
             _ -> (14u64)
         }
@@ -455,7 +463,7 @@ public machine run(
 machine write_line(
     gate: @|kernel|::Gate,
     text: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     let text_byte_count: u64 = text.length;
@@ -468,7 +476,7 @@ machine write_line(
         gate: @|kernel|::Gate,
         text: @[u8],
         text_byte_count: u64
-    ) -> bool
+    ) -> bool8
         requires text_byte_count <= 256u64 && text_byte_count == text.length
         reaches none
     {

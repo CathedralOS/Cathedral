@@ -16,7 +16,7 @@ public data GraphResult [copy] {
     case Admitted(objects: u64, bytes: u64, visited: u64);
 }
 data Walk [copy] {
-    failed: bool;
+    failed: bool8;
     reason: |object_conversions|::ConversionFailure;
     pending: u64;
     nodes: u64;
@@ -24,14 +24,16 @@ data Walk [copy] {
     objects: u64;
     bytes: u64;
 }
+
 // Quotas count distinct reachable object IDs and their logical byte lengths.
 // They do not count a serialized expansion of shared/cyclic package graphs.
 public machine limits_valid(
     objects: u64,
     bytes: u64
-) -> bool {
+) -> bool8 {
     objects <= 64 && bytes <= 16384
 }
+
 public machine check_graph(
     input: @[u8; 1024],
     length: u64,
@@ -47,6 +49,7 @@ public machine check_graph(
         root >= capacity || root >= 64 -> (GraphResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState }),
         _ -> start(input, length, unit, store, root, objects, bytes)
     }
+
     machine start(
         input: @[u8; 1024],
         length: u64,
@@ -76,6 +79,7 @@ public machine check_graph(
         }
     }
 }
+
 // Charge distinct named node identities after all ordinary value edges
 // have been checked. A name edge cannot admit an unsupported raw payload.
 machine admit_nodes(
@@ -94,6 +98,7 @@ machine admit_nodes(
         _ -> admit_nodes(nodes & (nodes - 1), visited, used + 1, bytes, limit)
     }
 }
+
 machine rg_scan(
     input: @[u8; 1024],
     length: u64,
@@ -113,6 +118,7 @@ machine rg_scan(
         _ -> (next)
     }
 }
+
 machine rg_step(
     input: @[u8; 1024],
     length: u64,
@@ -127,6 +133,7 @@ machine rg_step(
         prior.failed || prior.pending == 0 || index >= count -> (prior),
         _ -> select(input, length, unit, store, bytes, prior)
     }
+
     machine select(
         input: @[u8; 1024],
         length: u64,
@@ -141,6 +148,7 @@ machine rg_step(
             _ -> failed(prior, |object_conversions|::ConversionFailure::InvalidState)
         }
     }
+
     machine object(
         input: @[u8; 1024],
         length: u64,
@@ -155,6 +163,7 @@ machine rg_step(
             _ -> failed(prior, |object_conversions|::ConversionFailure::InvalidState)
         }
     }
+
     machine payload(
         input: @[u8; 1024],
         length: u64,
@@ -183,6 +192,7 @@ machine rg_step(
         result
     }
 }
+
 machine rg_inspect(
     input: @[u8; 1024],
     length: u64,
@@ -204,6 +214,7 @@ machine rg_inspect(
         |model|::Value::NameReference { name, scope } -> lexical(prior, name, scope),
         _ -> failed(prior, |object_conversions|::ConversionFailure::UnsupportedValue)
     }
+
     machine bytes(
         input: @[u8; 1024],
         length: u64,
@@ -219,6 +230,7 @@ machine rg_inspect(
             _ -> bytes_failed(prior, found.outcome)
         }
     }
+
     machine charge(
         prior: Walk,
         budget: u64,
@@ -229,6 +241,7 @@ machine rg_inspect(
             _ -> failed(prior, |object_conversions|::ConversionFailure::Capacity)
         }
     }
+
     machine charge_room(
         prior: Walk,
         budget: u64,
@@ -242,6 +255,7 @@ machine rg_inspect(
             _ -> failed(prior, |object_conversions|::ConversionFailure::Capacity)
         }
     }
+
     machine charged(
         prior: Walk,
         total: u64
@@ -250,6 +264,7 @@ machine rg_inspect(
         next.bytes = total;
         next
     }
+
     machine package(
         store: @|model|::ObjectStore,
         prior: Walk,
@@ -262,6 +277,7 @@ machine rg_inspect(
             _ -> members(store, prior, id)
         }
     }
+
     machine members(
         store: @|model|::ObjectStore,
         prior: Walk,
@@ -273,16 +289,17 @@ machine rg_inspect(
             _ -> package_failed(prior, found.outcome)
         }
     }
+
     machine reference(
         store: @|model|::ObjectStore,
         prior: Walk,
         kind: |model|::ReferenceKind,
         id: u64
     ) -> Walk {
-        transition {
+        let dispatch_result: Walk = match {
             kind == |model|::ReferenceKind::NamespaceNode && id < store.space.object_count && id < 64 -> {
                 let bound: |model|::Lookup = |namespace|::primary_name(@store.space, id, 0);
-                transition bound.outcome == |model|::Outcome::Success && |object_types|::namespace_node(store.space.objects[id].value) {
+                match bound.outcome == |model|::Outcome::Success && |object_types|::namespace_node(store.space.objects[id].value) {
                     true -> {
                         mutable next: Walk = prior;
                         next.nodes = prior.nodes | (1u64 << id);
@@ -293,8 +310,10 @@ machine rg_inspect(
             },
             id < store.space.object_count && id < 64 -> enqueue_reference(prior, id),
             _ -> failed(prior, |object_conversions|::ConversionFailure::InvalidState)
-        }
+        };
+        dispatch_result
     }
+
     machine enqueue_reference(
         prior: Walk,
         id: u64
@@ -304,13 +323,14 @@ machine rg_inspect(
         let next: Walk = rg_enqueue(prior, (1 as u64) << id);
         next
     }
+
     machine lexical(
         prior: Walk,
         name: |model|::Path,
         scope: |model|::Path
     ) -> Walk {
-        let name_valid: bool = |names|::path_valid(name);
-        let scope_valid: bool = |names|::path_valid(scope);
+        let name_valid: bool8 = |names|::path_valid(name);
+        let scope_valid: bool8 = |names|::path_valid(scope);
         transition name_valid && scope_valid && scope.absolute {
             true -> (prior),
             _ -> failed(prior, |object_conversions|::ConversionFailure::InvalidState)
@@ -332,6 +352,7 @@ machine rg_inspect(
         let result: Walk = rg_enqueue(prior, mask);
         result
     }
+
     machine bytes_failed(
         prior: Walk,
         outcome: |byte_storage|::ByteOutcome
@@ -339,6 +360,7 @@ machine rg_inspect(
         let result: Walk = rg_byte_failure(prior, outcome);
         result
     }
+
     machine package_failed(
         prior: Walk,
         outcome: |model|::Outcome
@@ -347,6 +369,7 @@ machine rg_inspect(
         result
     }
 }
+
 machine rg_enqueue(
     prior: Walk,
     mask: u64
@@ -355,6 +378,7 @@ machine rg_enqueue(
     next.pending = prior.pending | (mask & ~prior.visited);
     next
 }
+
 machine rg_fail(
     prior: Walk,
     reason: |object_conversions|::ConversionFailure
@@ -364,6 +388,7 @@ machine rg_fail(
     next.reason = reason;
     next
 }
+
 machine rg_package_failure(
     prior: Walk,
     outcome: |model|::Outcome
@@ -383,6 +408,7 @@ machine rg_package_failure(
         result
     }
 }
+
 machine rg_byte_failure(
     prior: Walk,
     outcome: |byte_storage|::ByteOutcome

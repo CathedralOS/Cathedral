@@ -5,25 +5,10 @@
 use {uefi}/paths/partitions.omg as part;
 
 machine check(
-) -> bool {
+) -> bool8 {
     let flags: u64 = |part|::REQUIRED_PARTITION | |part|::NO_BLOCK_IO_PROTOCOL | |part|::LEGACY_BIOS_BOOTABLE;
     let legacy: [u8; 16] = [
-        0x41,
-        0xee,
-        0x4d,
-        0x02,
-        0xe7,
-        0x33,
-        0xd3,
-        0x11,
-        0x9d,
-        0x69,
-        0,
-        8,
-        0xc7,
-        0x81,
-        0xf3,
-        0x9f
+        0x41, 0xee, 0x4d, 0x02, 0xe7, 0x33, 0xd3, 0x11, 0x9d, 0x69, 0, 8, 0xc7, 0x81, 0xf3, 0x9f
     ];
     flags == 7 && |part|::type_specific_bits(0xabcd000000000007) == 0xabcd && all_bits(0, 0) == |part|::RESERVED_FOR_PARTITION_TYPE && |part|::RESERVED_FOR_PARTITION_TYPE == 0xffff000000000000
         && count(0, 0, 1) && count(0xffffffffffffffff, 0xffffffffffffffff, 1) && count(1, 0xffffffffffffffff, 0xffffffffffffffff) && |part|::num_blocks(
@@ -37,12 +22,14 @@ machine count(
     first: u64,
     last: u64,
     expected: u64
-) -> bool {
-    transition |part|::num_blocks(first, last) {
+) -> bool8 {
+    let outcome: bool8 = match |part|::num_blocks(first, last) {
         |part|::Blocks::Count { value } -> value == expected,
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine all_bits(
     at: u64,
     mask: u64
@@ -50,30 +37,31 @@ machine all_bits(
     requires at <= 16
     terminates by 16 - at
 {
-    transition at < 16 {
+    let outcome: u64 = match at < 16 {
         true -> all_bits(at + 1, mask | |part|::type_specific_bit(at)),
         false -> mask
-    }
+    };
+    outcome
 }
 
 machine records(
-) -> bool {
+) -> bool8 {
     mutable bytes: [u8; 145];
     bytes[2] = 16;
-    let other: bool = |part|::inspect(@bytes[1..145]) in |part|::Record::Other;
+    let other: bool8 = |part|::inspect(@bytes[1..145]) in |part|::Record::Other;
     bytes[5] = 1;
     bytes[17] = 128;
     bytes[21] = 0xee;
     bytes[25] = 1;
     bytes[32] = 128;
-    let mbr: bool = match |part|::inspect(@bytes[1..145]) {
+    let mbr: bool8 = match |part|::inspect(@bytes[1..145]) {
         |part|::Record::Mbr { system, bootable, os_type, first, blocks } ->
             !system && bootable && os_type == |part|::GPT_PROTECTIVE && first == 1 && blocks == 0x80000000,
         _ -> false
     };
     bytes[17] = 1;
     bytes[21] = 0xef;
-    let efi: bool = match |part|::inspect(@bytes[1..145]) {
+    let efi: bool8 = match |part|::inspect(@bytes[1..145]) {
         |part|::Record::Mbr { bootable, os_type,.. } -> !bootable && os_type == |part|::UEFI_SYSTEM_PARTITION,
         _ -> false
     };
@@ -100,17 +88,17 @@ machine records(
     bytes[65] = 7;
     bytes[71] = 0xcd;
     bytes[72] = 0xab;
-    let gpt: bool = match |part|::inspect(@bytes[1..145]) {
+    let gpt: bool8 = match |part|::inspect(@bytes[1..145]) {
         |part|::Record::Gpt { system, kind, first, last, attributes } ->
             system && kind in |part|::GptType::System && first == 0x100000000 && count(first, last, 32) && attributes == 0xabcd000000000007,
         _ -> false
     };
     bytes[32] = 0;
-    let unknown: bool = |part|::classify(@bytes[17..33]) in |part|::GptType::Other && |part|::classify(@bytes[73..89]) in |part|::GptType::Unused;
+    let unknown: bool8 = |part|::classify(@bytes[17..33]) in |part|::GptType::Other && |part|::classify(@bytes[73..89]) in |part|::GptType::Unused;
     bytes[5] = 3;
-    let bad_type: bool = |part|::inspect(@bytes[1..145]) in |part|::Record::Invalid;
+    let bad_type: bool8 = |part|::inspect(@bytes[1..145]) in |part|::Record::Invalid;
     bytes[5] = 2;
-    let short: bool = |part|::inspect(@bytes[1..144]) in |part|::Record::Invalid;
+    let short: bool8 = |part|::inspect(@bytes[1..144]) in |part|::Record::Invalid;
     bytes[2] = 1;
     other && mbr && efi && gpt && unknown && bad_type && short && |part|::inspect(@bytes[1..145]) in |part|::Record::Invalid
 }

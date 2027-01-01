@@ -36,6 +36,7 @@ machine write_read_dest(
         true -> (|ops|::UnitOutcome::Ok),
         _ -> blocks? dispatch_dest(gate, staging_handle, dst_off, src, src_off, count, out)
     }
+
     machine dispatch_dest(
         gate: @|kernel|::Gate,
         staging_handle: u64,
@@ -60,6 +61,7 @@ machine write_read_dest(
             _ -> blocks? copy_staging_dest(gate, staging_handle, dst_off, src, src_off, count)
         }
     }
+
     machine copy_slice_dest(
         dst_off: u64,
         src: @[u8],
@@ -80,6 +82,7 @@ machine write_read_dest(
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
+
     machine do_slice(
         dst_off: u64,
         src: @[u8],
@@ -100,6 +103,7 @@ machine write_read_dest(
         |ops|::copy_bytes(out, dst_off, src, src_off, count);
         |ops|::UnitOutcome::Ok
     }
+
     machine copy_staging_dest(
         gate: @|kernel|::Gate,
         staging_handle: u64,
@@ -143,7 +147,7 @@ machine read_contents(
     terminates?
 {
     let lk: |ckeys|::RefKeyLookup = blocks? |ckeys|::lookup_ref_key(engine, gate, clock, vol, root, id);
-    transition lk {
+    let outcome: |ops|::UnitOutcome = match lk {
         |ckeys|::RefKeyLookup::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
         |ckeys|::RefKeyLookup::NotFound ->
             blocks? read_with_ctx(engine, gate, clock, vol, root, id, head, offset, out, staging_handle, out_len, |db_crypto|::empty_key_ctx()),
@@ -162,7 +166,8 @@ machine read_contents(
                 out_len,
                 |db_crypto|::key_ctx_for(@record, root, id, head.revision)
             )
-    }
+    };
+    outcome
 
     machine read_with_ctx(
         engine: @|eng|::Engine,
@@ -185,13 +190,15 @@ machine read_contents(
         let ek: [u8; 18] = |records|::event_key(root, id, head.revision);
         mutable ev_buf: [u8; 56];
         let ge: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ek[..], @mutable ev_buf[..]);
-        transition ge {
+        let outcome: |ops|::UnitOutcome = match ge {
             |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } ->
                 blocks? verify_event(engine, gate, clock, vol, root, head, @ev_buf, len, offset, out, staging_handle, out_len, @rk)
-        }
+        };
+        outcome
     }
+
     machine verify_event(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -212,11 +219,13 @@ machine read_contents(
         terminates?
     {
         let expected: [u8; 56] = |records|::encode_head(head);
-        transition len == 56u64 && |ops|::slices_equal(@ev_buf[..], @expected[..]) {
+        let condition: bool8 = len == 56u64 && |ops|::slices_equal(@ev_buf[..], @expected[..]);
+        transition condition {
             true -> blocks? fetch_manifest(engine, gate, clock, vol, root, head, offset, out, staging_handle, out_len, rk),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
+
     machine fetch_manifest(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -237,12 +246,14 @@ machine read_contents(
         let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @head.manifest);
         mutable m_buf: [u8; 16689];
         let gm: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @mk[..], @mutable m_buf[..]);
-        transition gm {
+        let outcome: |ops|::UnitOutcome = match gm {
             |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> blocks? validate_m(engine, gate, clock, vol, root, head, @m_buf, len, offset, out, staging_handle, out_len, rk)
-        }
+        };
+        outcome
     }
+
     machine validate_m(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -267,6 +278,7 @@ machine read_contents(
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
+
     machine check_bounds(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -311,6 +323,7 @@ machine read_contents(
                 )
         }
     }
+
     machine check_range_inline(
         gate: @|kernel|::Gate,
         head_len: u64,
@@ -332,6 +345,7 @@ machine read_contents(
             _ -> blocks? copy_inline(gate, m_buf, payload_offset, payload_len, offset, out, staging_handle, out_len, rk)
         }
     }
+
     machine copy_inline(
         gate: @|kernel|::Gate,
         m_buf: @[u8; 16689],
@@ -352,6 +366,7 @@ machine read_contents(
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
+
     machine do_copy_inline(
         gate: @|kernel|::Gate,
         m_buf: @[u8; 16689],
@@ -372,6 +387,7 @@ machine read_contents(
             _ -> blocks? write_read_dest(gate, staging_handle, 0u64, @m_buf[..], src_off, out_len, out, out_len)
         }
     }
+
     machine decrypt_inline(
         gate: @|kernel|::Gate,
         m_buf: @[u8; 16689],
@@ -394,6 +410,7 @@ machine read_contents(
         |db_crypto|::zero_bytes(@mutable dec[..]);
         destination_write_outcome
     }
+
     machine check_range_chunks(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -422,6 +439,7 @@ machine read_contents(
             _ -> blocks? start_chunks(engine, gate, clock, vol, root, head_len, m_buf, chunk_count, offset, offset + out_len, out, staging_handle, out_len, rk)
         }
     }
+
     machine start_chunks(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -450,6 +468,7 @@ machine read_contents(
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
+
     machine run_chunks(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -494,6 +513,7 @@ machine read_contents(
         |db_crypto|::zero_bytes(@mutable chunk_buf[..]);
         chunk_read_outcome
     }
+
     machine fetch_and_copy_one(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -518,12 +538,14 @@ machine read_contents(
     {
         let ck: [u8; 34] = |records|::digest_key(root, |records|::KIND_CHUNK, d);
         let gc: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ck[..], @mutable chunk_buf[..]);
-        transition gc {
+        let outcome: |ops|::UnitOutcome = match gc {
             |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> blocks? verify_and_copy(gate, head_len, d, idx, offset, end, chunk_buf, len, out, staging_handle, out_len, rk)
-        }
+        };
+        outcome
     }
+
     machine verify_and_copy(
         gate: @|kernel|::Gate,
         head_len: u64,
@@ -549,6 +571,7 @@ machine read_contents(
             _ -> blocks? check_chunk_digest(gate, head_len, d, base, offset, end, chunk_buf, part_len, out, staging_handle, out_len, rk)
         }
     }
+
     machine check_chunk_digest(
         gate: @|kernel|::Gate,
         head_len: u64,
@@ -575,11 +598,13 @@ machine read_contents(
     {
         let expected_len: u64 = min_u64(head_len - base, |records|::CHUNK_BYTES);
         let got: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @chunk_buf[0..part_len]);
-        transition part_len == expected_len && |records|::digest_equal(@got, d) {
+        let condition: bool8 = part_len == expected_len && |records|::digest_equal(@got, d);
+        transition condition {
             true -> blocks? copy_intersection(gate, base, offset, end, chunk_buf, part_len, out, staging_handle, out_len, rk),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
+
     machine copy_intersection(
         gate: @|kernel|::Gate,
         base: u64,
@@ -604,6 +629,7 @@ machine read_contents(
             _ -> (|ops|::UnitOutcome::Ok)
         }
     }
+
     machine do_copy_chunk(
         gate: @|kernel|::Gate,
         dst_off: u64,
@@ -626,6 +652,7 @@ machine read_contents(
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
+
     machine maybe_decrypt_chunk(
         gate: @|kernel|::Gate,
         dst_off: u64,
@@ -655,6 +682,7 @@ machine read_contents(
             _ -> blocks? write_read_dest(gate, staging_handle, dst_off, @chunk_buf[..], src_off, count, out, out_len)
         }
     }
+
     machine decrypt_chunk_and_write(
         gate: @|kernel|::Gate,
         dst_off: u64,
@@ -682,6 +710,7 @@ machine read_contents(
         |db_crypto|::crypt_range(@rk.key, @rk.nonce, logical_off, @mutable chunk_buf[src_off..(src_off + count)]);
         blocks? write_read_dest(gate, staging_handle, dst_off, @chunk_buf[..], src_off, count, out, out_len)
     }
+
     machine min_u64(
         a: u64,
         b: u64
@@ -694,6 +723,7 @@ machine read_contents(
             _ -> (b)
         }
     }
+
     machine max_u64(
         a: u64,
         b: u64
@@ -706,6 +736,7 @@ machine read_contents(
             _ -> (b)
         }
     }
+
     machine chunk_loop(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -734,6 +765,7 @@ machine read_contents(
             _ -> (|ops|::UnitOutcome::Ok)
         }
     }
+
     machine step_chunk(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -820,6 +852,7 @@ public machine store_read(
         |records|::HeadOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
         |records|::HeadOutcome::Valid { head } -> blocks? check_exp(engine, gate, clock, vol, root, id, expected, @head, offset, out)
     }
+
     machine check_exp(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -841,6 +874,7 @@ public machine store_read(
             _ -> blocks? do_read(engine, gate, clock, vol, root, id, head, offset, out)
         }
     }
+
     machine do_read(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -858,10 +892,11 @@ public machine store_read(
     {
         let olen: u64 = out.length;
         let content_read_outcome: |ops|::UnitOutcome = blocks? read_contents(engine, gate, clock, vol, root, id, head, offset, out, 0u64, olen);
-        transition content_read_outcome {
+        let outcome: |records|::HeadOutcome = match content_read_outcome {
             |ops|::UnitOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
             |ops|::UnitOutcome::Ok -> (|records|::HeadOutcome::Valid { head: |ops|::copy_head(head) })
-        }
+        };
+        outcome
     }
 }
 
@@ -886,6 +921,7 @@ public machine store_read_to_staging(
         |records|::HeadOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
         |records|::HeadOutcome::Valid { head } -> blocks? check_exp(engine, gate, clock, vol, root, id, expected, @head, offset, staging_handle, out_len)
     }
+
     machine check_exp(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -908,6 +944,7 @@ public machine store_read_to_staging(
             _ -> blocks? do_read(engine, gate, clock, vol, root, id, head, offset, staging_handle, out_len)
         }
     }
+
     machine do_read(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -938,10 +975,11 @@ public machine store_read_to_staging(
             staging_handle,
             out_len
         );
-        transition content_read_outcome {
+        let outcome: |records|::HeadOutcome = match content_read_outcome {
             |ops|::UnitOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
             |ops|::UnitOutcome::Ok -> (|records|::HeadOutcome::Valid { head: |ops|::copy_head(head) })
-        }
+        };
+        outcome
     }
 }
 
@@ -966,6 +1004,7 @@ public machine store_read_pinned_to_staging(
         true -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Invalid }),
         _ -> blocks? fetch_pin(engine, gate, clock, vol, root, slot, id, revision, offset, staging_handle, out_len)
     }
+
     machine fetch_pin(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -986,12 +1025,14 @@ public machine store_read_pinned_to_staging(
         let pk: [u8; 3] = |records|::pin_key(root, slot);
         mutable pbuf: [u8; 64];
         let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @pk[..], @mutable pbuf[..]);
-        transition g {
+        let outcome: |records|::HeadOutcome = match g {
             |eng|::GetOutcome::NotFound -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Conflict }),
             |eng|::GetOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: |ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> blocks? parse_pin(engine, gate, clock, vol, root, id, revision, @pbuf, len, offset, staging_handle, out_len)
-        }
+        };
+        outcome
     }
+
     machine parse_pin(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1010,11 +1051,13 @@ public machine store_read_pinned_to_staging(
         blocks?
         terminates?
     {
-        transition len <= 64u64 {
+        let outcome: |records|::HeadOutcome = match len <= 64u64 {
             true -> blocks? check_pin(engine, gate, clock, vol, root, id, revision, |records|::decode_pin(@pbuf[0..len]), offset, staging_handle, out_len),
             _ -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
+
     machine check_pin(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1037,6 +1080,7 @@ public machine store_read_pinned_to_staging(
             |records|::PinOutcome::Valid { object } -> blocks? match_pin(engine, gate, clock, vol, root, id, revision, object, offset, staging_handle, out_len)
         }
     }
+
     machine match_pin(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1059,6 +1103,7 @@ public machine store_read_pinned_to_staging(
             _ -> blocks? read_pin_body(engine, gate, clock, vol, root, id, pinned.head, offset, staging_handle, out_len)
         }
     }
+
     machine read_pin_body(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1089,9 +1134,10 @@ public machine store_read_pinned_to_staging(
             staging_handle,
             out_len
         );
-        transition content_read_outcome {
+        let outcome: |records|::HeadOutcome = match content_read_outcome {
             |ops|::UnitOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
             |ops|::UnitOutcome::Ok -> (|records|::HeadOutcome::Valid { head: |ops|::copy_head(head) })
-        }
+        };
+        outcome
     }
 }

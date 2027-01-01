@@ -9,10 +9,10 @@ public const MAX_GROUPS: u64 = 8u64;
 public const MAX_INTROS: u64 = 4u64;
 
 public data ChildIdentity [copy] {
-    active: bool;
+    active: bool8;
     incarnation: u64;
     grant_mask: u64;
-    discovery_revoked: bool;
+    discovery_revoked: bool8;
     exec_digest: |c|::Digest256;
     loc_digest: |c|::Digest256;
 }
@@ -34,7 +34,7 @@ public data GroupEntry [copy] {
 }
 
 public data IntroEntry [copy] {
-    active: bool;
+    active: bool8;
     group: u64;
     joiner_slot: u64;
     joiner_incarnation: u64;
@@ -114,7 +114,7 @@ machine outcome_err(
 
 machine group_live(
     s: GroupState
-) -> bool
+) -> bool8
     reaches none
 {
     transition s {
@@ -125,7 +125,7 @@ machine group_live(
 
 machine group_is_ready(
     s: GroupState
-) -> bool
+) -> bool8
     reaches none
 {
     transition s {
@@ -136,7 +136,7 @@ machine group_is_ready(
 
 machine group_is_starting(
     s: GroupState
-) -> bool
+) -> bool8
     reaches none
 {
     transition s {
@@ -150,13 +150,13 @@ machine group_is_starting(
 machine identity_matches(
     child: ChildIdentity,
     grp: GroupEntry
-) -> bool
+) -> bool8
     reaches none
 {
-    let need_exec: bool = (grp.restrictions & |c|::RESTRICT_EXECUTABLE) != 0u64;
-    let need_loc: bool = (grp.restrictions & |c|::RESTRICT_LOCATION) != 0u64;
-    let exec_ok: bool = !need_exec || |c|::digest_eq(child.exec_digest, grp.exec_digest);
-    let loc_ok: bool = !need_loc || |c|::digest_eq(child.loc_digest, grp.loc_digest);
+    let need_exec: bool8 = (grp.restrictions & |c|::RESTRICT_EXECUTABLE) != 0u64;
+    let need_loc: bool8 = (grp.restrictions & |c|::RESTRICT_LOCATION) != 0u64;
+    let exec_ok: bool8 = !need_exec || |c|::digest_eq(child.exec_digest, grp.exec_digest);
+    let loc_ok: bool8 = !need_loc || |c|::digest_eq(child.loc_digest, grp.loc_digest);
     exec_ok && loc_ok
 }
 
@@ -262,7 +262,7 @@ public machine registry_admit_child(
     grant_mask: u64,
     exec_digest: |c|::Digest256,
     loc_digest: |c|::Digest256
-) -> bool
+) -> bool8
     reaches none
 {
     transition slot < MAX_CHILDREN && incarnation != 0u64 {
@@ -277,7 +277,7 @@ public machine registry_admit_child(
         grant_mask: u64,
         exec_digest: |c|::Digest256,
         loc_digest: |c|::Digest256
-    ) -> bool
+    ) -> bool8
         requires slot < MAX_CHILDREN
         reaches none
     {
@@ -298,7 +298,7 @@ public machine registry_admit_child(
 public machine registry_revoke_discovery(
     r: @mutable CoordinationRegistry,
     slot: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition slot < MAX_CHILDREN {
@@ -309,7 +309,7 @@ public machine registry_revoke_discovery(
     machine do_rev(
         r: @mutable CoordinationRegistry,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot < MAX_CHILDREN
         reaches none
     {
@@ -397,7 +397,8 @@ public machine registry_retire_child(
         terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
     {
         let g: GroupEntry = r.groups[i];
-        transition group_live(g.state) && g.owner_slot == slot && g.owner_incarnation == inc {
+        let condition: bool8 = group_live(g.state) && g.owner_slot == slot && g.owner_incarnation == inc;
+        transition condition {
             true -> drop_group(r, slot, inc, i),
             _ -> retire_groups(r, slot, inc, i + 1u64)
         }
@@ -557,12 +558,13 @@ public machine registry_register(
     reaches none
 {
     let auth: u64 = validate_caller(r, slot, incarnation);
-    transition {
+    let outcome: OpOutcome = match {
         auth != |c|::ST_OK -> outcome_err(auth),
         !|c|::restrictions_valid(restrictions) || !|c|::endpoint_valid(endpoint) -> outcome_err(|c|::ST_INVALID_RESTRICTION),
         slot < MAX_CHILDREN -> scan_existing(r, slot, incarnation, endpoint, restrictions, 0u64),
         _ -> outcome_err(|c|::ST_DENIED)
-    }
+    };
+    outcome
 
     machine scan_existing(
         r: @mutable CoordinationRegistry,
@@ -596,8 +598,8 @@ public machine registry_register(
     {
         let grp: GroupEntry = r.groups[i];
         let ch: ChildIdentity = r.children[slot];
-        let same_ep: bool = group_live(grp.state) && |c|::endpoint_eq(grp.endpoint, endpoint);
-        let id_ok: bool = same_ep && identity_matches(ch, grp);
+        let same_ep: bool8 = group_live(grp.state) && |c|::endpoint_eq(grp.endpoint, endpoint);
+        let id_ok: bool8 = same_ep && identity_matches(ch, grp);
         transition id_ok {
             true -> resolve_conflict(grp, i, restrictions),
             _ -> scan_existing(r, slot, incarnation, endpoint, restrictions, i + 1u64)
@@ -611,11 +613,12 @@ public machine registry_register(
     ) -> OpOutcome
         reaches none
     {
-        transition {
+        let outcome: OpOutcome = match {
             !|c|::restrictions_preserve(requested, grp.restrictions) -> outcome_err(|c|::ST_DOWNGRADE_REFUSED),
             group_is_starting(grp.state) -> (OpOutcome { status: |c|::ST_WAITING_STARTING, group: gidx, intro_id: 0u64, peer_slot: grp.owner_slot }),
             _ -> (OpOutcome { status: |c|::ST_ALREADY_REGISTERED, group: gidx, intro_id: 0u64, peer_slot: grp.owner_slot })
-        }
+        };
+        outcome
     }
 
     machine alloc_group(
@@ -648,7 +651,8 @@ public machine registry_register(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
     {
-        transition !group_live(r.groups[i].state) {
+        let condition: bool8 = !group_live(r.groups[i].state);
+        transition condition {
             true -> commit_group(r, slot, incarnation, endpoint, restrictions, i),
             _ -> alloc_group(r, slot, incarnation, endpoint, restrictions, i + 1u64)
         }
@@ -710,11 +714,12 @@ public machine registry_mark_ready(
     {
         let ch: ChildIdentity = r.children[slot];
         let g: GroupEntry = r.groups[gidx];
-        transition {
+        let outcome: u64 = match {
             !ch.active || ch.incarnation != inc -> (|c|::ST_STALE_INCARNATION),
             !group_is_starting(g.state) || g.owner_slot != slot || g.owner_incarnation != inc -> (|c|::ST_DENIED),
             _ -> set_ready(r, gidx)
-        }
+        };
+        outcome
     }
 
     machine set_ready(
@@ -741,12 +746,13 @@ public machine registry_join(
     reaches none
 {
     let auth: u64 = validate_caller(r, slot, incarnation);
-    transition {
+    let outcome: OpOutcome = match {
         auth != |c|::ST_OK -> outcome_err(auth),
         !|c|::restrictions_valid(restrictions) || !|c|::endpoint_valid(endpoint) -> outcome_err(|c|::ST_INVALID_RESTRICTION),
         slot < MAX_CHILDREN -> scan_groups(r, slot, incarnation, endpoint, restrictions, 0u64, false),
         _ -> outcome_err(|c|::ST_DENIED)
-    }
+    };
+    outcome
 
     machine scan_groups(
         r: @mutable CoordinationRegistry,
@@ -755,7 +761,7 @@ public machine registry_join(
         endpoint: |c|::EndpointId,
         restrictions: u64,
         i: u64,
-        saw_endpoint: bool
+        saw_endpoint: bool8
     ) -> OpOutcome
         requires slot < MAX_CHILDREN && i <= MAX_GROUPS
         reaches none
@@ -768,7 +774,7 @@ public machine registry_join(
     }
 
     machine no_match(
-        saw_endpoint: bool
+        saw_endpoint: bool8
     ) -> OpOutcome
         reaches none
     {
@@ -785,7 +791,7 @@ public machine registry_join(
         endpoint: |c|::EndpointId,
         restrictions: u64,
         i: u64,
-        saw_endpoint: bool
+        saw_endpoint: bool8
     ) -> OpOutcome
         requires slot < MAX_CHILDREN && i < MAX_GROUPS
         reaches none
@@ -793,8 +799,8 @@ public machine registry_join(
     {
         let grp: GroupEntry = r.groups[i];
         let ch: ChildIdentity = r.children[slot];
-        let same_ep: bool = group_live(grp.state) && |c|::endpoint_eq(grp.endpoint, endpoint);
-        let id_ok: bool = same_ep && identity_matches(ch, grp);
+        let same_ep: bool8 = group_live(grp.state) && |c|::endpoint_eq(grp.endpoint, endpoint);
+        let id_ok: bool8 = same_ep && identity_matches(ch, grp);
         transition id_ok {
             true -> admit_join(r, slot, incarnation, grp, i, restrictions),
             _ -> scan_groups(r, slot, incarnation, endpoint, restrictions, i + 1u64, saw_endpoint || same_ep)
@@ -812,12 +818,13 @@ public machine registry_join(
         requires gidx < MAX_GROUPS
         reaches none
     {
-        transition {
+        let outcome: OpOutcome = match {
             !|c|::restrictions_preserve(requested, grp.restrictions) -> outcome_err(|c|::ST_DOWNGRADE_REFUSED),
             group_is_starting(grp.state) -> (OpOutcome { status: |c|::ST_WAITING_STARTING, group: gidx, intro_id: 0u64, peer_slot: grp.owner_slot }),
             grp.owner_slot == slot && grp.owner_incarnation == incarnation -> outcome_err(|c|::ST_ALREADY_REGISTERED),
             _ -> enqueue_intro(r, slot, incarnation, gidx, grp.owner_slot, 0u64)
-        }
+        };
+        outcome
     }
 
     machine enqueue_intro(
@@ -910,11 +917,12 @@ public machine registry_poll_intro(
     {
         let ch: ChildIdentity = r.children[slot];
         let g: GroupEntry = r.groups[gidx];
-        transition {
+        let outcome: OpOutcome = match {
             !ch.active || ch.incarnation != inc -> outcome_err(|c|::ST_STALE_INCARNATION),
             !group_is_ready(g.state) || g.owner_slot != slot || g.owner_incarnation != inc -> outcome_err(|c|::ST_DENIED),
             _ -> find_intro(r, gidx, 0u64)
-        }
+        };
+        outcome
     }
 
     machine find_intro(
@@ -955,7 +963,7 @@ public machine registry_resolve_intro(
     owner_slot: u64,
     owner_incarnation: u64,
     intro_id: u64,
-    accept: bool
+    accept: bool8
 ) -> OpOutcome
     reaches none
 {
@@ -969,7 +977,7 @@ public machine registry_resolve_intro(
         owner_slot: u64,
         owner_incarnation: u64,
         intro_id: u64,
-        accept: bool,
+        accept: bool8,
         k: u64
     ) -> OpOutcome
         requires owner_slot < MAX_CHILDREN && k <= MAX_INTROS
@@ -987,7 +995,7 @@ public machine registry_resolve_intro(
         owner_slot: u64,
         owner_incarnation: u64,
         intro_id: u64,
-        accept: bool,
+        accept: bool8,
         k: u64
     ) -> OpOutcome
         requires owner_slot < MAX_CHILDREN && k < MAX_INTROS
@@ -1005,7 +1013,7 @@ public machine registry_resolve_intro(
         r: @mutable CoordinationRegistry,
         owner_slot: u64,
         owner_incarnation: u64,
-        accept: bool,
+        accept: bool8,
         k: u64,
         gidx: u64,
         joiner_slot: u64
@@ -1015,11 +1023,12 @@ public machine registry_resolve_intro(
     {
         let ch: ChildIdentity = r.children[owner_slot];
         let g: GroupEntry = r.groups[gidx];
-        transition {
+        let outcome: OpOutcome = match {
             !ch.active || ch.incarnation != owner_incarnation -> outcome_err(|c|::ST_STALE_INCARNATION),
             !group_is_ready(g.state) || g.owner_slot != owner_slot || g.owner_incarnation != owner_incarnation -> outcome_err(|c|::ST_DENIED),
             _ -> consume(r, k, gidx, joiner_slot, accept)
-        }
+        };
+        outcome
     }
 
     machine consume(
@@ -1027,7 +1036,7 @@ public machine registry_resolve_intro(
         k: u64,
         gidx: u64,
         joiner_slot: u64,
-        accept: bool
+        accept: bool8
     ) -> OpOutcome
         requires k < MAX_INTROS
         reaches none

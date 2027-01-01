@@ -15,7 +15,7 @@ public const UPDATE_CURSOR: u64 = 1u64;
 public const UPDATE_IMAGE: u64 = 2u64;
 
 public data TileUpdate [copy] {
-    active: bool;
+    active: bool8;
     index: u64;
     rect: |geometry|::Rect;
     value: u64;
@@ -24,10 +24,10 @@ public data TileUpdate [copy] {
 }
 
 public data Presentation [copy] {
-    has_revision: bool;
+    has_revision: bool8;
     revision: u64;
     last: u64;
-    has_failed: bool;
+    has_failed: bool8;
     failed: u64;
     updates: [TileUpdate; 64];
 }
@@ -82,6 +82,7 @@ public machine presentation_poison(
         true -> mark_failed(batch, status),
         _ -> done()
     }
+
     machine mark_failed(
         batch: @mutable Presentation,
         status: u64
@@ -91,6 +92,7 @@ public machine presentation_poison(
         batch.has_failed = true;
         batch.failed = status;
     }
+
     machine done()
         reaches none
     {
@@ -104,10 +106,12 @@ public machine install_tile_update(
 ) -> |geometry|::Rect
     reaches none
 {
-    transition update.index < PRESENT_LIMIT {
+    let outcome: |geometry|::Rect = match update.index < PRESENT_LIMIT {
         true -> apply(tile_set, image_tokens, update),
         _ -> (|geometry|::rect_empty())
-    }
+    };
+    outcome
+
     machine apply(
         tile_set: @mutable |tiles|::Tiles,
         image_tokens: @mutable [u64; 64],
@@ -122,6 +126,7 @@ public machine install_tile_update(
             _ -> apply_solid(tile_set, image_tokens, tile_update)
         }
     }
+
     machine apply_image(
         tile_set: @mutable |tiles|::Tiles,
         image_tokens: @mutable [u64; 64],
@@ -133,6 +138,7 @@ public machine install_tile_update(
         image_tokens[tile_update.index] = tile_update.image_token;
         |tiles|::tiles_image(tile_set, tile_update.index, tile_update.rect, tile_update.value)
     }
+
     machine apply_cursor(
         tile_set: @mutable |tiles|::Tiles,
         image_tokens: @mutable [u64; 64],
@@ -144,6 +150,7 @@ public machine install_tile_update(
         image_tokens[tile_update.index] = 0u64;
         |tiles|::tiles_cursor(tile_set, tile_update.index, tile_update.rect, (tile_update.value & 0xffffffu64) as u32)
     }
+
     machine apply_solid(
         tile_set: @mutable |tiles|::Tiles,
         image_tokens: @mutable [u64; 64],
@@ -165,10 +172,12 @@ public machine presentation_publish_or_stage(
 ) -> StageOutcome
     reaches none
 {
-    transition batch.has_revision {
+    let outcome: StageOutcome = match batch.has_revision {
         true -> stage_in_batch(batch, update),
         _ -> (StageOutcome::Installed { damage: install_tile_update(tile_set, image_tokens, update) })
-    }
+    };
+    outcome
+
     machine stage_in_batch(
         batch: @mutable Presentation,
         update: TileUpdate
@@ -180,11 +189,12 @@ public machine presentation_publish_or_stage(
             _ -> scan_slots(batch, update, 0u64, false, 0u64)
         }
     }
+
     machine scan_slots(
         batch: @mutable Presentation,
         update: TileUpdate,
         update_slot_index: u64,
-        has_empty: bool,
+        has_empty: bool8,
         empty_slot: u64
     ) -> StageOutcome
         requires update_slot_index <= PRESENT_LIMIT && empty_slot < PRESENT_LIMIT
@@ -196,11 +206,12 @@ public machine presentation_publish_or_stage(
             _ -> finish_scan(batch, update, has_empty, empty_slot)
         }
     }
+
     machine check_slot(
         batch: @mutable Presentation,
         update: TileUpdate,
         update_slot_index: u64,
-        has_empty: bool,
+        has_empty: bool8,
         empty_slot: u64
     ) -> StageOutcome
         requires update_slot_index < PRESENT_LIMIT && empty_slot < PRESENT_LIMIT
@@ -214,10 +225,11 @@ public machine presentation_publish_or_stage(
             _ -> scan_slots(batch, update, update_slot_index + 1u64, has_empty, empty_slot)
         }
     }
+
     machine finish_scan(
         batch: @mutable Presentation,
         update: TileUpdate,
-        has_empty: bool,
+        has_empty: bool8,
         empty_slot: u64
     ) -> StageOutcome
         requires empty_slot < PRESENT_LIMIT
@@ -228,6 +240,7 @@ public machine presentation_publish_or_stage(
             _ -> poison_and_err(batch, |user|::NO_MEMORY)
         }
     }
+
     machine store_slot(
         batch: @mutable Presentation,
         update: TileUpdate,
@@ -246,6 +259,7 @@ public machine presentation_publish_or_stage(
         };
         StageOutcome::Staged
     }
+
     machine poison_and_err(
         batch: @mutable Presentation,
         status: u64
@@ -271,6 +285,7 @@ public machine presentation_request(
         true -> (BatchOutcome::Err { status: |user|::INVALID_ARGUMENT }),
         _ -> route(batch, tile_set, image_tokens, op, rev)
     }
+
     machine route(
         batch: @mutable Presentation,
         tile_set: @mutable |tiles|::Tiles,
@@ -287,19 +302,22 @@ public machine presentation_request(
             _ -> (BatchOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine do_begin(
         batch: @mutable Presentation,
         rev: u64
     ) -> BatchOutcome
         reaches none
     {
-        transition {
+        let outcome: BatchOutcome = match {
             batch.has_revision && batch.revision == rev -> (BatchOutcome::Ok { damage: |geometry|::damage_empty() }),
             batch.has_revision -> (BatchOutcome::Err { status: |user|::BUSY }),
             rev <= batch.last -> (BatchOutcome::Err { status: |user|::DENIED }),
             _ -> start_rev(batch, rev)
-        }
+        };
+        outcome
     }
+
     machine start_rev(
         batch: @mutable Presentation,
         rev: u64
@@ -310,6 +328,7 @@ public machine presentation_request(
         batch.revision = rev;
         BatchOutcome::Ok { damage: |geometry|::damage_empty() }
     }
+
     machine do_abort(
         batch: @mutable Presentation
     ) -> BatchOutcome
@@ -322,6 +341,7 @@ public machine presentation_request(
         clear_updates(batch, 0u64);
         BatchOutcome::Ok { damage: |geometry|::damage_empty() }
     }
+
     machine clear_updates(
         batch: @mutable Presentation,
         update_slot_index: u64
@@ -335,6 +355,7 @@ public machine presentation_request(
             _ -> done()
         }
     }
+
     machine clear_one(
         batch: @mutable Presentation,
         update_slot_index: u64
@@ -346,6 +367,7 @@ public machine presentation_request(
         batch.updates[update_slot_index] = tile_update_empty();
         clear_updates(batch, update_slot_index + 1u64)
     }
+
     machine do_commit(
         batch: @mutable Presentation,
         tile_set: @mutable |tiles|::Tiles,
@@ -354,13 +376,15 @@ public machine presentation_request(
     ) -> BatchOutcome
         reaches none
     {
-        transition {
+        let outcome: BatchOutcome = match {
             !batch.has_revision && batch.last == rev -> (BatchOutcome::Ok { damage: |geometry|::damage_empty() }),
             !batch.has_revision || batch.revision != rev -> (BatchOutcome::Err { status: |user|::DENIED }),
             batch.has_failed -> (BatchOutcome::Err { status: batch.failed }),
             _ -> apply_commit(batch, tile_set, image_tokens, rev)
-        }
+        };
+        outcome
     }
+
     machine apply_commit(
         batch: @mutable Presentation,
         tile_set: @mutable |tiles|::Tiles,
@@ -376,6 +400,7 @@ public machine presentation_request(
         batch.revision = 0u64;
         BatchOutcome::Ok { damage: dmg }
     }
+
     machine install_all(
         batch: @mutable Presentation,
         tile_set: @mutable |tiles|::Tiles,
@@ -393,6 +418,7 @@ public machine presentation_request(
             _ -> done()
         }
     }
+
     machine install_one(
         batch: @mutable Presentation,
         tile_set: @mutable |tiles|::Tiles,
@@ -410,6 +436,7 @@ public machine presentation_request(
         maybe_install(tile_set, image_tokens, dmg, tile_update);
         install_all(batch, tile_set, image_tokens, dmg, update_slot_index + 1u64)
     }
+
     machine maybe_install(
         tile_set: @mutable |tiles|::Tiles,
         image_tokens: @mutable [u64; 64],
@@ -420,11 +447,12 @@ public machine presentation_request(
         ensures dmg.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
-        transition tile_update.active {
+        match tile_update.active {
             true -> (|geometry|::damage_push(dmg, install_tile_update(tile_set, image_tokens, tile_update))),
             _ -> done()
-        }
+        };
     }
+
     machine done()
         reaches none
     {

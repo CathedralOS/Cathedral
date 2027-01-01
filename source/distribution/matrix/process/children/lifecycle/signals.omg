@@ -20,6 +20,7 @@ public machine notify(
     wake(gate, context, 3u64);
     wake(gate, context, 4u64);
 }
+
 machine wake(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -28,10 +29,12 @@ machine wake(
     reaches none
     requires slot <= 4u64
 {
-    transition !|shared_state|::unserved(context, slot) && !context.retire_after_present[slot] && context.slots[slot].live && context.slots[slot].bell.wait == 0u64 {
+    let condition: bool8 = !|shared_state|::unserved(context, slot) && !context.retire_after_present[slot] && context.slots[slot].live && context.slots[slot].bell.wait == 0u64;
+    transition condition {
         true -> hinted(gate, context, slot),
         _ -> done()
     }
+
     machine hinted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -40,12 +43,13 @@ machine wake(
         reaches none
         requires slot <= 4u64
     {
-        let pending: bool = |level|::take_notification(@mutable context.world, slot);
+        let pending: bool8 = |level|::take_notification(@mutable context.world, slot);
         transition pending {
             true -> rung(gate, context, slot),
             _ -> done()
         }
     }
+
     machine rung(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -57,6 +61,7 @@ machine wake(
         let status: u64 = |kernel|::Kernel::notify_signal(gate, context.slots[slot].bell.signal);
     }
 }
+
 // Schedule local wakeups for pending hints, unblocked retirements, and BUSY
 // reservation retries so they do not stall waiting for an incoming message.
 public machine watch(
@@ -72,6 +77,7 @@ public machine watch(
         true -> watched(context, slot, set),
         _ -> done()
     }
+
     machine watched(
         context: @|shared_state|::State,
         slot: u64,
@@ -86,6 +92,7 @@ public machine watch(
             _ -> done()
         }
     }
+
     machine interaction(
         context: @|shared_state|::State,
         slot: u64,
@@ -93,12 +100,16 @@ public machine watch(
     )
         requires slot <= 4u64
     {
-        transition (|shared_state|::unserved(context, slot) && context.slots[slot].listener.ready) || (|shared_state|::binding_pending(context, slot)
-                && context.slots[slot].listener.ready) || (context.scene_children[slot].active && context.presentation_work.active) {
+        let condition: bool8 = (|shared_state|::unserved(context, slot) && context.slots[slot].listener.ready) || (|shared_state|::binding_pending(
+            context,
+            slot
+        ) && context.slots[slot].listener.ready) || (context.scene_children[slot].active && context.presentation_work.active);
+        transition condition {
             true -> done(),
             _ -> |server_main|::watch(@context.slots[slot].listener, set)
         }
     }
+
     machine opening(
         context: @|shared_state|::State,
         slot: u64,
@@ -113,6 +124,7 @@ public machine watch(
         }
     }
 }
+
 machine local_work(
     context: @|shared_state|::State,
     slot: u64,
@@ -121,18 +133,18 @@ machine local_work(
 )
     requires slot <= 4u64
 {
-    let live: bool = context.slots[slot].live;
-    let departed: bool = live && context.slots[slot].listener.peer.fault != 0u64;
-    let retiring: bool = !context.presentation_work.active && (context.retire_after_present[slot] || departed);
-    let releasing: bool = !context.presentation_work.active && context.releasing[slot] != 0u64;
-    let hint: bool = live && !|shared_state|::unserved(context, slot) && !context.retire_after_present[slot] && context.slots[slot].bell.wait == 0u64
+    let live: bool8 = context.slots[slot].live;
+    let departed: bool8 = live && context.slots[slot].listener.peer.fault != 0u64;
+    let retiring: bool8 = !context.presentation_work.active && (context.retire_after_present[slot] || departed);
+    let releasing: bool8 = !context.presentation_work.active && context.releasing[slot] != 0u64;
+    let hint: bool8 = live && !|shared_state|::unserved(context, slot) && !context.retire_after_present[slot] && context.slots[slot].bell.wait == 0u64
         && context.world.children[slot].notify;
-    transition {
+    match {
         hint -> |waiting|::expire_by(set, now),
         retiring -> |waiting|::expire_by(set, |time|::after(now, 1u64)),
         releasing -> |waiting|::expire_by(set, |time|::after(now, 1u64)),
         _ -> done()
-    }
+    };
 }
 
 machine done() {

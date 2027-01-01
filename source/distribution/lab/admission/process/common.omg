@@ -25,17 +25,17 @@ public data Budget [copy] {
     priv_use: u64;
     read_use: u64;
     chan_use: u64;
-    ok: bool;
+    ok: bool8;
 }
 
 public data Physical [copy] {
     reserved: u64;
     charged: u64;
-    ok: bool;
+    ok: bool8;
 }
 
 public data RecvMsg [copy] {
-    ok: bool;
+    ok: bool8;
     len: u64;
     handle: u64;
     w0: u64;
@@ -44,7 +44,7 @@ public data RecvMsg [copy] {
 
 public machine is_ok(
     value: u64
-) -> bool
+) -> bool8
     reaches none
 {
     value < |kernel|::ERROR_BASE
@@ -75,7 +75,7 @@ public machine read_budget(
 public machine budget_eq(
     a: Budget,
     b: Budget
-) -> bool
+) -> bool8
     reaches none
 {
     a.ok && b.ok && a.priv_lim == b.priv_lim && a.read_lim == b.read_lim && a.chan_lim == b.chan_lim && a.priv_use == b.priv_use && a.read_use == b.read_use
@@ -98,7 +98,7 @@ public machine read_physical(
 public machine physical_eq(
     a: Physical,
     b: Physical
-) -> bool
+) -> bool8
     reaches none
 {
     a.ok && b.ok && a.reserved == b.reserved && a.charged == b.charged
@@ -171,10 +171,12 @@ public machine receive_cap(
     blocks?
 {
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: RecvMsg = match tick {
         |time|::Tick::Read { value } -> blocks? do_wait(gate, input, |time|::after(value, 300u64)),
         |time|::Tick::Failed { code } -> (RecvMsg { ok: false, len: 0u64, handle: 0u64, w0: 0u64, w1: 0u64 })
-    }
+    };
+    outcome
+
     machine do_wait(
         gate: @|kernel|::Gate,
         input: u64,
@@ -191,6 +193,7 @@ public machine receive_cap(
             _ -> (RecvMsg { ok: false, len: 0u64, handle: 0u64, w0: 0u64, w1: 0u64 })
         }
     }
+
     machine do_recv(
         gate: @|kernel|::Gate,
         input: u64
@@ -209,7 +212,7 @@ public machine receive_cap(
 
 public machine is_ready(
     msg: RecvMsg
-) -> bool
+) -> bool8
     reaches none
 {
     msg.ok && (msg.w0 & MASK_5) == MSG_READY
@@ -217,7 +220,7 @@ public machine is_ready(
 
 public machine is_exhausted(
     msg: RecvMsg
-) -> bool
+) -> bool8
     reaches none
 {
     msg.ok && msg.w0 == MSG_EXHAUSTED_0 && (msg.w1 & 0xffu64) == MSG_EXHAUSTED_1
@@ -225,7 +228,7 @@ public machine is_exhausted(
 
 public machine is_allocated(
     msg: RecvMsg
-) -> bool
+) -> bool8
     reaches none
 {
     msg.ok && msg.w0 == MSG_ALLOCATE && (msg.w1 & 0xffu64) == MSG_ALLOCATED_1
@@ -233,7 +236,7 @@ public machine is_allocated(
 
 public machine is_recover(
     msg: RecvMsg
-) -> bool
+) -> bool8
     reaches none
 {
     msg.ok && (msg.w0 & MASK_7) == MSG_RECOVER
@@ -241,7 +244,7 @@ public machine is_recover(
 
 public machine is_alive(
     msg: RecvMsg
-) -> bool
+) -> bool8
     reaches none
 {
     msg.ok && (msg.w0 & MASK_5) == MSG_ALIVE
@@ -250,7 +253,7 @@ public machine is_alive(
 public machine write_marker(
     gate: @|kernel|::Gate,
     text: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     let text_byte_count: u64 = text.length;
@@ -258,11 +261,12 @@ public machine write_marker(
         true -> emit(gate, text, text_byte_count),
         _ -> (false)
     }
+
     machine emit(
         gate: @|kernel|::Gate,
         text: @[u8],
         text_byte_count: u64
-    ) -> bool
+    ) -> bool8
         requires text_byte_count <= 256u64 && text_byte_count == text.length
         reaches none
     {
@@ -270,6 +274,7 @@ public machine write_marker(
         copy_bytes(@mutable marker_buffer, text, text_byte_count, 0u64);
         is_ok(|kernel|::Kernel::write_bytes(gate, @marker_buffer, text_byte_count))
     }
+
     machine copy_bytes(
         destination: @mutable [u8; 256],
         source: @[u8],
@@ -285,6 +290,7 @@ public machine write_marker(
             _ -> done()
         }
     }
+
     machine step(
         destination: @mutable [u8; 256],
         source: @[u8],
@@ -298,6 +304,7 @@ public machine write_marker(
         destination[byte_index] = source[byte_index];
         copy_bytes(destination, source, text_byte_count, byte_index + 1u64)
     }
+
     machine done()
         reaches none
     {

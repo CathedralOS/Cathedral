@@ -18,7 +18,7 @@ data State {
     link: u64;
     held: [u8; 2];
     revision: u64;
-    pending: bool;
+    pending: bool8;
 }
 
 machine clamp_i64_to_u64(
@@ -101,11 +101,12 @@ machine submit_marker(
     terminates?
 {
     mutable snapshot_bytes: [u8; 1936];
-    let snapshot_encoded: bool = |scene|::encode_snapshot(interactive_state.role, false, true, marker_x, marker_y, @mutable snapshot_bytes);
+    let snapshot_encoded: bool8 = |scene|::encode_snapshot(interactive_state.role, false, true, marker_x, marker_y, @mutable snapshot_bytes);
     transition snapshot_encoded {
         true -> blocks? allocate_snapshot_page(gate, interactive_state, pipe, @snapshot_bytes),
         _ -> (1u64)
     }
+
     machine allocate_snapshot_page(
         gate: @|kernel|::Gate,
         interactive_state: @mutable State,
@@ -122,6 +123,7 @@ machine submit_marker(
             _ -> (2u64)
         }
     }
+
     machine write_and_seal_snapshot(
         gate: @|kernel|::Gate,
         interactive_state: @mutable State,
@@ -142,6 +144,7 @@ machine submit_marker(
             _ -> blocks? release_failed_snapshot(gate, snapshot_page_handle)
         }
     }
+
     machine submit_snapshot_page(
         gate: @|kernel|::Gate,
         interactive_state: @mutable State,
@@ -171,6 +174,7 @@ machine submit_marker(
             |transport|::ExchangeResult::Err { code } -> (3u64)
         }
     }
+
     machine check_submission(
         submission_status: u64,
         snapshot_release_status: u64
@@ -182,6 +186,7 @@ machine submit_marker(
             _ -> (4u64)
         }
     }
+
     machine release_failed_snapshot(
         gate: @|kernel|::Gate,
         snapshot_page_handle: u64
@@ -192,6 +197,7 @@ machine submit_marker(
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, snapshot_page_handle);
         5u64
     }
+
     machine copy_snapshot_bytes(
         destination: @mutable [u8; 4096],
         source: @[u8; 1936],
@@ -206,6 +212,7 @@ machine submit_marker(
             _ -> done()
         }
     }
+
     machine copy_snapshot_byte(
         destination: @mutable [u8; 4096],
         source: @[u8; 1936],
@@ -218,6 +225,7 @@ machine submit_marker(
         destination[snapshot_byte_index] = source[snapshot_byte_index];
         copy_snapshot_bytes(destination, source, snapshot_byte_index + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -407,10 +415,11 @@ public machine run(
         terminates?
     {
         st.pending = false;
-        transition notification == 0u64 && frame.bytes == 48u64 {
+        let outcome: u64 = match notification == 0u64 && frame.bytes == 48u64 {
             true -> blocks? decode_ev(gate, st, control, pipe, |transport|::payload_to_words(@frame.payload)),
             _ -> (12u64)
-        }
+        };
+        outcome
     }
 
     machine decode_ev(
@@ -528,7 +537,7 @@ public machine run(
         blocks?
         terminates?
     {
-        let need_capture: bool = st.held[id] == 0u8 && ev.buttons != 0u8;
+        let need_capture: bool8 = st.held[id] == 0u8 && ev.buttons != 0u8;
         st.held[id] = ev.buttons;
         transition need_capture {
             true -> blocks? do_capture(gate, st, control, pipe, ev),
@@ -589,6 +598,7 @@ public machine run(
             true -> blocks? bump_and_submit(gate, st, control, pipe, ev),
             _ -> (15u64)
         }
+
         machine bump_and_submit(
             gate: @|kernel|::Gate,
             st: @mutable State,
@@ -624,12 +634,13 @@ public machine run(
         terminates?
     {
         report(gate, st.role, @ev);
-        transition {
+        let outcome: u64 = match {
             st.role == 1u64 && ev.pointer == 0u64 && (ev.buttons & 3u8) == 3u8 -> (|transport|::trigger_guard_fault(0u64)),
             st.role == 1u64 && ev.pointer == 0u64 && (ev.buttons & 4u8) != 0u8 -> blocks? start_flood(gate, pipe),
             st.role == 2u64 && ev.pointer == 0u64 && ev.kind != |p|::CANCEL && st.lease != 0u64 -> blocks? drive_lease(gate, st, control, pipe, ev),
             _ -> blocks? main_loop(gate, st, control, pipe)
-        }
+        };
+        outcome
     }
 
     machine start_flood(
@@ -674,6 +685,7 @@ public machine run(
             |transport|::ExchangeResult::Ok { words } -> blocks? check_drive(gate, st, control, pipe, words[0u64]),
             |transport|::ExchangeResult::Err { code } -> (17u64)
         }
+
         machine right_btn(
             b: u8
         ) -> u64
@@ -684,6 +696,7 @@ public machine run(
                 _ -> (0u64)
             }
         }
+
         machine check_drive(
             gate: @|kernel|::Gate,
             st: @mutable State,

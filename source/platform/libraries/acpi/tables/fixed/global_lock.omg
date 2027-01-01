@@ -28,11 +28,12 @@ public machine acquire(
     timeout: u16,
     observed: u32
 ) -> Plan {
-    transition current {
+    let outcome: Plan = match current {
         Ownership::Free -> Plan::Compare { caller: caller, exchange: |facs_lock|::acquire(observed) },
         Ownership::Held { owner, depth } -> reenter(owner, depth, caller, timeout, false),
         Ownership::LocalOnly { .. } -> Plan::InvalidState
-    }
+    };
+    outcome
 }
 
 // Use only for a provider that established the platform has no FACS.
@@ -54,7 +55,7 @@ machine reenter(
     depth: u64,
     caller: u64,
     timeout: u16,
-    local_only: bool
+    local_only: bool8
 ) -> Plan {
     transition {
         depth == 0 || depth > 64 -> Plan::InvalidState,
@@ -72,7 +73,7 @@ public machine release_without_facs(
     current: Ownership,
     caller: u64
 ) -> Plan {
-    transition current {
+    let outcome: Plan = match current {
         Ownership::LocalOnly { owner, depth } ->
             match {
                 owner != caller || depth == 0 || depth > 64 -> Plan::InvalidState,
@@ -82,7 +83,8 @@ public machine release_without_facs(
                     }
             },
         _ -> Plan::InvalidState
-    }
+    };
+    outcome
 }
 
 public machine release(
@@ -90,36 +92,37 @@ public machine release(
     caller: u64,
     observed: u32
 ) -> Plan {
-    transition current {
+    let outcome: Plan = match current {
         Ownership::Free -> Plan::InvalidState,
         Ownership::LocalOnly { .. } -> Plan::InvalidState,
         Ownership::Held { owner, depth } -> {
-            transition {
+            match {
                 owner != caller || depth == 0 || depth > 64 -> Plan::InvalidState,
                 depth > 1 -> Plan::Local { next: Ownership::Held { owner: owner, depth: depth - 1 } },
                 (observed & 2) == 0 -> Plan::InvalidState,
                 _ -> Plan::Compare { caller: caller, exchange: |facs_lock|::release(observed) }
             }
         }
-    }
+    };
+    outcome
 }
 
 public data Result [copy] {
     case InvalidState;
     case Retry;
     case AwaitFirmware;
-    case Updated(next: Ownership, notify: bool);
+    case Updated(next: Ownership, notify: bool8);
 }
 
 // The provider keeps the local mutex across the exchange. A failed compare
 // supplies no new ownership state, even if the proposed word set Owned.
 public machine after_exchange(
     plan: Plan,
-    matched: bool
+    matched: bool8
 ) -> Result {
-    transition plan {
+    let outcome: Result = match plan {
         Plan::Compare { caller, exchange } -> {
-            transition {
+            match {
                 !matched -> Result::Retry,
                 exchange.completion == |facs_lock|::Completion::AwaitFirmware -> Result::AwaitFirmware,
                 exchange.completion == |facs_lock|::Completion::Acquired -> Result::Updated {
@@ -133,5 +136,6 @@ public machine after_exchange(
             }
         },
         _ -> Result::InvalidState
-    }
+    };
+    outcome
 }

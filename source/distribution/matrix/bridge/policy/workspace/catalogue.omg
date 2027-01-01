@@ -12,7 +12,9 @@ const FALLBACK: u64 = 5u64;
 const ACTIVE: u64 = 6u64;
 const CAPACITY: u64 = 7u64;
 
-public machine catalogue_decision(packet: @mutable [u64; 128]) -> u64 {
+public machine catalogue_decision(
+    packet: @mutable [u64; 128]
+) -> u64 {
     mutable catalogue: |catalogue|::Catalogue;
     catalogue.last_ticket = packet[16];
     catalogue.selected = decode_position(packet[17]);
@@ -28,8 +30,11 @@ public machine catalogue_decision(packet: @mutable [u64; 128]) -> u64 {
     result
 }
 
-machine apply(packet: @mutable [u64; 128], catalogue: @mutable |catalogue|::Catalogue) -> u64 {
-    transition {
+machine apply(
+    packet: @mutable [u64; 128],
+    catalogue: @mutable |catalogue|::Catalogue
+) -> u64 {
+    let outcome: u64 = match {
         packet[1] == PUBLISH -> |wire_word|::boolean(|catalogue|::publish(catalogue, packet[2], packet[3])),
         packet[1] == RETIRE -> |wire_word|::boolean(|catalogue|::retire(catalogue, packet[2])),
         packet[1] == ACTIVATE -> |wire_word|::boolean(|catalogue|::activate(catalogue, packet[2])),
@@ -39,73 +44,122 @@ machine apply(packet: @mutable [u64; 128], catalogue: @mutable |catalogue|::Cata
         packet[1] == ACTIVE -> active(packet, catalogue),
         packet[1] == CAPACITY -> |wire_word|::boolean(|catalogue|::has_ticket_capacity(catalogue)),
         _ -> (0u64)
-    }
-    machine read_entry(packet: @mutable [u64; 128], catalogue: @|catalogue|::Catalogue) -> u64 {
+    };
+    outcome
+
+    machine read_entry(
+        packet: @mutable [u64; 128],
+        catalogue: @|catalogue|::Catalogue
+    ) -> u64 {
         let entry: |catalogue|::Entry = |catalogue|::entry(catalogue, packet[2]);
         encode_entry(packet, entry)
     }
-    machine selection(packet: @mutable [u64; 128], catalogue: @|catalogue|::Catalogue) -> u64 {
+
+    machine selection(
+        packet: @mutable [u64; 128],
+        catalogue: @|catalogue|::Catalogue
+    ) -> u64 {
         let selection: |catalogue|::Selection = |catalogue|::select(catalogue, packet[2], packet[3] != 0u64);
         encode_selection(packet, selection)
     }
-    machine fallback(packet: @mutable [u64; 128], catalogue: @|catalogue|::Catalogue) -> u64 {
+
+    machine fallback(
+        packet: @mutable [u64; 128],
+        catalogue: @|catalogue|::Catalogue
+    ) -> u64 {
         let position: |catalogue|::Position = |catalogue|::fallback(catalogue);
         transition position {
             |catalogue|::Position::App { slot } -> found(packet, slot),
             |catalogue|::Position::None -> (0u64)
         }
     }
-    machine found(packet: @mutable [u64; 128], slot: u64) -> u64 {
+
+    machine found(
+        packet: @mutable [u64; 128],
+        slot: u64
+    ) -> u64 {
         packet[8] = slot;
         1u64
     }
-    machine active(packet: @mutable [u64; 128], catalogue: @|catalogue|::Catalogue) -> u64 {
+
+    machine active(
+        packet: @mutable [u64; 128],
+        catalogue: @|catalogue|::Catalogue
+    ) -> u64 {
         packet[8] = encode_position(catalogue.selected);
         1u64
     }
 }
 
-machine decode_position(value: u64) -> |catalogue|::Position {
+machine decode_position(
+    value: u64
+) -> |catalogue|::Position {
     transition value == 0u64 {
         true -> (|catalogue|::Position::None),
         _ -> (|catalogue|::Position::App { slot: value })
     }
 }
 
-machine encode_position(position: |catalogue|::Position) -> u64 {
+machine encode_position(
+    position: |catalogue|::Position
+) -> u64 {
     transition position {
         |catalogue|::Position::App { slot } -> (slot),
         |catalogue|::Position::None -> (0u64)
     }
 }
 
-machine decode_instance(ticket: u64, program: u64) -> |catalogue|::Instance {
+machine decode_instance(
+    ticket: u64,
+    program: u64
+) -> |catalogue|::Instance {
     transition ticket == 0u64 {
         true -> (|catalogue|::Instance::Empty),
         _ -> (|catalogue|::Instance::Published { ticket: ticket, program: program })
     }
 }
 
-machine encode_instance(packet: @mutable [u64; 128], offset: u64, instance: |catalogue|::Instance)
-    requires offset < 127u64 {
+machine encode_instance(
+    packet: @mutable [u64; 128],
+    offset: u64,
+    instance: |catalogue|::Instance
+)
+    requires offset < 127u64
+{
     transition instance {
         |catalogue|::Instance::Published { ticket, program } -> populated(packet, offset, ticket, program),
         |catalogue|::Instance::Empty -> populated(packet, offset, 0u64, 0u64)
     }
-    machine populated(packet: @mutable [u64; 128], offset: u64, ticket: u64, program: u64)
-        requires offset < 127u64 {
+
+    machine populated(
+        packet: @mutable [u64; 128],
+        offset: u64,
+        ticket: u64,
+        program: u64
+    )
+        requires offset < 127u64
+    {
         packet[offset] = ticket;
         packet[offset + 1u64] = program;
     }
 }
 
-machine encode_entry(packet: @mutable [u64; 128], entry: |catalogue|::Entry) -> u64 {
+machine encode_entry(
+    packet: @mutable [u64; 128],
+    entry: |catalogue|::Entry
+) -> u64 {
     transition entry {
         |catalogue|::Entry::Outside -> (0u64),
         |catalogue|::Entry::Empty -> (1u64),
         |catalogue|::Entry::Present { ticket, program, selected } -> present(packet, ticket, program, selected)
     }
-    machine present(packet: @mutable [u64; 128], ticket: u64, program: u64, selected: bool) -> u64 {
+
+    machine present(
+        packet: @mutable [u64; 128],
+        ticket: u64,
+        program: u64,
+        selected: bool8
+    ) -> u64 {
         packet[8] = ticket;
         packet[9] = program;
         packet[10] = |wire_word|::boolean(selected);
@@ -113,14 +167,22 @@ machine encode_entry(packet: @mutable [u64; 128], entry: |catalogue|::Entry) -> 
     }
 }
 
-machine encode_selection(packet: @mutable [u64; 128], selection: |catalogue|::Selection) -> u64 {
+machine encode_selection(
+    packet: @mutable [u64; 128],
+    selection: |catalogue|::Selection
+) -> u64 {
     transition selection {
         |catalogue|::Selection::Missing -> (0u64),
         |catalogue|::Selection::Busy { slot } -> found(packet, slot, 1u64),
         |catalogue|::Selection::Current { slot } -> found(packet, slot, 2u64),
         |catalogue|::Selection::Switch { slot } -> found(packet, slot, 3u64)
     }
-    machine found(packet: @mutable [u64; 128], slot: u64, kind: u64) -> u64 {
+
+    machine found(
+        packet: @mutable [u64; 128],
+        slot: u64,
+        kind: u64
+    ) -> u64 {
         packet[8] = slot;
         kind
     }

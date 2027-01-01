@@ -39,7 +39,8 @@ public machine run_provider(
     let r1: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable pkt1);
     let cli_req_rx: u64 = pkt0[1u64];
     let cli_rep_tx: u64 = pkt1[1u64];
-    transition |c|::is_ok(clk) && |c|::is_ok(r0) && |c|::is_ok(r1) && cli_req_rx != 0u64 && cli_rep_tx != 0u64 {
+    let condition: bool8 = |c|::is_ok(clk) && |c|::is_ok(r0) && |c|::is_ok(r1) && cli_req_rx != 0u64 && cli_rep_tx != 0u64;
+    transition condition {
         true -> blocks? serve_loop(gate, clk, ctrl_rx, ctrl_tx, cli_req_rx, cli_rep_tx, 0u64, 0u64, 0u64),
         _ -> (30u64)
     }
@@ -127,7 +128,7 @@ public machine run_provider(
         w[4u64] = grants_issued;
         w[5u64] = denied_count;
         w[6u64] = revoke_verified;
-        let _ok: bool = blocks? |c|::send_msg(gate, ctrl_tx, @w);
+        let _ok: bool8 = blocks? |c|::send_msg(gate, ctrl_tx, @w);
         blocks? serve_loop(gate, clk, ctrl_rx, ctrl_tx, cli_req_rx, cli_rep_tx, grants_issued, denied_count, revoke_verified)
     }
 
@@ -172,7 +173,7 @@ public machine run_provider(
         blocks?
         terminates?
     {
-        let policy_ok: bool = min_bytes >= 1u64 && min_bytes <= MAX_PROVIDER_BYTES && align == |backing|::STANDARD_ALIGN;
+        let policy_ok: bool8 = min_bytes >= 1u64 && min_bytes <= MAX_PROVIDER_BYTES && align == |backing|::STANDARD_ALIGN;
         transition policy_ok {
             true ->
                 blocks? alloc_and_transfer(gate, clk, ctrl_rx, ctrl_tx, cli_req_rx, cli_rep_tx, min_bytes, align, grants_issued, denied_count, revoke_verified),
@@ -208,7 +209,7 @@ public machine run_provider(
         blocks?
         terminates?
     {
-        let _ok: bool = blocks? |c|::send_cmd(gate, cli_rep_tx, code, 0u64, 0u64, 0u64);
+        let _ok: bool8 = blocks? |c|::send_cmd(gate, cli_rep_tx, code, 0u64, 0u64, 0u64);
         blocks? serve_loop(gate, clk, ctrl_rx, ctrl_tx, cli_req_rx, cli_rep_tx, grants_issued, denied_count, revoke_verified)
     }
 
@@ -306,7 +307,8 @@ public machine run_interposed_client(
     let r1: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable pkt1);
     let prov_req_tx: u64 = pkt0[1u64];
     let prov_rep_rx: u64 = pkt1[1u64];
-    transition |c|::is_ok(r0) && |c|::is_ok(r1) && prov_req_tx != 0u64 && prov_rep_rx != 0u64 {
+    let condition: bool8 = |c|::is_ok(r0) && |c|::is_ok(r1) && prov_req_tx != 0u64 && prov_rep_rx != 0u64;
+    transition condition {
         true -> blocks? test_anti_bypass(gate, ctrl_rx, ctrl_tx, prov_req_tx, prov_rep_rx),
         _ -> (40u64)
     }
@@ -324,12 +326,12 @@ public machine run_interposed_client(
     {
         let raw_rc: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
         let bk_res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, 4096u64, 4096u64);
-        let bk_denied: bool = match bk_res {
+        let bk_denied: bool8 = match bk_res {
             |backing|::BackingResult::Refused { code } -> code == |kernel|::DENIED,
             |backing|::BackingResult::Granted { claim } -> blocks? unexpected(gate, claim)
         };
         // 2. Policy cap test: request 16384 bytes (> 8192 cap) -> provider refuses DENIED!
-        let _s_cap: bool = blocks? |c|::send_cmd(gate, prov_req_tx, |c|::OP_PROVIDER_ALLOC, 16384u64, 4096u64, 0u64);
+        let _s_cap: bool8 = blocks? |c|::send_cmd(gate, prov_req_tx, |c|::OP_PROVIDER_ALLOC, 16384u64, 4096u64, 0u64);
         let cap_rep: |c|::Msg = blocks? |c|::recv_msg(gate, prov_rep_rx);
         transition raw_rc == |kernel|::DENIED && bk_denied && cap_rep.ok && cap_rep.w0 == |kernel|::DENIED {
             true -> blocks? request_6000(gate, ctrl_rx, ctrl_tx, prov_req_tx, prov_rep_rx),
@@ -340,7 +342,7 @@ public machine run_interposed_client(
     machine unexpected(
         gate: @|kernel|::Gate,
         claim: |backing|::BackingClaim
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -359,7 +361,7 @@ public machine run_interposed_client(
         reaches none
         blocks?
     {
-        let _s: bool = blocks? |c|::send_cmd(gate, prov_req_tx, |c|::OP_PROVIDER_ALLOC, 6000u64, 4096u64, 0u64);
+        let _s: bool8 = blocks? |c|::send_cmd(gate, prov_req_tx, |c|::OP_PROVIDER_ALLOC, 6000u64, 4096u64, 0u64);
         let backing_accept_result: |backing|::BackingResult = blocks? |backing|::accept_provider_backing(gate, prov_rep_rx, 6000u64, 4096u64);
         transition backing_accept_result {
             |backing|::BackingResult::Granted { claim } -> blocks? use_extent(gate, ctrl_rx, ctrl_tx, prov_req_tx, prov_rep_rx, claim),
@@ -381,16 +383,16 @@ public machine run_interposed_client(
         let { extent, handle } = claim;
         let base_u: u64 = extent.base as u64;
         let len_u: u64 = extent.length;
-        let geom_ok: bool = base_u != 0u64 && (base_u & 4095u64) == 0u64 && len_u == 8192u64;
-        let zero_ok: bool = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
-        let fill_ok: bool = |kernel|::Kernel::memory_raw_fill(gate, handle, 0x5au64, 0u64) == 0u64;
-        let read_ok: bool = |kernel|::Kernel::memory_raw_check(gate, handle, 0x5au64, 0u64) == 0u64;
+        let geom_ok: bool8 = base_u != 0u64 && (base_u & 4095u64) == 0u64 && len_u == 8192u64;
+        let zero_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
+        let fill_ok: bool8 = |kernel|::Kernel::memory_raw_fill(gate, handle, 0x5au64, 0u64) == 0u64;
+        let read_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0x5au64, 0u64) == 0u64;
         let restored: |extent|::Extent in |backing|::OrdinaryBacking = maybe_carve(extent);
         // Notify coordinator while holding 2-page grant so coordinator checks provider's priv_use == 2!
-        let _m1: bool = blocks? |c|::send_cmd(gate, ctrl_tx, 1u64, len_u, 0u64, 0u64);
+        let _m1: bool8 = blocks? |c|::send_cmd(gate, ctrl_tx, 1u64, len_u, 0u64, 0u64);
         let cmd1: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
-        let rel_ok: bool = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
-        let _m2: bool = blocks? |c|::send_cmd(gate, ctrl_tx, 2u64, 0u64, 0u64, 0u64);
+        let rel_ok: bool8 = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
+        let _m2: bool8 = blocks? |c|::send_cmd(gate, ctrl_tx, 2u64, 0u64, 0u64, 0u64);
         // Wait for coordinator to verify provider's priv_use == 0 before starting the second allocation!
         let go2: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
         transition geom_ok && zero_ok && fill_ok && read_ok && cmd1.ok && cmd1.w0 == |c|::OP_RELEASE_ALL && rel_ok && go2.ok && go2.w0 == |c|::OP_PING {
@@ -422,7 +424,7 @@ public machine run_interposed_client(
         reaches none
         blocks?
     {
-        let _s: bool = blocks? |c|::send_cmd(gate, prov_req_tx, |c|::OP_PROVIDER_ALLOC, 4096u64, 4096u64, 0u64);
+        let _s: bool8 = blocks? |c|::send_cmd(gate, prov_req_tx, |c|::OP_PROVIDER_ALLOC, 4096u64, 4096u64, 0u64);
         let backing_accept_result: |backing|::BackingResult = blocks? |backing|::accept_provider_backing(gate, prov_rep_rx, 4096u64, 4096u64);
         transition backing_accept_result {
             |backing|::BackingResult::Granted { claim } -> blocks? hold_and_exit(gate, ctrl_rx, ctrl_tx, claim),
@@ -440,14 +442,14 @@ public machine run_interposed_client(
         blocks?
     {
         let { extent, handle } = claim;
-        let fill_ok: bool = |kernel|::Kernel::memory_raw_fill(gate, handle, 0x33u64, 0u64) == 0u64;
+        let fill_ok: bool8 = |kernel|::Kernel::memory_raw_fill(gate, handle, 0x33u64, 0u64) == 0u64;
         // Consume the linear Omega Extent value without calling Kernel::memory_release,
         // intentionally leaving the kernel handle live until process exit!
         let raw: |extent|::Extent = extent as - |backing|::OrdinaryBacking;
         let { base, length } = raw;
         let _b: address = base;
         let _l: u64 = length;
-        let _m3: bool = blocks? |c|::send_cmd(gate, ctrl_tx, 3u64, 0u64, 0u64, 0u64);
+        let _m3: bool8 = blocks? |c|::send_cmd(gate, ctrl_tx, 3u64, 0u64, 0u64, 0u64);
         let cmd2: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
         transition fill_ok && cmd2.ok && cmd2.w0 == |c|::OP_STOP {
             true -> (0u64),
@@ -461,7 +463,7 @@ public machine run_interposed_client(
 public machine run_phase3(
     gate: @|kernel|::Gate,
     image: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -470,7 +472,8 @@ public machine run_phase3(
     // and Client C (priv=0 [WITHHELD!], shared=16, chan=8, phys=ADMISSION).
     let prov_l: u64 = |task|::reserve(gate, image, 16u64, 4u64, 8u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 16u64);
     let cli_l: u64 = |task|::reserve(gate, image, 0u64, 16u64, 8u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES);
-    transition |c|::is_ok(prov_l) && |c|::is_ok(cli_l) {
+    let condition: bool8 = |c|::is_ok(prov_l) && |c|::is_ok(cli_l);
+    transition condition {
         true -> blocks? spawn_pair(gate, prov_l, cli_l, p0),
         _ -> cleanup_l(gate, prov_l, cli_l, false)
     }
@@ -480,7 +483,7 @@ public machine run_phase3(
         prov_l: u64,
         cli_l: u64,
         p0: |c|::PhysSnap
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -490,7 +493,8 @@ public machine run_phase3(
         let cli_c: u64 = blocks? |task|::spawn(gate, cli_l, |c|::ROLE_INTERPOSED_CLIENT, @eps, 0u64, @loans, 0u64);
         let prov_ctrl: |task|::Control = |task|::control(gate, prov_l);
         let cli_ctrl: |task|::Control = |task|::control(gate, cli_l);
-        transition |c|::is_ok(prov_c) && |c|::is_ok(cli_c) {
+        let condition: bool8 = |c|::is_ok(prov_c) && |c|::is_ok(cli_c);
+        transition condition {
             true -> blocks? unwrap_p(gate, prov_l, cli_l, prov_c, cli_c, prov_ctrl, cli_ctrl, p0),
             _ -> cleanup_l(gate, prov_l, cli_l, false)
         }
@@ -505,7 +509,7 @@ public machine run_phase3(
         prov_ctrl: |task|::Control,
         cli_ctrl: |task|::Control,
         p0: |c|::PhysSnap
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -524,7 +528,7 @@ public machine run_phase3(
         p_ch: |ipc|::Channel,
         cli_ctrl: |task|::Control,
         p0: |c|::PhysSnap
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -543,7 +547,7 @@ public machine run_phase3(
         p_ch: |ipc|::Channel,
         c_ch: |ipc|::Channel,
         p0: |c|::PhysSnap
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -552,38 +556,38 @@ public machine run_phase3(
         mutable rep_pair: [u64; 8];
         let c1: u64 = |kernel|::Kernel::channel(gate, @mutable req_pair);
         let c2: u64 = |kernel|::Kernel::channel(gate, @mutable rep_pair);
-        let e0: bool = blocks? |c|::send_ep_retry(gate, p_ch.sender, req_pair[1u64]);
-        let e1: bool = blocks? |c|::send_ep_retry(gate, p_ch.sender, rep_pair[0u64]);
-        let e2: bool = blocks? |c|::send_ep_retry(gate, c_ch.sender, req_pair[0u64]);
-        let e3: bool = blocks? |c|::send_ep_retry(gate, c_ch.sender, rep_pair[1u64]);
+        let e0: bool8 = blocks? |c|::send_ep_retry(gate, p_ch.sender, req_pair[1u64]);
+        let e1: bool8 = blocks? |c|::send_ep_retry(gate, p_ch.sender, rep_pair[0u64]);
+        let e2: bool8 = blocks? |c|::send_ep_retry(gate, c_ch.sender, req_pair[0u64]);
+        let e3: bool8 = blocks? |c|::send_ep_retry(gate, c_ch.sender, rep_pair[1u64]);
         // Wait for Client C to hold its first 2-page (8192B) exclusive writable Extent.
         let m1: |c|::Msg = blocks? |c|::recv_msg(gate, c_ch.receiver);
-        let _qs1: bool = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_PROVIDER_STATS, 0u64, 0u64, 0u64);
+        let _qs1: bool8 = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_PROVIDER_STATS, 0u64, 0u64, 0u64);
         let st1: |c|::Msg = blocks? |c|::recv_msg(gate, p_ch.receiver);
         // Tell Client C to release its 2-page grant.
-        let _r1: bool = blocks? |c|::send_cmd(gate, c_ch.sender, |c|::OP_RELEASE_ALL, 0u64, 0u64, 0u64);
+        let _r1: bool8 = blocks? |c|::send_cmd(gate, c_ch.sender, |c|::OP_RELEASE_ALL, 0u64, 0u64, 0u64);
         let m2: |c|::Msg = blocks? |c|::recv_msg(gate, c_ch.receiver);
-        let _qs2: bool = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_PROVIDER_STATS, 0u64, 0u64, 0u64);
+        let _qs2: bool8 = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_PROVIDER_STATS, 0u64, 0u64, 0u64);
         let st2: |c|::Msg = blocks? |c|::recv_msg(gate, p_ch.receiver);
         // Release Client C to request its second 1-page (4096B) grant before ungraceful exit.
-        let _go2: bool = blocks? |c|::send_cmd(gate, c_ch.sender, |c|::OP_PING, 0u64, 0u64, 0u64);
+        let _go2: bool8 = blocks? |c|::send_cmd(gate, c_ch.sender, |c|::OP_PING, 0u64, 0u64, 0u64);
         let m3: |c|::Msg = blocks? |c|::recv_msg(gate, c_ch.receiver);
-        let _qs3: bool = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_PROVIDER_STATS, 0u64, 0u64, 0u64);
+        let _qs3: bool8 = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_PROVIDER_STATS, 0u64, 0u64, 0u64);
         let st3: |c|::Msg = blocks? |c|::recv_msg(gate, p_ch.receiver);
         // Let Client C exit WITHOUT releasing; wait for full kernel teardown.
-        let _stop_c: bool = blocks? |c|::send_cmd(gate, c_ch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
-        let cli_ex_ok: bool = blocks? |c|::wait_returned_zero(gate, cli_c);
+        let _stop_c: bool8 = blocks? |c|::send_cmd(gate, c_ch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let cli_ex_ok: bool8 = blocks? |c|::wait_returned_zero(gate, cli_c);
         // Query provider after Client C exit: priv_use MUST be 0 (exact refund!).
-        let _qs4: bool = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_PROVIDER_STATS, 0u64, 0u64, 0u64);
+        let _qs4: bool8 = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_PROVIDER_STATS, 0u64, 0u64, 0u64);
         let st4: |c|::Msg = blocks? |c|::recv_msg(gate, p_ch.receiver);
         // Stop provider cleanly.
-        let _stop_p: bool = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
-        let prov_ex_ok: bool = blocks? |c|::wait_returned_zero(gate, prov_c);
+        let _stop_p: bool8 = blocks? |c|::send_cmd(gate, p_ch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let prov_ex_ok: bool8 = blocks? |c|::wait_returned_zero(gate, prov_c);
         let _cl0: u64 = |kernel|::Kernel::close(gate, p_ch.sender);
         let _cl1: u64 = |kernel|::Kernel::close(gate, p_ch.receiver);
         let _cl2: u64 = |kernel|::Kernel::close(gate, c_ch.sender);
         let _cl3: u64 = |kernel|::Kernel::close(gate, c_ch.receiver);
-        let rel_ok: bool = |task|::release(gate, cli_l) == 0u64 && |task|::release(gate, prov_l) == 0u64;
+        let rel_ok: bool8 = |task|::release(gate, cli_l) == 0u64 && |task|::release(gate, prov_l) == 0u64;
         let p1: |c|::PhysSnap = |c|::read_phys(gate);
         // Verify every single invariant:
         // st1: priv_use == 2, grants_issued == 1, denied_count == 1 (16384B policy cap), revoke_verified == 1
@@ -599,8 +603,8 @@ public machine run_phase3(
         gate: @|kernel|::Gate,
         l0: u64,
         l1: u64,
-        ok: bool
-    ) -> bool
+        ok: bool8
+    ) -> bool8
         reaches none
     {
         if_rel(gate, l0);
@@ -614,7 +618,8 @@ public machine run_phase3(
     )
         reaches none
     {
-        transition |c|::is_ok(l) {
+        let condition: bool8 = |c|::is_ok(l);
+        transition condition {
             true -> do_r(gate, l),
             _ -> done()
         }

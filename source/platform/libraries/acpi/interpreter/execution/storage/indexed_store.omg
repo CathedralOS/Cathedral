@@ -12,7 +12,7 @@ public machine retire(
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
     reference: u64,
-    byte_field: bool,
+    byte_field: bool8,
     source: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
     mutable staged: |model|::ObjectStore = $store;
@@ -22,22 +22,24 @@ public machine retire(
         true -> |operands|::contribute_operand(@mutable next, source),
         false -> status
     };
-    transition result == |execution|::ExecutionOutcome::Success {
+    let outcome: |execution|::ExecutionOutcome = match result == |execution|::ExecutionOutcome::Success {
         true -> {
             $store = staged;
             $frame = next;
             result
         },
         false -> result
-    }
+    };
+    outcome
 }
+
 machine selected(
     store: @|model|::ObjectStore,
     reference: u64,
-    byte_field: bool
+    byte_field: bool8
 ) -> |execution|::OperandResult {
     let count: u64 = store.space.object_count;
-    transition {
+    let outcome: |execution|::OperandResult = match {
         count > 64 || reference >= count || reference >= 64 -> failure(|execution|::ExecutionOutcome::InvalidState),
         _ ->
             match store.space.objects[reference].value {
@@ -58,7 +60,9 @@ machine selected(
                     },
                 _ -> failure(|execution|::ExecutionOutcome::InvalidTarget)
             }
-    }
+    };
+    outcome
+
     machine failure(
         status: |execution|::ExecutionOutcome
     ) -> |execution|::OperandResult {
@@ -67,6 +71,7 @@ machine selected(
             operand: |execution|::Operand::Uninitialized
         }
     }
+
     machine object(
         id: u64
     ) -> |execution|::OperandResult {
@@ -76,24 +81,27 @@ machine selected(
         }
     }
 }
+
 machine write(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @|execution|::Frame,
     reference: u64,
-    byte_field: bool,
+    byte_field: bool8,
     source: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
     let dest: |execution|::OperandResult = selected(store, reference, byte_field);
-    match dest.operand {
+    let dispatch_result: |execution|::ExecutionOutcome = match dest.operand {
         |execution|::Operand::Object { object_id } ->
             match byte_field {
                 true -> write_byte(input, store, frame, object_id, source),
                 false -> |generic_values|::copy_into(input, frame.source_length, frame.body.unit, store, object_id, source)
             },
         _ -> dest.outcome
-    }
+    };
+    dispatch_result
 }
+
 machine write_byte(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -102,7 +110,7 @@ machine write_byte(
     source: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
     let value: |execution|::ValueResult = |generic_values|::read_value(store, source);
-    transition value.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match value.outcome == |execution|::ExecutionOutcome::Success {
         false -> value.outcome,
         true ->
             match value.value {
@@ -112,15 +120,17 @@ machine write_byte(
                 |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
                 _ -> |execution|::ExecutionOutcome::UnsupportedValue
             }
-    }
+    };
+    dispatch_result
 }
+
 machine bytes(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @|execution|::Frame,
     destination: u64,
     source: |execution|::ValueResult,
-    string: bool
+    string: bool8
 ) -> |execution|::ExecutionOutcome {
     let data: |byte_storage|::ByteRead = |generic_values|::byte_snapshot(input, frame.source_length, frame.body.unit, store, source);
     transition {
@@ -130,6 +140,7 @@ machine bytes(
         _ -> |execution|::ExecutionOutcome::Empty
     }
 }
+
 machine put(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,

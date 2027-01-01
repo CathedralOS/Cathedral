@@ -114,8 +114,8 @@ public machine run(
         terminates?
     {
         // Launch Updater Agent in Root Matrix slot 4 (loan index 2 = l3) with source 0 root 0.
-        let ok1: bool = blocks? root_ok(gate, d, [|matrix|::SPAWN, SLOT_ADMIN, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let ok2: bool = blocks? root_ok(gate, d, [|matrix|::STORAGE_GRANT, SLOT_ADMIN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let ok1: bool8 = blocks? root_ok(gate, d, [|matrix|::SPAWN, SLOT_ADMIN, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let ok2: bool8 = blocks? root_ok(gate, d, [|matrix|::STORAGE_GRANT, SLOT_ADMIN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         transition ok1 && ok2 {
             true -> blocks? detect_boot(gate, d),
             _ -> (12u64)
@@ -180,20 +180,7 @@ machine start_storage(
     {
         let empty_ep: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64];
         let empty_loans: [u64; 14] = [
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64
+            0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64
         ];
         let child: u64 = blocks? |task|::spawn(gate, l4, 0u64, @empty_ep, 0u64, @empty_loans, 0u64);
         transition child < |kernel|::ERROR_BASE {
@@ -230,10 +217,11 @@ machine start_storage(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, driver.clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? connect_store_control(gate, driver, control_channel, |time|::after(value, 400u64)),
             |time|::Tick::Failed { code } -> (5u64)
-        }
+        };
+        outcome
     }
 
     machine connect_store_control(
@@ -421,10 +409,11 @@ machine start_root_matrix(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, driver.clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? connect_root_control(gate, driver, control_channel, |time|::after(value, 400u64)),
             |time|::Tick::Failed { code } -> (11u64)
-        }
+        };
+        outcome
     }
 
     machine connect_root_control(
@@ -458,7 +447,8 @@ machine start_root_matrix(
         blocks?
         terminates?
     {
-        transition blocks? root_ok(gate, d, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]) {
+        let condition: bool8 = blocks? root_ok(gate, d, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition condition {
             true -> (0u64),
             _ -> (11u64)
         }
@@ -482,7 +472,7 @@ machine root_ok(
     gate: @|kernel|::Gate,
     driver: @mutable Driver,
     request_words: [u64; 8]
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -558,6 +548,7 @@ machine admin_create_obj(
         |wire|::CallResult::Ok { words, bytes } -> check_ok(words),
         |wire|::CallResult::Failed { code } -> (0u64)
     }
+
     machine check_ok(
         words: [u64; 8]
     ) -> u64
@@ -594,11 +585,12 @@ machine launch_app(
     blocks?
     terminates?
 {
-    let p_ok: bool = blocks? root_ok(gate, d, [|matrix|::RUN_PAGES, slot, 16u64, 12u64, 0u64, 0u64, 0u64, 0u64]);
+    let p_ok: bool8 = blocks? root_ok(gate, d, [|matrix|::RUN_PAGES, slot, 16u64, 12u64, 0u64, 0u64, 0u64, 0u64]);
     transition p_ok {
         true -> blocks? do_run(gate, d, slot, prog_obj, scope_obj),
         _ -> (|kernel|::BUSY)
     }
+
     machine do_run(
         gate: @|kernel|::Gate,
         d: @mutable Driver,
@@ -624,7 +616,7 @@ machine check_app_version(
     d: @mutable Driver,
     slot: u64,
     expected_ver: u64
-) -> bool
+) -> bool8
     requires slot <= 4u64
     reaches none
     blocks?
@@ -641,7 +633,7 @@ machine check_nested_version(
     gate: @|kernel|::Gate,
     d: @mutable Driver,
     expected_ver: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -668,6 +660,7 @@ machine poll_update_done(
         true -> (|wire|::CallResult::Failed { code: |kernel|::TIMED_OUT }),
         _ -> blocks? step_poll(gate, d, slot, attempts)
     }
+
     machine step_poll(
         gate: @|kernel|::Gate,
         d: @mutable Driver,
@@ -685,6 +678,7 @@ machine poll_update_done(
             |wire|::CallResult::Failed { code } -> (|wire|::CallResult::Failed { code: code })
         }
     }
+
     machine check_done(
         gate: @|kernel|::Gate,
         d: @mutable Driver,
@@ -703,6 +697,7 @@ machine poll_update_done(
             _ -> (|wire|::CallResult::Ok { words: words, bytes: bytes })
         }
     }
+
     machine wait_and_retry(
         gate: @|kernel|::Gate,
         d: @mutable Driver,
@@ -722,7 +717,7 @@ machine poll_update_done(
 machine shutdown_clean(
     gate: @|kernel|::Gate,
     d: @mutable Driver
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -753,14 +748,15 @@ machine run_boot1(
     // Verify both installed program images start with ELF magic.
     let r1: |wire|::CallResult = blocks? admin_store(gate, d, |store|::READ, prog0, 0u64, 0u64, 4u64, 0u64, 0u64, 0u64);
     let r2: |wire|::CallResult = blocks? admin_store(gate, d, |store|::READ, prog1, 0u64, 0u64, 4u64, 0u64, 0u64, 0u64);
-    transition has_elf_magic(r1) && has_elf_magic(r2) {
+    let condition: bool8 = has_elf_magic(r1) && has_elf_magic(r2);
+    transition condition {
         true -> blocks? b1_setup_objects(gate, d),
         _ -> (20u64)
     }
 
     machine has_elf_magic(
         res: |wire|::CallResult
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition res {
@@ -813,12 +809,12 @@ machine run_boot1(
         let la: u64 = blocks? launch_app(gate, d, SLOT_A, v1, sa);
         let lb: u64 = blocks? launch_app(gate, d, SLOT_B, v1, sb);
         // Launch Nested Matrix in slot 2 (loan 0 = Nested Matrix, mask 2 = lends loan 1 = v1).
-        let ln1: bool = blocks? root_ok(gate, d, [|matrix|::SPAWN, SLOT_NESTED, 0u64, 2u64, 0u64, 0u64, 0u64, 0u64]);
-        let ln2: bool = blocks? root_ok(gate, d, [|matrix|::STORAGE_GRANT, SLOT_NESTED, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let ln3: bool = blocks? root_ok(gate, d, |wire|::route([|matrix|::SPAWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], SLOT_NESTED));
-        let va: bool = blocks? check_app_version(gate, d, SLOT_A, 1u64);
-        let vb: bool = blocks? check_app_version(gate, d, SLOT_B, 1u64);
-        let vc: bool = blocks? check_nested_version(gate, d, 1u64);
+        let ln1: bool8 = blocks? root_ok(gate, d, [|matrix|::SPAWN, SLOT_NESTED, 0u64, 2u64, 0u64, 0u64, 0u64, 0u64]);
+        let ln2: bool8 = blocks? root_ok(gate, d, [|matrix|::STORAGE_GRANT, SLOT_NESTED, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let ln3: bool8 = blocks? root_ok(gate, d, |wire|::route([|matrix|::SPAWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], SLOT_NESTED));
+        let va: bool8 = blocks? check_app_version(gate, d, SLOT_A, 1u64);
+        let vb: bool8 = blocks? check_app_version(gate, d, SLOT_B, 1u64);
+        let vc: bool8 = blocks? check_nested_version(gate, d, 1u64);
         transition la == 0u64 && lb == 0u64 && ln1 && ln2 && ln3 && va && vb && vc {
             true -> blocks? b1_seed_state(gate, d),
             _ -> (22u64)
@@ -835,16 +831,17 @@ machine run_boot1(
     {
         let wa: |wire|::CallResult = blocks? child_call(gate, d, SLOT_A, [|wire|::OP_WRITE_STATE, 0u64, 0u64, 10u64, 0xa111u64, 0u64, 0u64, 0u64]);
         let wb: |wire|::CallResult = blocks? child_call(gate, d, SLOT_B, [|wire|::OP_WRITE_STATE, 0u64, 0u64, 20u64, 0xb111u64, 0u64, 0u64, 0u64]);
-        let ok_a: bool = capture_a(d, wa);
-        let ok_b: bool = capture_b(d, wb);
+        let ok_a: bool8 = capture_a(d, wa);
+        let ok_b: bool8 = capture_b(d, wb);
         transition ok_a && ok_b {
             true -> blocks? b1_test_failed_candidate(gate, d),
             _ -> (23u64)
         }
+
         machine capture_a(
             d: @mutable Driver,
             res: |wire|::CallResult
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition res {
@@ -852,25 +849,28 @@ machine run_boot1(
                 |wire|::CallResult::Failed { code } -> (false)
             }
         }
+
         machine set_a(
             d: @mutable Driver,
             words: [u64; 8]
-        ) -> bool
+        ) -> bool8
             reaches none
         {
-            transition words[0] == 0u64 && words[1] != 0u64 {
+            let outcome: bool8 = match words[0] == 0u64 && words[1] != 0u64 {
                 true -> {
                     d.state_a_obj = words[1];
                     d.state_a_rev = words[2];
                     true
                 },
                 _ -> (false)
-            }
+            };
+            outcome
         }
+
         machine capture_b(
             d: @mutable Driver,
             res: |wire|::CallResult
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition res {
@@ -878,20 +878,22 @@ machine run_boot1(
                 |wire|::CallResult::Failed { code } -> (false)
             }
         }
+
         machine set_b(
             d: @mutable Driver,
             words: [u64; 8]
-        ) -> bool
+        ) -> bool8
             reaches none
         {
-            transition words[0] == 0u64 && words[1] != 0u64 {
+            let outcome: bool8 = match words[0] == 0u64 && words[1] != 0u64 {
                 true -> {
                     d.state_b_obj = words[1];
                     d.state_b_rev = words[2];
                     true
                 },
                 _ -> (false)
-            }
+            };
+            outcome
         }
     }
 
@@ -912,10 +914,10 @@ machine run_boot1(
         // Corrupt candidate MUST be refused before activation; LaunchRef and v1 fleet stay intact.
         let bad_rc: u64 = blocks? launch_app(gate, d, SLOT_D, bad, sd);
         let ref_rd: |wire|::CallResult = blocks? admin_read_two(gate, d, ref_id);
-        let ref_ok: bool = check_two(ref_rd, 1u64, v1, 1u64);
-        let va: bool = blocks? check_app_version(gate, d, SLOT_A, 1u64);
-        let vb: bool = blocks? check_app_version(gate, d, SLOT_B, 1u64);
-        let vc: bool = blocks? check_nested_version(gate, d, 1u64);
+        let ref_ok: bool8 = check_two(ref_rd, 1u64, v1, 1u64);
+        let va: bool8 = blocks? check_app_version(gate, d, SLOT_A, 1u64);
+        let vb: bool8 = blocks? check_app_version(gate, d, SLOT_B, 1u64);
+        let vc: bool8 = blocks? check_nested_version(gate, d, 1u64);
         transition bad_rc != 0u64 && ref_ok && va && vb && vc {
             true -> blocks? b1_install_and_publish_v2(gate, d),
             _ -> (24u64)
@@ -935,15 +937,16 @@ machine run_boot1(
         let stage_v2: u64 = d.v2_stage_obj;
         // Install immutable v2 object alongside live v1 via COPY (never overwriting v1_obj).
         let cp: |wire|::CallResult = blocks? admin_store(gate, d, |store|::COPY, stage_v2, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-        let ok_cp: bool = capture_v2(d, cp);
+        let ok_cp: bool8 = capture_v2(d, cp);
         transition ok_cp {
             true -> blocks? b1_atomic_swap(gate, d),
             _ -> (25u64)
         }
+
         machine capture_v2(
             d: @mutable Driver,
             res: |wire|::CallResult
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition res {
@@ -951,19 +954,21 @@ machine run_boot1(
                 |wire|::CallResult::Failed { code } -> (false)
             }
         }
+
         machine set_v2(
             d: @mutable Driver,
             words: [u64; 8]
-        ) -> bool
+        ) -> bool8
             reaches none
         {
-            transition words[0] == 0u64 && words[1] != 0u64 && words[1] != d.v1_obj {
+            let outcome: bool8 = match words[0] == 0u64 && words[1] != 0u64 && words[1] != d.v1_obj {
                 true -> {
                     d.v2_obj = words[1];
                     true
                 },
                 _ -> (false)
-            }
+            };
+            outcome
         }
     }
 
@@ -981,16 +986,21 @@ machine run_boot1(
         let v2: u64 = d.v2_obj;
         // Negative twin: stale revision prerequisite MUST fail atomically, touching neither object.
         let bad_b: |wire|::CallResult = blocks? child_call(gate, d, SLOT_ADMIN, [|wire|::OP_BATCH_SWAP, ref_id, 99u64, meta_id, 1u64, v2, 7000u64, 2u64]);
-        let bad_failed: bool = is_err(bad_b, |kernel|::WOULD_BLOCK);
+        let bad_failed: bool8 = is_err(bad_b, |kernel|::WOULD_BLOCK);
         let ref_pre: |wire|::CallResult = blocks? admin_read_two(gate, d, ref_id);
         let meta_pre: |wire|::CallResult = blocks? admin_read_two(gate, d, meta_id);
         // Positive atomic CHBATCH1 swap of LaunchRef + ReleaseMeta together.
         let good_b: |wire|::CallResult = blocks? child_call(gate, d, SLOT_ADMIN, [|wire|::OP_BATCH_SWAP, ref_id, 1u64, meta_id, 1u64, v2, 7001u64, 2u64]);
-        let good_ok: bool = is_ok(good_b);
+        let good_ok: bool8 = is_ok(good_b);
         let ref_post: |wire|::CallResult = blocks? admin_read_two(gate, d, ref_id);
         let meta_post: |wire|::CallResult = blocks? admin_read_two(gate, d, meta_id);
-        transition bad_failed && check_two(ref_pre, 1u64, v1, 1u64) && check_two(meta_pre, 1u64, 1u64, v1) && good_ok && check_two(ref_post, 2u64, v2, 2u64)
-                && check_two(meta_post, 2u64, 2u64, v2) {
+        let condition: bool8 = bad_failed && check_two(ref_pre, 1u64, v1, 1u64) && check_two(meta_pre, 1u64, 1u64, v1) && good_ok && check_two(
+            ref_post,
+            2u64,
+            v2,
+            2u64
+        ) && check_two(meta_post, 2u64, 2u64, v2);
+        transition condition {
             true -> blocks? b1_launch_fresh_v2_and_gc(gate, d),
             _ -> (26u64)
         }
@@ -1012,11 +1022,12 @@ machine run_boot1(
         let col_st: |wire|::CallResult = blocks? admin_store(gate, d, |store|::COLLECT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         // Fresh launch in slot 3 from updated LaunchRef (v2_obj) MUST start version 2 while A,B,C run v1!
         let ld: u64 = blocks? launch_app(gate, d, SLOT_D, v2, sd);
-        let vd: bool = blocks? check_app_version(gate, d, SLOT_D, 2u64);
-        let va: bool = blocks? check_app_version(gate, d, SLOT_A, 1u64);
-        let vb: bool = blocks? check_app_version(gate, d, SLOT_B, 1u64);
-        let vc: bool = blocks? check_nested_version(gate, d, 1u64);
-        transition is_ok(del_st) && is_ok(col_st) && ld == 0u64 && vd && va && vb && vc {
+        let vd: bool8 = blocks? check_app_version(gate, d, SLOT_D, 2u64);
+        let va: bool8 = blocks? check_app_version(gate, d, SLOT_A, 1u64);
+        let vb: bool8 = blocks? check_app_version(gate, d, SLOT_B, 1u64);
+        let vc: bool8 = blocks? check_nested_version(gate, d, 1u64);
+        let condition: bool8 = is_ok(del_st) && is_ok(col_st) && ld == 0u64 && vd && va && vb && vc;
+        transition condition {
             true -> blocks? b1_test_unauth(gate, d),
             _ -> (27u64)
         }
@@ -1038,6 +1049,7 @@ machine run_boot1(
             |wire|::CallResult::Ok { words, bytes } -> blocks? check_unauth(gate, d, words),
             |wire|::CallResult::Failed { code } -> (28u64)
         }
+
         machine check_unauth(
             gate: @|kernel|::Gate,
             d: @mutable Driver,
@@ -1097,16 +1109,18 @@ machine run_boot1(
                 0u64
             ]
         );
-        let ok_n: bool = capture_inc_a(d, n_res, 101u64);
-        transition is_ok(cfg) && ok_n {
+        let ok_n: bool8 = capture_inc_a(d, n_res, 101u64);
+        let condition: bool8 = is_ok(cfg) && ok_n;
+        transition condition {
             true -> blocks? b1_wait_a_ready(gate, d),
             _ -> (29u64)
         }
+
         machine capture_inc_a(
             d: @mutable Driver,
             res: |wire|::CallResult,
             req_id: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition res {
@@ -1114,20 +1128,22 @@ machine run_boot1(
                 |wire|::CallResult::Failed { code } -> (false)
             }
         }
+
         machine set_inc_a(
             d: @mutable Driver,
             words: [u64; 8],
             req_id: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
-            transition words[0] == 0u64 && words[1] != 0u64 && words[2] == req_id {
+            let outcome: bool8 = match words[0] == 0u64 && words[1] != 0u64 && words[2] == req_id {
                 true -> {
                     d.inc_a = words[1];
                     true
                 },
                 _ -> (false)
-            }
+            };
+            outcome
         }
     }
 
@@ -1141,7 +1157,7 @@ machine run_boot1(
     {
         let st_res: |wire|::CallResult = blocks? poll_update_done(gate, d, SLOT_A, 100u64);
         let expected_rev: u64 = d.state_a_rev +% 1u64;
-        let ready_ok: bool = check_update_status(st_res, |matrix|::UPDATE_STATE_READY, 101u64, d.inc_a, 2u64, expected_rev, d.v2_obj);
+        let ready_ok: bool8 = check_update_status(st_res, |matrix|::UPDATE_STATE_READY, 101u64, d.inc_a, 2u64, expected_rev, d.v2_obj);
         transition ready_ok {
             true -> blocks? b1_restart_a_on_v2(gate, d, expected_rev),
             _ -> (30u64)
@@ -1161,18 +1177,19 @@ machine run_boot1(
         let v2: u64 = d.v2_obj;
         let sa: u64 = d.scope_a;
         let sa_obj: u64 = d.state_a_obj;
-        let stop_ok: bool = blocks? root_ok(gate, d, [|matrix|::STOP, SLOT_A, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let stop_ok: bool8 = blocks? root_ok(gate, d, [|matrix|::STOP, SLOT_A, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let launch_rc: u64 = blocks? launch_app(gate, d, SLOT_A, v2, sa);
         // Old READY update notice MUST be cleared on replacement!
         let st_after: |wire|::CallResult = blocks? root_call(gate, d, [|matrix|::UPDATE_STATUS, SLOT_A, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let cleared_ok: bool = check_update_status(st_after, |matrix|::UPDATE_STATE_NONE, 0u64, 0u64, 0u64, 0u64, 0u64);
-        let is_v2: bool = blocks? check_app_version(gate, d, SLOT_A, 2u64);
+        let cleared_ok: bool8 = check_update_status(st_after, |matrix|::UPDATE_STATE_NONE, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let is_v2: bool8 = blocks? check_app_version(gate, d, SLOT_A, 2u64);
         // Verify new v2 Instance A reads exact checkpoint written by v1 A during UPDATE_PREPARE!
         let rd: |wire|::CallResult = blocks? child_call(gate, d, SLOT_A, [|wire|::OP_READ_STATE, sa_obj, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let chk_ok: bool = check_two(rd, chk_rev, |wire|::CHECKPOINT_SEQ, 0xa222u64);
+        let chk_ok: bool8 = check_two(rd, chk_rev, |wire|::CHECKPOINT_SEQ, 0xa222u64);
         // Write post-update v2 record for cold reboot check.
         let wr: |wire|::CallResult = blocks? child_call(gate, d, SLOT_A, [|wire|::OP_WRITE_STATE, sa_obj, chk_rev, 30u64, 0xa333u64, 0u64, 0u64, 0u64]);
-        transition stop_ok && launch_rc == 0u64 && cleared_ok && is_v2 && chk_ok && is_ok(wr) {
+        let condition: bool8 = stop_ok && launch_rc == 0u64 && cleared_ok && is_v2 && chk_ok && is_ok(wr);
+        transition condition {
             true -> blocks? b1_instance_b_defer(gate, d),
             _ -> (31u64)
         }
@@ -1204,16 +1221,18 @@ machine run_boot1(
                 0u64
             ]
         );
-        let ok_n: bool = capture_inc_b(d, n_res, 102u64);
-        transition is_ok(cfg) && ok_n {
+        let ok_n: bool8 = capture_inc_b(d, n_res, 102u64);
+        let condition: bool8 = is_ok(cfg) && ok_n;
+        transition condition {
             true -> blocks? b1_check_b_deferred(gate, d),
             _ -> (32u64)
         }
+
         machine capture_inc_b(
             d: @mutable Driver,
             res: |wire|::CallResult,
             req_id: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition res {
@@ -1221,20 +1240,22 @@ machine run_boot1(
                 |wire|::CallResult::Failed { code } -> (false)
             }
         }
+
         machine set_inc_b(
             d: @mutable Driver,
             words: [u64; 8],
             req_id: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
-            transition words[0] == 0u64 && words[1] != 0u64 && words[2] == req_id {
+            let outcome: bool8 = match words[0] == 0u64 && words[1] != 0u64 && words[2] == req_id {
                 true -> {
                     d.inc_b = words[1];
                     true
                 },
                 _ -> (false)
-            }
+            };
+            outcome
         }
     }
 
@@ -1249,12 +1270,13 @@ machine run_boot1(
         let sb_obj: u64 = d.state_b_obj;
         let sb_rev: u64 = d.state_b_rev;
         let st_res: |wire|::CallResult = blocks? poll_update_done(gate, d, SLOT_B, 100u64);
-        let def_ok: bool = check_update_status(st_res, |matrix|::UPDATE_STATE_DEFERRED, 102u64, d.inc_b, 2u64, 0u64, d.v2_obj);
+        let def_ok: bool8 = check_update_status(st_res, |matrix|::UPDATE_STATE_DEFERRED, 102u64, d.inc_b, 2u64, 0u64, d.v2_obj);
         // Instance B stays running on v1 and keeps writing compatible state alongside v2 A!
-        let still_v1: bool = blocks? check_app_version(gate, d, SLOT_B, 1u64);
+        let still_v1: bool8 = blocks? check_app_version(gate, d, SLOT_B, 1u64);
         let wb2: |wire|::CallResult = blocks? child_call(gate, d, SLOT_B, [|wire|::OP_WRITE_STATE, sb_obj, sb_rev, 21u64, 0xb222u64, 0u64, 0u64, 0u64]);
-        let a_still_v2: bool = blocks? check_app_version(gate, d, SLOT_A, 2u64);
-        transition def_ok && still_v1 && is_ok(wb2) && a_still_v2 {
+        let a_still_v2: bool8 = blocks? check_app_version(gate, d, SLOT_A, 2u64);
+        let condition: bool8 = def_ok && still_v1 && is_ok(wb2) && a_still_v2;
+        transition condition {
             true -> blocks? b1_test_timeout_nonblocking(gate, d),
             _ -> (33u64)
         }
@@ -1289,20 +1311,22 @@ machine run_boot1(
             ]
         );
         let t1: |time|::Tick = |time|::read(gate, d.clock);
-        let ok_n: bool = capture_inc_d(d, n_res, 103u64);
-        let fast: bool = elapsed_under(t0, t1, 80u64);
+        let ok_n: bool8 = capture_inc_d(d, n_res, 103u64);
+        let fast: bool8 = elapsed_under(t0, t1, 80u64);
         // While D is stalling, updater & siblings A (v2) and B (v1) remain completely unblocked!
-        let a_live: bool = blocks? check_app_version(gate, d, SLOT_A, 2u64);
-        let b_live: bool = blocks? check_app_version(gate, d, SLOT_B, 1u64);
-        transition is_ok(cfg) && ok_n && fast && a_live && b_live {
+        let a_live: bool8 = blocks? check_app_version(gate, d, SLOT_A, 2u64);
+        let b_live: bool8 = blocks? check_app_version(gate, d, SLOT_B, 1u64);
+        let condition: bool8 = is_ok(cfg) && ok_n && fast && a_live && b_live;
+        transition condition {
             true -> blocks? b1_wait_d_timeout(gate, d),
             _ -> (34u64)
         }
+
         machine elapsed_under(
             a: |time|::Tick,
             b: |time|::Tick,
             limit: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition a {
@@ -1310,11 +1334,12 @@ machine run_boot1(
                 _ -> (false)
             }
         }
+
         machine check_b(
             v0: u64,
             b: |time|::Tick,
             limit: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition b {
@@ -1333,13 +1358,13 @@ machine run_boot1(
         terminates?
     {
         let st_res: |wire|::CallResult = blocks? poll_update_done(gate, d, SLOT_D, 100u64);
-        let to_ok: bool = check_update_status(st_res, |matrix|::UPDATE_STATE_TIMED_OUT, 103u64, d.inc_d, 2u64, 0u64, d.v2_obj);
+        let to_ok: bool8 = check_update_status(st_res, |matrix|::UPDATE_STATE_TIMED_OUT, 103u64, d.inc_d, 2u64, 0u64, d.v2_obj);
         // Wait for D's late reply (at ~180 ticks) to arrive and be drained silently by Stock Matrix.
         blocks? |wire|::sleep_ticks(gate, d.clock, 90u64);
         // Confirm D is cleanly usable again and status stayed TIMED_OUT (late reply never promoted it to READY!).
         let st_still: |wire|::CallResult = blocks? root_call(gate, d, [|matrix|::UPDATE_STATUS, SLOT_D, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let still_to: bool = check_update_status(st_still, |matrix|::UPDATE_STATE_TIMED_OUT, 103u64, d.inc_d, 2u64, 0u64, d.v2_obj);
-        let d_alive: bool = blocks? check_app_version(gate, d, SLOT_D, 2u64);
+        let still_to: bool8 = check_update_status(st_still, |matrix|::UPDATE_STATE_TIMED_OUT, 103u64, d.inc_d, 2u64, 0u64, d.v2_obj);
+        let d_alive: bool8 = blocks? check_app_version(gate, d, SLOT_D, 2u64);
         transition to_ok && still_to && d_alive {
             true -> blocks? b1_test_forged_and_exit(gate, d),
             _ -> (35u64)
@@ -1360,12 +1385,12 @@ machine run_boot1(
         let c1: |wire|::CallResult = blocks? child_call(gate, d, SLOT_D, [|wire|::OP_SET_BEHAVIOR, |wire|::MODE_FORGE_REQ, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let n1: |wire|::CallResult = blocks? root_call(gate, d, [|matrix|::UPDATE_NOTIFY, SLOT_D, 104u64, 2u64, v2, |matrix|::UPDATE_FLAG_NOTIFY, 0u64, 0u64]);
         let s1: |wire|::CallResult = blocks? poll_update_done(gate, d, SLOT_D, 100u64);
-        let ok1: bool = is_ok(c1) && is_ok(n1) && check_update_status(s1, |matrix|::UPDATE_STATE_INVALID, 104u64, inc_d, 2u64, 0u64, v2);
+        let ok1: bool8 = is_ok(c1) && is_ok(n1) && check_update_status(s1, |matrix|::UPDATE_STATE_INVALID, 104u64, inc_d, 2u64, 0u64, v2);
         // Forged incarnation -> UPDATE_STATE_INVALID
         let c2: |wire|::CallResult = blocks? child_call(gate, d, SLOT_D, [|wire|::OP_SET_BEHAVIOR, |wire|::MODE_FORGE_INC, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let n2: |wire|::CallResult = blocks? root_call(gate, d, [|matrix|::UPDATE_NOTIFY, SLOT_D, 105u64, 2u64, v2, |matrix|::UPDATE_FLAG_NOTIFY, 0u64, 0u64]);
         let s2: |wire|::CallResult = blocks? poll_update_done(gate, d, SLOT_D, 100u64);
-        let ok2: bool = is_ok(c2) && is_ok(n2) && check_update_status(s2, |matrix|::UPDATE_STATE_INVALID, 105u64, inc_d, 2u64, 0u64, v2);
+        let ok2: bool8 = is_ok(c2) && is_ok(n2) && check_update_status(s2, |matrix|::UPDATE_STATE_INVALID, 105u64, inc_d, 2u64, 0u64, v2);
         // Exit during UPDATE_PREPARE -> UPDATE_STATE_EXITED
         let c3: |wire|::CallResult = blocks? child_call(
             gate,
@@ -1384,10 +1409,10 @@ machine run_boot1(
         );
         let n3: |wire|::CallResult = blocks? root_call(gate, d, [|matrix|::UPDATE_NOTIFY, SLOT_D, 106u64, 2u64, v2, |matrix|::UPDATE_FLAG_NOTIFY, 0u64, 0u64]);
         let s3: |wire|::CallResult = blocks? poll_update_done(gate, d, SLOT_D, 100u64);
-        let ok3: bool = is_ok(c3) && is_ok(n3) && check_update_status(s3, |matrix|::UPDATE_STATE_EXITED, 106u64, inc_d, 2u64, 0u64, v2);
+        let ok3: bool8 = is_ok(c3) && is_ok(n3) && check_update_status(s3, |matrix|::UPDATE_STATE_EXITED, 106u64, inc_d, 2u64, 0u64, v2);
         // Verify UPDATE_NOTIFY on the now-empty/dead slot immediately returns PEER_CLOSED!
         let n4: |wire|::CallResult = blocks? root_call(gate, d, [|matrix|::UPDATE_NOTIFY, SLOT_D, 107u64, 2u64, v2, |matrix|::UPDATE_FLAG_NOTIFY, 0u64, 0u64]);
-        let ok4: bool = is_err(n4, |kernel|::PEER_CLOSED);
+        let ok4: bool8 = is_err(n4, |kernel|::PEER_CLOSED);
         transition ok1 && ok2 && ok3 && ok4 {
             true -> blocks? b1_test_subtree_teardown(gate, d),
             _ -> (36u64)
@@ -1406,12 +1431,13 @@ machine run_boot1(
         |wire|::write_line(gate, @msg6[..]);
         // Matrix subtree lifetime rule: STOP(nested) cleanly stops nested Matrix + v1 child C
         // without disturbing v2 Instance A or deferred v1 Instance B!
-        let c_pre: bool = blocks? check_nested_version(gate, d, 1u64);
-        let stop_n: bool = blocks? root_ok(gate, d, [|matrix|::STOP, SLOT_NESTED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let c_pre: bool8 = blocks? check_nested_version(gate, d, 1u64);
+        let stop_n: bool8 = blocks? root_ok(gate, d, [|matrix|::STOP, SLOT_NESTED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let c_post: |wire|::CallResult = blocks? nested_child_call(gate, d, [|wire|::OP_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let a_ok: bool = blocks? check_app_version(gate, d, SLOT_A, 2u64);
-        let b_ok: bool = blocks? check_app_version(gate, d, SLOT_B, 1u64);
-        transition c_pre && stop_n && is_err(c_post, |kernel|::PEER_CLOSED) && a_ok && b_ok {
+        let a_ok: bool8 = blocks? check_app_version(gate, d, SLOT_A, 2u64);
+        let b_ok: bool8 = blocks? check_app_version(gate, d, SLOT_B, 1u64);
+        let condition: bool8 = c_pre && stop_n && is_err(c_post, |kernel|::PEER_CLOSED) && a_ok && b_ok;
+        transition condition {
             true -> blocks? b1_persist_and_finish(gate, d),
             _ -> (37u64)
         }
@@ -1433,7 +1459,8 @@ machine run_boot1(
         let sa: u64 = d.scope_a;
         // Record [state_a_obj, v2_obj, scope_a] in boot_state_obj (rev 1 -> rev 2) for Boot 2.
         let wr: |wire|::CallResult = blocks? admin_store(gate, d, |store|::PUBLISH, bs_obj, 1u64, 0u64, 24u64, sa_obj, v2, sa);
-        transition is_ok(wr) {
+        let condition: bool8 = is_ok(wr);
+        transition condition {
             true -> blocks? finish_b1(gate, d),
             _ -> (38u64)
         }
@@ -1447,7 +1474,7 @@ machine run_boot1(
         blocks?
         terminates?
     {
-        let ignored: bool = blocks? shutdown_clean(gate, d);
+        let ignored: bool8 = blocks? shutdown_clean(gate, d);
         let msg: [u8; 33] = "Cathedral update: boot1 verified\n";
         |wire|::write_line(gate, @msg[..]);
         0u64
@@ -1457,7 +1484,7 @@ machine run_boot1(
         d: @mutable Driver,
         res: |wire|::CallResult,
         req_id: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition res {
@@ -1465,20 +1492,22 @@ machine run_boot1(
             |wire|::CallResult::Failed { code } -> (false)
         }
     }
+
     machine set_inc_d(
         d: @mutable Driver,
         words: [u64; 8],
         req_id: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition words[0] == 0u64 && words[1] != 0u64 && words[2] == req_id {
+        let outcome: bool8 = match words[0] == 0u64 && words[1] != 0u64 && words[2] == req_id {
             true -> {
                 d.inc_d = words[1];
                 true
             },
             _ -> (false)
-        }
+        };
+        outcome
     }
 }
 
@@ -1553,12 +1582,12 @@ machine run_boot2(
         let scope_a: u64 = bsw[6];
         let ref_rd: |wire|::CallResult = blocks? admin_read_two(gate, d, ref_obj);
         let meta_rd: |wire|::CallResult = blocks? admin_read_two(gate, d, meta_obj);
-        let refs_ok: bool = bsw[0] == 0u64 && check_two(ref_rd, 2u64, v2_obj, 2u64) && check_two(meta_rd, 2u64, 2u64, v2_obj);
+        let refs_ok: bool8 = bsw[0] == 0u64 && check_two(ref_rd, 2u64, v2_obj, 2u64) && check_two(meta_rd, 2u64, 2u64, v2_obj);
         // Launch fresh Instance A from persisted LaunchRef (v2_obj) with scope_a -> MUST run v2 and read post-update state!
         let la: u64 = blocks? launch_app(gate, d, SLOT_A, v2_obj, scope_a);
-        let is_v2: bool = blocks? check_app_version(gate, d, SLOT_A, 2u64);
+        let is_v2: bool8 = blocks? check_app_version(gate, d, SLOT_A, 2u64);
         let sa_rd: |wire|::CallResult = blocks? child_call(gate, d, SLOT_A, [|wire|::OP_READ_STATE, state_a_obj, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let state_ok: bool = check_two(sa_rd, 3u64, 30u64, 0xa333u64);
+        let state_ok: bool8 = check_two(sa_rd, 3u64, 30u64, 0xa333u64);
         transition refs_ok && la == 0u64 && is_v2 && state_ok {
             true -> blocks? finish_b2(gate, d),
             _ -> (43u64)
@@ -1573,7 +1602,7 @@ machine run_boot2(
         blocks?
         terminates?
     {
-        let ignored: bool = blocks? shutdown_clean(gate, d);
+        let ignored: bool8 = blocks? shutdown_clean(gate, d);
         let msg: [u8; 27] = "Cathedral update: verified\n";
         |wire|::write_line(gate, @msg[..]);
         0u64
@@ -1582,7 +1611,7 @@ machine run_boot2(
 
 machine is_ok(
     res: |wire|::CallResult
-) -> bool
+) -> bool8
     reaches none
 {
     transition res {
@@ -1594,7 +1623,7 @@ machine is_ok(
 machine is_err(
     res: |wire|::CallResult,
     expected_code: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition res {
@@ -1608,7 +1637,7 @@ machine check_two(
     exp_rev: u64,
     exp_w0: u64,
     exp_w1: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition res {
@@ -1625,7 +1654,7 @@ machine check_update_status(
     exp_ver: u64,
     exp_chk: u64,
     exp_obj: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition res {

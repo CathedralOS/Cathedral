@@ -18,8 +18,8 @@ public data ConnectorHandles [copy] {
 }
 
 public data MatrixClient [copy] {
-    initialized: bool;
-    closed: bool;
+    initialized: bool8;
+    closed: bool8;
     handles: ConnectorHandles;
     tx_seq: u64;
     rx_seq: u64;
@@ -28,7 +28,7 @@ public data MatrixClient [copy] {
 }
 
 public data BrokerLink [copy] {
-    active: bool;
+    active: bool8;
     writer: u64;
     reader: u64;
     wait: u64;
@@ -58,7 +58,7 @@ public data SendOutcome [copy] {
 }
 
 public data SubsystemClient [copy] {
-    active: bool;
+    active: bool8;
     contract_id: u64;
     req_tx: u64;
     rep_rx: u64;
@@ -68,7 +68,7 @@ public data SubsystemClient [copy] {
 
 public data AcceptDuplexOutcome [copy] {
     case Ok(sub: SubsystemClient);
-    case PartialFail(dropped_ep: bool);
+    case PartialFail(dropped_ep: bool8);
     case Err(status: u64);
 }
 
@@ -128,10 +128,11 @@ machine now_ticks(
     reaches none
 {
     let clk: u64 = |kernel|::Kernel::clock(gate);
-    transition |time|::read(gate, clk) {
+    let outcome: u64 = match |time|::read(gate, clk) {
         |time|::Tick::Read { value } -> (value),
         _ -> (0u64)
-    }
+    };
+    outcome
 }
 
 // Initialize a unidirectional shared_mutable ring header `[magic, version, 0, flags]`.
@@ -139,7 +140,7 @@ public machine ring_init(
     gate: @|kernel|::Gate,
     writer_handle: u64,
     flags: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -297,11 +298,12 @@ public machine ring_read_wait(
         mutable frame: [u64; 8];
         let slot_word_offset: u64 = |proto|::slot_word_offset(expected_sequence);
         let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, slot_word_offset, @mutable frame, 8u64);
-        transition {
+        let outcome: FrameOutcome = match {
             shared_read_status != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
             !|proto|::frame_valid(@frame) -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
             _ -> (FrameOutcome::Ok { w0: frame[0u64], w1: frame[1u64], w2: frame[2u64], w3: frame[3u64], w4: frame[4u64], w5: frame[5u64], w6: frame[6u64] })
-        }
+        };
+        outcome
     }
 }
 
@@ -367,7 +369,7 @@ public machine client_lookup(
             grant_rx: connector_record_words[6u64],
             flags: connector_record_words[7u64]
         };
-        let init_ok: bool = blocks? ring_init(gate, hs.writer, hs.flags);
+        let init_ok: bool8 = blocks? ring_init(gate, hs.writer, hs.flags);
         transition init_ok {
             true -> store(client, hs),
             _ -> (LookupOutcome::Unavailable { code: |kernel|::DENIED })
@@ -563,6 +565,7 @@ public machine client_close(
             true -> blocks? do_m(gate, h),
             _ -> done()
         }
+
         machine do_m(
             gate: @|kernel|::Gate,
             h: u64
@@ -584,6 +587,7 @@ public machine client_close(
             true -> do_n(gate, h),
             _ -> done()
         }
+
         machine do_n(
             gate: @|kernel|::Gate,
             h: u64
@@ -604,6 +608,7 @@ public machine client_close(
             true -> do_e(gate, h),
             _ -> done()
         }
+
         machine do_e(
             gate: @|kernel|::Gate,
             h: u64
@@ -628,8 +633,8 @@ public machine accept_duplex_offer(
     gate: @|kernel|::Gate,
     grant_rx: u64,
     contract_id: u64,
-    expect_backing: bool,
-    try_only_second: bool
+    expect_backing: bool8,
+    try_only_second: bool8
 ) -> AcceptDuplexOutcome
     reaches none
     blocks?
@@ -646,8 +651,8 @@ public machine accept_duplex_offer(
         grant_rx: u64,
         contract_id: u64,
         req_tx: u64,
-        expect_backing: bool,
-        try_only: bool
+        expect_backing: bool8,
+        try_only: bool8
     ) -> AcceptDuplexOutcome
         reaches none
         blocks?
@@ -669,7 +674,7 @@ public machine accept_duplex_offer(
         contract_id: u64,
         req_tx: u64,
         rep_rx: u64,
-        expect_backing: bool
+        expect_backing: bool8
     ) -> AcceptDuplexOutcome
         reaches none
         blocks?
@@ -833,6 +838,7 @@ public machine subsystem_close(
             true -> do_e(gate, h),
             _ -> done()
         }
+
         machine do_e(
             gate: @|kernel|::Gate,
             h: u64
@@ -854,6 +860,7 @@ public machine subsystem_close(
             true -> blocks? do_m(gate, h),
             _ -> done()
         }
+
         machine do_m(
             gate: @|kernel|::Gate,
             h: u64
@@ -882,7 +889,7 @@ public machine broker_link_send(
     w4: u64,
     w5: u64,
     w6: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -901,7 +908,7 @@ public machine broker_link_send(
         w4: u64,
         w5: u64,
         w6: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -914,7 +921,7 @@ public machine broker_link_send(
 
     machine bump(
         link: @mutable BrokerLink
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         link.tx_seq = link.tx_seq +% 1u64;
@@ -1009,6 +1016,7 @@ public machine broker_link_close(
             true -> blocks? do_m(gate, h),
             _ -> done()
         }
+
         machine do_m(
             gate: @|kernel|::Gate,
             h: u64
@@ -1030,6 +1038,7 @@ public machine broker_link_close(
             true -> do_n(gate, h),
             _ -> done()
         }
+
         machine do_n(
             gate: @|kernel|::Gate,
             h: u64
@@ -1050,6 +1059,7 @@ public machine broker_link_close(
             true -> do_e(gate, h),
             _ -> done()
         }
+
         machine do_e(
             gate: @|kernel|::Gate,
             h: u64

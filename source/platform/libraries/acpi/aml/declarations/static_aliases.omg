@@ -21,23 +21,24 @@ public machine resolve(
 ) -> Binding {
     search(input, start, end, target, |names|::root(), false, fuel)
 }
+
 machine search(
     input: @[u8],
     start: u64,
     end: u64,
     path: |model|::Path,
     base: |model|::Path,
-    ascend: bool,
+    ascend: bool8,
     fuel: u64
 ) -> Binding
     terminates by fuel
 {
     let found: |declarations|::Located = |declarations|::locate_binding(input, start, end, path, fuel);
-    transition {
+    let dispatch_result: Binding = match {
         found.span.outcome == |model|::Outcome::MissingObject && ascend && base.count > 0 && path.count > 1 && path.count <= 16 && found.remaining < fuel -> {
             let parent: |model|::PathResult = |names|::parent(base);
             mutable higher: |model|::Path = parent.value;
-            transition parent.outcome == |model|::Outcome::Success && higher.count < 16 {
+            match parent.outcome == |model|::Outcome::Success && higher.count < 16 {
                 true -> {
                     higher.segments[higher.count] = path.segments[path.count - 1];
                     higher.count = higher.count + 1;
@@ -49,14 +50,14 @@ machine search(
         found.span.outcome != |model|::Outcome::Success -> Binding { span: found.span, path: path },
         _ -> {
             let opcode: |model|::Read = |bytes|::opcode_slice(input, found.span.end, found.span.body);
-            transition {
+            match {
                 opcode.outcome != |model|::Outcome::Success -> failed(opcode.outcome, found.span.body),
                 opcode.value != |opcodes|::OP_Alias as u64 -> Binding { span: found.span, path: path },
                 found.remaining >= fuel -> failed(|model|::Outcome::WorkLimit, found.span.body),
                 _ -> {
                     let src: |model|::PathResult = |names|::namestring_slice(input, found.span.end, opcode.next);
                     let next: |model|::PathResult = |names|::resolve(src.value, found.alias_scope);
-                    transition {
+                    match {
                         src.outcome != |model|::Outcome::Success -> failed(src.outcome, src.offset),
                         next.outcome != |model|::Outcome::Success -> failed(next.outcome, next.offset),
                         _ -> search(input, start, end, next.value, found.alias_scope, |names|::search_rules_apply(src.value), found.remaining)
@@ -64,8 +65,10 @@ machine search(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine failed(
     outcome: |model|::Outcome,
     at: u64

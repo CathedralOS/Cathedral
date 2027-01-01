@@ -26,7 +26,7 @@ data Replaced [copy] {
 
 machine keyboard_denied(
     gate: @|kernel|::Gate
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -40,7 +40,7 @@ machine exchange_byte(
     client: @mutable |connection|::Peer,
     clock: u64,
     value: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -61,7 +61,7 @@ public machine echo(
     blocks?
     terminates?
 {
-    let kb_ok: bool = blocks? keyboard_denied(gate);
+    let kb_ok: bool8 = blocks? keyboard_denied(gate);
     let launch_denied: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let tick: |time|::Tick = |time|::read(gate, clock);
@@ -161,7 +161,7 @@ public machine restart(
     blocks?
     terminates?
 {
-    let kb_ok: bool = blocks? keyboard_denied(gate);
+    let kb_ok: bool8 = blocks? keyboard_denied(gate);
     let first_launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
     let second_launch: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
     let missing_launch_result: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
@@ -530,7 +530,7 @@ public machine restart(
         blocks?
         terminates?
     {
-        let e1: bool = blocks? exchange_byte(gate, @mutable target.peer, clock, 1u64);
+        let e1: bool8 = blocks? exchange_byte(gate, @mutable target.peer, clock, 1u64);
         // Leave a reply queued across the other child's cancellation/replacement.
         mutable q_msg: [u64; 8];
         q_msg[0] = MSG_Q;
@@ -541,7 +541,8 @@ public machine restart(
         let closed: u64 = blocks? |connection|::close(gate, @mutable target.peer);
         let new_child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, gen + 1u64);
         let opened: |ipc|::Opened = |helpers|::port_connect(gate, port);
-        transition e1 && begun == 0u64 && cancelled == 0u64 && is_cancelled(waited) && new_child < |kernel|::ERROR_BASE && new_child != old_child {
+        let condition: bool8 = e1 && begun == 0u64 && cancelled == 0u64 && is_cancelled(waited) && new_child < |kernel|::ERROR_BASE && new_child != old_child;
+        transition condition {
             true -> blocks? reconnect(gate, clock, old_child, old_send, new_child, target, sibling, opened),
             _ -> (Replaced::Failed)
         }
@@ -612,9 +613,11 @@ public machine restart(
         let stale_send: u64 = |kernel|::Kernel::send(gate, old_send, @stale_msg, 5u64);
         // Collect exactly the call published before replacement, without replay.
         let reply: |connection|::Reply = blocks? |helpers|::client_collect(gate, @mutable sibling.peer, clock, |time|::after(current, 100u64));
-        let e2: bool = blocks? exchange_byte(gate, @mutable target.peer, clock, 2u64);
-        let e3: bool = blocks? exchange_byte(gate, @mutable sibling.peer, clock, 3u64);
-        transition conn == 0u64 && stale_cancel == |kernel|::BAD_HANDLE && stale_send == |kernel|::BAD_HANDLE && is_q_reply(reply) && e2 && e3 {
+        let e2: bool8 = blocks? exchange_byte(gate, @mutable target.peer, clock, 2u64);
+        let e3: bool8 = blocks? exchange_byte(gate, @mutable sibling.peer, clock, 3u64);
+        let condition: bool8 = conn == 0u64 && stale_cancel == |kernel|::BAD_HANDLE && stale_send == |kernel|::BAD_HANDLE && is_q_reply(reply)
+            && e2 && e3;
+        transition condition {
             true -> (Replaced::Ok { child: new_child, sender: pair.sender }),
             _ -> (Replaced::Failed)
         }
@@ -622,7 +625,7 @@ public machine restart(
 
     machine is_q_reply(
         reply: |connection|::Reply
-    ) -> bool {
+    ) -> bool8 {
         transition reply {
             |connection|::Reply::Complete { frame, notification } -> (frame.bytes == 1u64 && (frame.payload[0] & 255u64) == MSG_Q),
             _ -> (false)
@@ -631,7 +634,7 @@ public machine restart(
 
     machine is_cancelled(
         exit: |task|::Exit
-    ) -> bool {
+    ) -> bool8 {
         transition exit {
             |task|::Exit::Cancelled -> (true),
             _ -> (false)
@@ -646,7 +649,8 @@ public machine restart(
         reaches none
     {
         let msg: [u8; 67] = "Cathedral supervision: shared sibling replies survived 16 restarts\n";
-        transition |helpers|::write_marker(gate, @msg[..]) {
+        let condition: bool8 = |helpers|::write_marker(gate, @msg[..]);
+        transition condition {
             true -> (0u64),
             _ -> (9u64)
         }
@@ -660,7 +664,7 @@ public machine failed(
     blocks?
     terminates?
 {
-    let kb_ok: bool = blocks? keyboard_denied(gate);
+    let kb_ok: bool8 = blocks? keyboard_denied(gate);
     let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
     let l1: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
     let p0: u64 = |kernel|::Kernel::task_port(gate, 0u64);
@@ -773,7 +777,7 @@ public machine failed(
         terminates?
     {
         let oom: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l1, 0u64);
-        let ok: bool = blocks? exchange_byte(gate, client, clock, 7u64);
+        let ok: bool8 = blocks? exchange_byte(gate, client, clock, 7u64);
         transition oom == |kernel|::NO_MEMORY && ok {
             true -> blocks? fail_rounds(gate, clock, l1, client, round + 1u64),
             _ -> (6u64)
@@ -788,7 +792,7 @@ public machine abandon(
     blocks?
     terminates?
 {
-    let kb_ok: bool = blocks? keyboard_denied(gate);
+    let kb_ok: bool8 = blocks? keyboard_denied(gate);
     let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
     let l1: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
     let p0: u64 = |kernel|::Kernel::task_port(gate, 0u64);
@@ -866,7 +870,7 @@ public machine abandon(
     {
         mutable client: |connection|::Peer;
         let conn: u64 = blocks? |connection|::connect(gate, @mutable client, pair0.sender, pair0.receiver, |time|::after(current, 100u64));
-        let ok: bool = blocks? exchange_byte(gate, @mutable client, clock, 9u64);
+        let ok: bool8 = blocks? exchange_byte(gate, @mutable client, clock, 9u64);
         let o1: |ipc|::Opened = |helpers|::port_connect(gate, p1);
         transition conn == 0u64 && ok {
             true -> blocks? wait_kb(gate, o1),
@@ -894,7 +898,7 @@ public machine abandon(
         reaches none
         blocks?
     {
-        let woke: bool = blocks? |gates|::wait(gate, recv);
+        let woke: bool8 = blocks? |gates|::wait(gate, recv);
         blocks? |helpers|::yield_times(gate, 16u64);
         // Leave both providers alive for joint cancellation.
         transition woke {
@@ -975,7 +979,8 @@ public machine keyboard_waiter(
         let t0: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, 0u64);
         let t3: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, |time|::after(current, 3u64));
         let ep: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-        transition t0 == |kernel|::TIMED_OUT && t3 == |kernel|::TIMED_OUT && ep < |kernel|::ERROR_BASE && |gates|::post(gate, ep) {
+        let condition: bool8 = t0 == |kernel|::TIMED_OUT && t3 == |kernel|::TIMED_OUT && ep < |kernel|::ERROR_BASE && |gates|::post(gate, ep);
+        transition condition {
             true -> blocks? block_timed(gate),
             _ -> (2u64)
         }
@@ -992,6 +997,7 @@ public machine keyboard_waiter(
             |time|::Tick::Read { value } -> blocks? wait_long(gate, value),
             |time|::Tick::Failed { code } -> (3u64)
         }
+
         machine wait_long(
             gate: @|kernel|::Gate,
             current: u64
@@ -1012,7 +1018,8 @@ public machine keyboard_waiter(
     {
         let denied: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, 0u64);
         let ep: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-        transition denied == |kernel|::DENIED && ep < |kernel|::ERROR_BASE && |gates|::post(gate, ep) {
+        let condition: bool8 = denied == |kernel|::DENIED && ep < |kernel|::ERROR_BASE && |gates|::post(gate, ep);
+        transition condition {
             true -> blocks? block_untimed(gate),
             _ -> (4u64)
         }

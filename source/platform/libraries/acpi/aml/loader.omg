@@ -15,6 +15,7 @@ use declarations/sync_declarations.omg;
 use external_metadata.omg;
 use declarations/method_declarations.omg;
 use objects/values.omg;
+
 machine fail(
     value: @mutable |model|::LoadState,
     outcome: |model|::Outcome,
@@ -25,6 +26,7 @@ machine fail(
     value.done = true;
     outcome
 }
+
 // Input is an AML TermList, after independently verified definition-block headers.
 // On error, the original namespace is returned. Retain immutable input for spans.
 
@@ -52,6 +54,7 @@ public machine load_step(
         true -> (value.outcome),
         _ -> active(input, value, definitions)
     }
+
     machine active(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -62,6 +65,7 @@ public machine load_step(
             _ -> token(input, value, definitions)
         }
     }
+
     machine leave(
         value: @mutable |model|::LoadState
     ) -> |model|::Outcome {
@@ -70,6 +74,7 @@ public machine load_step(
             _ -> complete(value)
         }
     }
+
     machine pop(
         value: @mutable |model|::LoadState
     ) -> |model|::Outcome
@@ -83,12 +88,14 @@ public machine load_step(
         value.end = frame.end;
         |model|::Outcome::Success
     }
+
     machine complete(
         value: @mutable |model|::LoadState
     ) -> |model|::Outcome {
         value.done = true;
         |model|::Outcome::Success
     }
+
     machine token(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -102,6 +109,7 @@ public machine load_step(
             _ -> dispatch(input, value, definitions, opcode_read)
         }
     }
+
     machine dispatch(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -267,6 +275,7 @@ public machine load_step(
         result
     }
 }
+
 machine scope_frame(
     value: @mutable |model|::LoadState,
     index: u64
@@ -285,6 +294,7 @@ machine scope_frame(
             })
     }
 }
+
 machine advance(
     value: @mutable |model|::LoadState,
     at: u64
@@ -292,6 +302,7 @@ machine advance(
     value.at = at;
     |model|::Outcome::Success
 }
+
 machine declared_name(
     input: @[u8; 1024],
     end: u64,
@@ -300,6 +311,7 @@ machine declared_name(
 ) -> |model|::PathResult {
     |names|::declared(@input[..], end, at, scope)
 }
+
 // Initialization knows the system Integer width and may consult a previously
 // initialized Integer for a BufferSize or VarPackage NumElements operand.
 public machine load_initialized_step(
@@ -316,6 +328,7 @@ public machine load_initialized_step(
         _ -> load_step(input, state, definitions)
     }
 }
+
 machine name_declaration(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
@@ -327,6 +340,7 @@ machine name_declaration(
         true -> data (input, value, name, width_mask),
         _ -> call_fail_0(value, name.outcome, name.offset)
     }
+
     machine data(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -337,14 +351,16 @@ machine name_declaration(
             true -> |values|::declared_value(input, value, name.next, width_mask),
             false -> |values|::parse_value(input, value.end, name.next, value.unit, value.scope, value.space, false, value.value_budget)
         };
-        transition parsed.outcome == |model|::Outcome::Success {
+        let dispatch_result: |model|::Outcome = match parsed.outcome == |model|::Outcome::Success {
             true -> put(value, name, parsed),
             _ -> {
                 value.pending_size = parsed.pending_size;
                 call_fail_1(value, parsed.outcome, parsed.offset)
             }
-        }
+        };
+        dispatch_result
     }
+
     machine put(
         value: @mutable |model|::LoadState,
         name: |model|::PathResult,
@@ -373,6 +389,7 @@ machine name_declaration(
         result
     }
 }
+
 machine namespace_result(
     value: @mutable |model|::LoadState,
     result: |model|::NamespaceResult,
@@ -383,6 +400,7 @@ machine namespace_result(
         true -> commit(value, result, next),
         _ -> call_fail_0(value, result.outcome, at)
     }
+
     machine commit(
         value: @mutable |model|::LoadState,
         result: |model|::NamespaceResult,
@@ -402,6 +420,7 @@ machine namespace_result(
         result
     }
 }
+
 machine alias_declaration(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
@@ -415,6 +434,7 @@ machine alias_declaration(
         source.value.count == 0 -> call_fail_0(value, |model|::Outcome::InvalidName, source.next),
         _ -> target (input, value, source)
     }
+
     machine target(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -426,6 +446,7 @@ machine alias_declaration(
             _ -> call_fail_1(value, target.outcome, target.offset)
         }
     }
+
     machine put(
         value: @mutable |model|::LoadState,
         source: |model|::PathResult,
@@ -454,6 +475,7 @@ machine alias_declaration(
         result
     }
 }
+
 machine method(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
@@ -461,7 +483,7 @@ machine method(
     at: u64
 ) -> |model|::Outcome {
     let parsed: |method_declarations|::Declaration = |method_declarations|::read(input, value.end, at, value.scope, value.unit);
-    transition parsed.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Outcome = match parsed.outcome == |model|::Outcome::Success {
         false -> fail(value, parsed.outcome, parsed.offset),
         true -> {
             mutable observed: |model|::MethodDefinition = parsed.definition;
@@ -470,8 +492,10 @@ machine method(
             observed.object_id = inserted.object;
             loader_commit_method(value, definitions, inserted, observed, observed.body.end)
         }
-    }
+    };
+    dispatch_result
 }
+
 // No namespace or observation is committed until the fresh ID slot is free.
 machine loader_commit_method(
     value: @mutable |model|::LoadState,
@@ -484,6 +508,7 @@ machine loader_commit_method(
         true -> index(value, definitions, inserted, observation, next, inserted.object),
         _ -> rejected(value, inserted.outcome)
     }
+
     machine index(
         value: @mutable |model|::LoadState,
         definitions: @mutable |model|::MethodDefinitions,
@@ -497,6 +522,7 @@ machine loader_commit_method(
             _ -> rejected(value, |model|::Outcome::Capacity)
         }
     }
+
     machine available(
         value: @mutable |model|::LoadState,
         definitions: @mutable |model|::MethodDefinitions,
@@ -512,6 +538,7 @@ machine loader_commit_method(
             _ -> rejected(value, |model|::Outcome::InvalidState)
         }
     }
+
     machine commit(
         value: @mutable |model|::LoadState,
         definitions: @mutable |model|::MethodDefinitions,
@@ -527,6 +554,7 @@ machine loader_commit_method(
         value.at = next;
         |model|::Outcome::Success
     }
+
     machine rejected(
         value: @mutable |model|::LoadState,
         outcome: |model|::Outcome
@@ -536,21 +564,24 @@ machine loader_commit_method(
         result
     }
 }
+
 machine synchronization_object(
     input: @[u8; 1024],
     state: @mutable |model|::LoadState,
     at: u64,
-    mutex: bool
+    mutex: bool8
 ) -> |model|::Outcome {
     let parsed: |sync_declarations|::Declaration = |sync_declarations|::read(input, state.end, at, state.scope, mutex);
-    transition parsed.name.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Outcome = match parsed.name.outcome == |model|::Outcome::Success {
         true -> {
             let bound: |model|::NamespaceResult = |namespace|::insert(state.space, parsed.name.value, parsed.object);
             namespace_result(state, bound, parsed.name.next)
         },
         false -> fail(state, parsed.name.outcome, parsed.name.offset)
-    }
+    };
+    dispatch_result
 }
+
 machine external(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
@@ -561,6 +592,7 @@ machine external(
         true -> metadata(input, value, name),
         _ -> call_fail_0(value, name.outcome, name.offset)
     }
+
     machine metadata(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -572,6 +604,7 @@ machine external(
             _ -> call_fail_1(value, fields.outcome, fields.offset)
         }
     }
+
     machine valid(
         value: @mutable |model|::LoadState,
         name: |model|::PathResult,
@@ -579,11 +612,13 @@ machine external(
     ) -> |model|::Outcome {
         let object_type: u64 = fields.value & 255;
         let arguments: u64 = (fields.value >> 8) & 255;
-        transition |external_metadata|::valid(object_type, arguments) {
+        let condition: bool8 = |external_metadata|::valid(object_type, arguments);
+        transition condition {
             true -> room(value, name, fields),
             _ -> call_fail_2(value, |model|::Outcome::BadEncoding, name.next)
         }
     }
+
     machine room(
         value: @mutable |model|::LoadState,
         name: |model|::PathResult,
@@ -595,6 +630,7 @@ machine external(
             _ -> call_fail_3(value, |model|::Outcome::Capacity, at)
         }
     }
+
     machine put(
         value: @mutable |model|::LoadState,
         name: |model|::PathResult,
@@ -646,6 +682,7 @@ machine external(
         result
     }
 }
+
 machine external_set(
     value: @mutable |model|::LoadState,
     declaration: |model|::External,
@@ -657,6 +694,7 @@ machine external_set(
         true -> put(value, declaration, next, index),
         _ -> call_fail_0(value, |model|::Outcome::Capacity, at)
     }
+
     machine put(
         value: @mutable |model|::LoadState,
         declaration: |model|::External,
@@ -680,6 +718,7 @@ machine external_set(
         result
     }
 }
+
 machine region(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
@@ -690,6 +729,7 @@ machine region(
         true -> space(input, value, name),
         _ -> call_fail_0(value, name.outcome, name.offset)
     }
+
     machine space(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -701,6 +741,7 @@ machine region(
             _ -> call_fail_1(value, space.outcome, space.offset)
         }
     }
+
     machine base(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -713,6 +754,7 @@ machine region(
             _ -> call_fail_2(value, base.outcome, base.offset)
         }
     }
+
     machine length(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -726,6 +768,7 @@ machine region(
             _ -> call_fail_3(value, length.outcome, length.offset)
         }
     }
+
     machine put(
         value: @mutable |model|::LoadState,
         name: |model|::PathResult,
@@ -780,6 +823,7 @@ machine region(
         result
     }
 }
+
 machine scoped(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
@@ -792,6 +836,7 @@ machine scoped(
         false -> fail(value, parsed.name.outcome, parsed.name.offset)
     }
 }
+
 machine create(
     value: @mutable |model|::LoadState,
     package: |model|::Envelope,
@@ -799,13 +844,14 @@ machine create(
     kind: |model|::LevelKind,
     object: |model|::Value,
     next: u64,
-    with_object: bool
+    with_object: bool8
 ) -> |model|::Outcome {
     let at: u64 = value.at;
     transition value.depth < 8 {
         true -> level(value, package, name, kind, object, next, with_object),
         _ -> call_fail_0(value, |model|::Outcome::Depth, at)
     }
+
     machine level(
         value: @mutable |model|::LoadState,
         package: |model|::Envelope,
@@ -813,7 +859,7 @@ machine create(
         kind: |model|::LevelKind,
         object: |model|::Value,
         next: u64,
-        with_object: bool
+        with_object: bool8
     ) -> |model|::Outcome {
         let added: |model|::NamespaceResult = |namespace|::add_level(value.space, name.value, kind);
         let at: u64 = value.at;
@@ -822,13 +868,14 @@ machine create(
             _ -> call_fail_1(value, added.outcome, at)
         }
     }
+
     machine dispatch_object(
         value: @mutable |model|::LoadState,
         package: |model|::Envelope,
         name: |model|::PathResult,
         object: |model|::Value,
         next: u64,
-        with_object: bool,
+        with_object: bool8,
         space: |model|::Namespace
     ) -> |model|::Outcome {
         transition with_object {
@@ -836,6 +883,7 @@ machine create(
             _ -> call_push_2(value, package, name.value, next, space)
         }
     }
+
     machine insert_object(
         value: @mutable |model|::LoadState,
         package: |model|::Envelope,
@@ -901,13 +949,14 @@ machine create(
         result
     }
 }
+
 machine external_block(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
     at: u64
 ) -> |model|::Outcome {
     let body: |model|::Envelope = |external_metadata|::block(@input[..], value.end, at);
-    transition body.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Outcome = match body.outcome == |model|::Outcome::Success {
         false -> fail(value, body.outcome, body.offset),
         true -> {
             let scope: |model|::Path = value.scope;
@@ -916,7 +965,8 @@ machine external_block(
             value.scanning_externals = result == |model|::Outcome::Success;
             result
         }
-    }
+    };
+    dispatch_result
 }
 
 machine push(
@@ -932,6 +982,7 @@ machine push(
         true -> commit(value, package, scope, next, space, index),
         _ -> call_fail_0(value, |model|::Outcome::Depth, at)
     }
+
     machine commit(
         value: @mutable |model|::LoadState,
         package: |model|::Envelope,
@@ -1423,6 +1474,7 @@ machine loader_capture(
                 ]
             })
     }
+
     machine run(
         input: @[u8; 1024],
         length: u64,
@@ -1439,6 +1491,7 @@ machine loader_capture(
             _ -> exhausted(space, current)
         }
     }
+
     machine result(
         original: |model|::Namespace,
         current: |model|::LoadState
@@ -1448,6 +1501,7 @@ machine loader_capture(
             _ -> rollback(original, current)
         }
     }
+
     machine exhausted(
         original: |model|::Namespace,
         current: |model|::LoadState
@@ -1461,6 +1515,7 @@ machine loader_capture(
         out.external_count = 0;
         out
     }
+
     machine rollback(
         original: |model|::Namespace,
         current: |model|::LoadState
@@ -1472,6 +1527,7 @@ machine loader_capture(
         out
     }
 }
+
 machine load_loop(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
@@ -1487,6 +1543,7 @@ machine load_loop(
         _ -> (value.outcome)
     }
 }
+
 machine load_tick(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
@@ -1498,6 +1555,7 @@ machine load_tick(
         true -> tick(input, value, definitions),
         _ -> (value.outcome)
     }
+
     machine tick(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
@@ -1522,6 +1580,7 @@ public machine load(
     let result: |model|::LoadState = loader_capture(input, length, unit, space, @mutable definitions, term_budget, value_budget);
     result
 }
+
 // Callers retain matching immutable source units. The namespace and sidecar are
 // one transaction; errors return both original inputs, never partial captures.
 public machine load_with_definitions(

@@ -19,9 +19,9 @@ public data Server {
     held_object: u64;
     incarnation: u64;
     opening: |opening|::Opening;
-    ready: bool;
-    objects: bool;
-    shared_readers: bool;
+    ready: bool8;
+    objects: bool8;
+    shared_readers: bool8;
     object: u64;
 }
 public data Ticket [copy] {
@@ -29,6 +29,7 @@ public data Ticket [copy] {
     receiver: u64;
     request: u64;
 }
+
 public machine ticket(
     listener: @Server
 ) -> Ticket {
@@ -38,25 +39,27 @@ public machine ticket(
         request: listener.pending
     }
 }
+
 // Takes ownership only on success. Close before rebinding; generation never wraps.
 public machine begin(
     listener: @mutable Server,
     sender: u64,
     receiver: u64,
     deadline: u64,
-    objects: bool
+    objects: bool8
 ) -> u64 {
     transition listener.peer.sender == 0u64 && listener.peer.receiver == 0u64 && listener.incarnation < 0xffffffffffffffffu64 && sender != 0u64
             && receiver != 0u64 {
         true -> initialized(listener, sender, receiver, deadline, objects),
         _ -> (|kernel|::INVALID_ARGUMENT)
     }
+
     machine initialized(
         listener: @mutable Server,
         sender: u64,
         receiver: u64,
         deadline: u64,
-        objects: bool
+        objects: bool8
     ) -> u64
         requires listener.incarnation < 0xffffffffffffffffu64
     {
@@ -74,6 +77,7 @@ public machine begin(
         0u64
     }
 }
+
 // Bind a server listener directly to launch-established Matrix connector
 // handles installed via Kernel::matrix_install; listener starts ready with no
 // opening IPC handshake.
@@ -86,14 +90,15 @@ public machine begin_installed(
     wait: u64,
     control: u64,
     signal: u64,
-    objects: bool,
-    pipeline: bool
+    objects: bool8,
+    pipeline: bool8
 ) -> u64 {
     transition listener.peer.sender == 0u64 && listener.peer.receiver == 0u64 && listener.incarnation < 0xffffffffffffffffu64 && sender != 0u64
             && receiver != 0u64 && writer != 0u64 && reader != 0u64 && wait != 0u64 && control != 0u64 && signal != 0u64 {
         true -> installed(listener, sender, receiver, writer, reader, wait, control, signal, objects, pipeline),
         _ -> (|kernel|::INVALID_ARGUMENT)
     }
+
     machine installed(
         listener: @mutable Server,
         sender: u64,
@@ -103,8 +108,8 @@ public machine begin_installed(
         wait: u64,
         control: u64,
         signal: u64,
-        objects: bool,
-        pipeline: bool
+        objects: bool8,
+        pipeline: bool8
     ) -> u64
         requires listener.incarnation < 0xffffffffffffffffu64
     {
@@ -127,6 +132,7 @@ public machine begin_installed(
         0u64
     }
 }
+
 // Opt in before polling the fresh listener. Ordinary clients still negotiate
 // one request; only the explicit pipeline hello (or pre-installed pipeline flag)
 // enables two-request clients.
@@ -137,6 +143,7 @@ public machine enable_pipeline(
         true -> enabled(listener),
         _ -> (|kernel|::BUSY)
     }
+
     machine enabled(
         listener: @mutable Server
     ) -> u64 {
@@ -144,12 +151,13 @@ public machine enable_pipeline(
         0u64
     }
 }
+
 public machine begin_pipeline(
     listener: @mutable Server,
     sender: u64,
     receiver: u64,
     deadline: u64,
-    objects: bool
+    objects: bool8
 ) -> u64 {
     let status: u64 = begin(listener, sender, receiver, deadline, objects);
     transition status == 0u64 {
@@ -157,11 +165,13 @@ public machine begin_pipeline(
         _ -> (status)
     }
 }
+
 public data Event {
     case Pending;
     case Request(frame: |main|::Frame);
     case Failed(code: u64);
 }
+
 public machine accept(
     gate: @|kernel|::Gate,
     listener: @mutable Server,
@@ -178,6 +188,7 @@ public machine accept(
         true -> blocks? connect(gate, listener, deadline),
         _ -> (status)
     }
+
     machine connect(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -193,6 +204,7 @@ public machine accept(
             _ -> blocks? retire(gate, listener, status)
         }
     }
+
     machine connected(
         listener: @mutable Server
     ) -> u64 {
@@ -214,6 +226,7 @@ public machine poll(
         true -> (Event::Failed { code: listener.peer.fault }),
         _ -> blocks? prepared(gate, listener, now)
     }
+
     machine prepared(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -228,6 +241,7 @@ public machine poll(
             _ -> blocks? opening(gate, listener, now)
         }
     }
+
     machine opening(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -244,12 +258,14 @@ public machine poll(
             _ -> blocks? failed(gate, listener, status)
         }
     }
+
     machine connected(
         listener: @mutable Server
     ) -> Event {
         listener.ready = true;
         Event::Pending
     }
+
     machine available(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -264,6 +280,7 @@ public machine poll(
             _ -> blocks? receive(gate, listener, now)
         }
     }
+
     machine receive(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -280,6 +297,7 @@ public machine poll(
             Event::Request { frame } -> (Event::Request { frame: frame })
         }
     }
+
     machine failed(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -293,6 +311,7 @@ public machine poll(
         Event::Failed { code: code }
     }
 }
+
 public machine reply(
     gate: @|kernel|::Gate,
     listener: @mutable Server,
@@ -305,6 +324,7 @@ public machine reply(
     let issued: Ticket = ticket(listener);
     blocks? reply_to(gate, listener, issued, payload)
 }
+
 public machine reply_bytes(
     gate: @|kernel|::Gate,
     listener: @mutable Server,
@@ -319,6 +339,7 @@ public machine reply_bytes(
     let issued: Ticket = ticket(listener);
     blocks? reply_bytes_to(gate, listener, issued, payload, bytes)
 }
+
 // Delayed providers use the ticket captured at receipt, never a client-supplied ID.
 public machine reply_to(
     gate: @|kernel|::Gate,
@@ -332,6 +353,7 @@ public machine reply_to(
 {
     blocks? reply_object_to(gate, listener, issued, payload, 0u64)
 }
+
 public machine reply_bytes_to(
     gate: @|kernel|::Gate,
     listener: @mutable Server,
@@ -346,6 +368,7 @@ public machine reply_bytes_to(
 {
     blocks? reply_attached_sized(gate, listener, issued, payload, |mailbox|::NONE, 0u64, bytes)
 }
+
 // The service keeps its one writer. The caller receives a read-only grant.
 public machine reply_reader_to(
     gate: @|kernel|::Gate,
@@ -377,6 +400,7 @@ public machine reply_object_to(
         _ -> blocks? reply_attached(gate, listener, issued, payload, |mailbox|::OBJECT, object)
     }
 }
+
 // Move one endpoint to the client. Success invalidates the local name; a failed
 // send keeps it. Publication failure after the handoff retires without replay.
 public machine reply_endpoint_to(
@@ -392,6 +416,7 @@ public machine reply_endpoint_to(
 {
     blocks? reply_attached(gate, listener, issued, payload, |mailbox|::ENDPOINT, endpoint)
 }
+
 // Delegate a wait right. The source right stays with the caller either way; it
 // decides whether to drop its copy after a successful handoff.
 public machine reply_notification_to(
@@ -407,6 +432,7 @@ public machine reply_notification_to(
 {
     blocks? reply_attached(gate, listener, issued, payload, |mailbox|::NOTIFICATION, notification)
 }
+
 machine reply_attached(
     gate: @|kernel|::Gate,
     listener: @mutable Server,
@@ -422,6 +448,7 @@ machine reply_attached(
 {
     blocks? reply_attached_sized(gate, listener, issued, payload, kind, handle, 64u64)
 }
+
 machine reply_attached_sized(
     gate: @|kernel|::Gate,
     listener: @mutable Server,
@@ -436,10 +463,12 @@ machine reply_attached_sized(
     blocks?
     terminates?
 {
-    transition |deferred|::matches(listener, issued) {
+    let condition: bool8 = |deferred|::matches(listener, issued);
+    transition condition {
         true -> blocks? publish(gate, listener, issued.request, payload, kind, handle, bytes),
         _ -> (|kernel|::IO_ERROR)
     }
+
     machine publish(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -462,6 +491,7 @@ machine reply_attached_sized(
             _ -> blocks? retire(gate, listener, status)
         }
     }
+
     machine published(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -479,6 +509,7 @@ machine reply_attached_sized(
         }
     }
 }
+
 public machine close(
     gate: @|kernel|::Gate,
     listener: @mutable Server
@@ -489,6 +520,7 @@ public machine close(
 {
     let ignored: u64 = blocks? retire(gate, listener, |kernel|::PEER_CLOSED);
 }
+
 machine retire(
     gate: @|kernel|::Gate,
     listener: @mutable Server,
@@ -521,6 +553,7 @@ public machine maintain(
         !listener.ready || listener.pending == 0u64 -> (|kernel|::BUSY),
         _ -> blocks? checked(gate, listener, now)
     }
+
     machine checked(
         gate: @|kernel|::Gate,
         listener: @mutable Server,
@@ -537,6 +570,7 @@ public machine maintain(
         }
     }
 }
+
 public machine watch(
     listener: @Server,
     set: @mutable |waiting|::Set
@@ -545,6 +579,7 @@ public machine watch(
         true -> watched(listener, set),
         _ -> done()
     }
+
     machine watched(
         listener: @Server,
         set: @mutable |waiting|::Set
@@ -555,6 +590,7 @@ public machine watch(
             _ -> |waiting|::expire_by(set, listener.opening.deadline)
         }
     }
+
     machine active(
         listener: @Server,
         set: @mutable |waiting|::Set
@@ -566,5 +602,6 @@ public machine watch(
         }
     }
 }
+
 machine done() {
 }

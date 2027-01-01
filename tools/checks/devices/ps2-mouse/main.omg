@@ -8,16 +8,16 @@ use {mouse}/packets.omg as p;
 public machine entry()
     crashes? Trap
 {
-    transition phases() && motion() && buttons() && sweep(0) {
+    match phases() && motion() && buttons() && sweep(0) {
         true -> {},
         false -> {
             crash Trap;
         }
-    }
+    };
 }
 
 machine phases(
-) -> bool {
+) -> bool8 {
     mutable d: |p|::Decoder = |p|::start();
     !|p|::feed(@mutable d, 0) && d.phase in |p|::Phase::Header && !|p|::feed(@mutable d, 8) && d.phase in |p|::Phase::Horizontal && !|p|::feed(@mutable d, 0)
         && d.phase in |p|::Phase::Vertical && |p|::feed(@mutable d, 0) && d.phase in |p|::Phase::Header && d.completed.flags == 8 && !|p|::moved(d.completed)
@@ -28,14 +28,14 @@ machine packet(
     header: u8,
     x: u8,
     y: u8
-) -> bool {
+) -> bool8 {
     let last: |p|::Sample = d.completed;
     !|p|::feed(d, header) && !|p|::feed(d, x) && d.completed.flags == last.flags && d.completed.x == last.x && d.completed.y == last.y && |p|::feed(d, y)
         && d.completed.flags == header
 }
 
 machine motion(
-) -> bool {
+) -> bool8 {
     mutable d: |p|::Decoder = |p|::start();
     packet(@mutable d, 8, 5, 8) && d.completed.x == 5 && d.completed.y == 8 && |p|::moved(d.completed) && packet(@mutable d, 0xf8, 0xd8, 0xd9)
         && d.completed.x == 5 && d.completed.y == 8 && packet(@mutable d, 0x38, 0xd8, 0xd9) && d.completed.x == -40 && d.completed.y == -39 && packet(
@@ -47,7 +47,7 @@ machine motion(
 }
 
 machine buttons(
-) -> bool {
+) -> bool8 {
     mutable d: |p|::Decoder = |p|::start();
     !|p|::feed(@mutable d, 9) && |p|::pressed(d.current, |p|::LEFT_BUTTON) && !|p|::feed(@mutable d, 0) && |p|::feed(@mutable d, 0) && !|p|::feed(
         @mutable d,
@@ -60,23 +60,26 @@ machine buttons(
 
 machine sweep(
     index: u64
-) -> bool
+) -> bool8
     requires index <= 256
     terminates by 256 - index
 {
-    transition index < 256 {
+    let outcome: bool8 = match index < 256 {
         true -> {
             mutable d: |p|::Decoder = |p|::start();
             let value: u8 = index as u8;
-            let header: bool = !|p|::feed(@mutable d, value) && (d.phase in |p|::Phase::Horizontal) == ((value & 8) != 0);
+            let header: bool8 = !|p|::feed(@mutable d, value) && (d.phase in |p|::Phase::Horizontal) == ((value & 8) != 0);
             mutable axes: |p|::Decoder = |p|::start();
-            let signed: bool = packet(@mutable axes, 0x1c, value, value) && |p|::pressed(axes.completed, |p|::MIDDLE_BUTTON) && !|p|::pressed(axes.completed, 8)
-                && axes.completed.y == (value as i16) && (axes.completed.x as i32) + 256 == (axes.completed.y as i32);
-            transition header && signed {
+            let signed: bool8 = packet(@mutable axes, 0x1c, value, value) && |p|::pressed(axes.completed, |p|::MIDDLE_BUTTON) && !|p|::pressed(
+                axes.completed,
+                8
+            ) && axes.completed.y == (value as i16) && (axes.completed.x as i32) + 256 == (axes.completed.y as i32);
+            match header && signed {
                 true -> sweep(index + 1),
                 false -> false
             }
         },
         false -> true
-    }
+    };
+    outcome
 }

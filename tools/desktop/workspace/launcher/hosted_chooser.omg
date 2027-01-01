@@ -15,64 +15,64 @@ use windows/screen.omg;
 public machine prepare(
     l: @mutable |launcher|::Launcher,
     lib: @|stock|::Library
-) -> bool
+) -> bool8
     terminates?
 {
     let n: u64 = lib.shell[1].length;
-    transition lib.shell_ready && n >= 64 && n < 2097152 && !l.interpreted && |cpu|::load(@mutable l.interpreter.machine_state, @lib.shell[1].bytes[0..n]) {
+    let outcome: bool8 = match lib.shell_ready && n >= 64 && n < 2097152 && !l.interpreted && |cpu|::load(
+            @mutable l.interpreter.machine_state,
+            @lib.shell[1].bytes[0..n]
+        ) {
         true -> {
             l.interpreted = true;
             true
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 public machine run(
     l: @mutable |launcher|::Launcher,
     s: @mutable |screen|::Screen,
     e: |screen|::Event
-) -> bool
+) -> bool8
     terminates?
 {
-    let picker: bool = l.directory.picker;
+    let picker: bool8 = l.directory.picker;
     let width: u64 = s.area.width;
     let height: u64 = s.area.height;
     let argument: u64 = match picker {
         true -> 1,
         false -> 256 | |dock|::ROLE
     };
-    let refresh: bool = l.refresh;
+    let refresh: bool8 = l.refresh;
     l.refresh = false;
-    let starting: bool = l.interpreter.state == |runner|::EMPTY;
-    let ready: bool = match l.interpreter.
-    state {
-        |runner|::EMPTY -> |runner|::start_chooser(@mutable l.interpreter, width, height, argument), |runner|::PARKED -> wake(
-            @mutable l.interpreter,
-            width,
-            height,
-            l.epoch,
-            e,
-            refresh
-        ), _ -> false
-    }
-    ;
+    let starting: bool8 = l.interpreter.state == |runner|::EMPTY;
+    let ready: bool8 = match l.interpreter.state {
+        |runner|::EMPTY -> |runner|::start_chooser(@mutable l.interpreter, width, height, argument),
+        |runner|::PARKED -> wake(@mutable l.interpreter, width, height, l.epoch, e, refresh),
+        _ -> false
+    };
     match starting && ready {
         true -> {
             l.interpreter.view.epoch = l.epoch;
         },
         false -> {}
     };
-    transition {
+    let outcome: bool8 = match {
         !ready -> (false),
         l.interpreter.state == |runner|::PARKED -> (true),
         _ -> {
             l.reported = false;
-            transition {
+            match {
                 _ -> serve(l, s, 4096)
             }
         }
-    }
+    };
+    outcome
 }
+
 // The owner can invalidate a catalogue or a viewport. Neither action
 // supplies a pointer press. Wait for a new poll at the new epoch.
 machine wake(
@@ -81,9 +81,9 @@ machine wake(
     height: u64,
     epoch: u64,
     e: |screen|::Event,
-    refresh: bool
-) -> bool {
-    let resize: bool = p.view.epoch != epoch || p.view.width != width || p.view.height != height;
+    refresh: bool8
+) -> bool8 {
+    let resize: bool8 = p.view.epoch != epoch || p.view.width != width || p.view.height != height;
     match resize {
         true -> {
             p.view.width = width;
@@ -100,19 +100,20 @@ machine wake(
         _ -> (true)
     }
 }
+
 machine serve(
     l: @mutable |launcher|::Launcher,
     s: @mutable |screen|::Screen,
     left: u64
-) -> bool
+) -> bool8
     terminates?
 {
-    transition {
+    let outcome: bool8 = match {
         l.interpreter.state == |runner|::PARKED -> (l.interpreter.view.count == 0 && (l.directory.picker || l.reported)),
         left == 0 -> (false),
         l.interpreter.state == |runner|::ACTIVE -> {
             |runner|::slice(@mutable l.interpreter, 128000);
-            transition {
+            match {
                 _ -> serve(l, s, left -| 1)
             }
         },
@@ -123,14 +124,16 @@ machine serve(
                 true -> files(l, @f),
                 false -> interaction(l, s, @f)
             };
-            transition |runner|::respond(@mutable l.interpreter, @l.p.frame, @l.p.payload, l.p.payload_bytes) {
+            match |runner|::respond(@mutable l.interpreter, @l.p.frame, @l.p.payload, l.p.payload_bytes) {
                 true -> serve(l, s, left -| 1),
                 false -> (false)
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 machine files(
     l: @mutable |launcher|::Launcher,
     f: @[u64; 8]
@@ -145,6 +148,7 @@ machine files(
         false -> |directory|::serve(@mutable l.directory, @mutable l.p)
     }
 }
+
 machine interaction(
     l: @mutable |launcher|::Launcher,
     s: @mutable |screen|::Screen,
@@ -152,10 +156,10 @@ machine interaction(
 )
     terminates?
 {
-    transition f[0] {
+    match f[0] {
         |protocol|::MATRIX_PAINT -> |screen|::fill(s, f[3], f[4], f[5], f[6], f[7]),
         |protocol|::SURFACE_IMAGE -> {
-            transition f[5] > 0 && f[6] > 0 && f[5] *| f[6] <= 16384 && f[3] +| f[5] <= s.area.width && f[4] +| f[6] <= s.area.height && f[1] == l.epoch {
+            match f[5] > 0 && f[6] > 0 && f[5] *| f[6] <= 16384 && f[3] +| f[5] <= s.area.width && f[4] +| f[6] <= s.area.height && f[1] == l.epoch {
                 true -> tile(s, @l.interpreter.machine_state, f, 0),
                 false -> {
                     l.p.frame[0] = |protocol|::DENIED;
@@ -164,8 +168,9 @@ machine interaction(
         },
         |dock|::REPORT -> report(l, f, s.area.width),
         _ -> |launcher|::owner_command(l, f)
-    }
+    };
 }
+
 machine tile(
     s: @mutable |screen|::Screen,
     cpu: @|cpu|::Cpu,
@@ -175,16 +180,17 @@ machine tile(
     terminates?
 {
     let w: u64 = f[5];
-    transition w > 0 && i < 16384 && i < w *| f[6] {
+    match w > 0 && i < 16384 && i < w *| f[6] {
         true -> {
             |screen|::point(s, f[3] +| i % w, f[4] +| i / w, |cpu|::pixel(cpu, i) as u64);
-            transition {
+            match {
                 _ -> tile(s, cpu, f, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
+
 // The report only supplies hit-test hints and a loss indication. No
 // lifecycle, storage or native file operation is performed on its behalf.
 machine report(
@@ -194,9 +200,9 @@ machine report(
 ) {
     let cells: u64 = f[7];
     let count: u64 = cells & 255;
-    let editing: bool = (f[2] & |dock|::EDITING) != 0;
-    let pending: bool = (f[2] & |dock|::PENDING) != 0;
-    transition !l.directory.picker && f[1] == l.epoch && f[2] <= 7 && (!pending || editing) && f[3] <= f[4] && f[4] <= f[6] && f[5] <= 96 && f[6] <= width
+    let editing: bool8 = (f[2] & |dock|::EDITING) != 0;
+    let pending: bool8 = (f[2] & |dock|::PENDING) != 0;
+    match !l.directory.picker && f[1] == l.epoch && f[2] <= 7 && (!pending || editing) && f[3] <= f[4] && f[4] <= f[6] && f[5] <= 96 && f[6] <= width
             && count <= 6 && cells >> 48 == 0 {
         true -> {
             l.app.expanded = f[2] & |dock|::EXPANDED != 0;
@@ -227,5 +233,5 @@ machine report(
         false -> {
             l.p.frame[0] = |protocol|::DENIED;
         }
-    }
+    };
 }

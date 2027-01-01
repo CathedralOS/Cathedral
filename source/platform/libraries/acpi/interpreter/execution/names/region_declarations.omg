@@ -22,11 +22,11 @@ machine begin(
     frame: @mutable |execution|::Frame,
     token: |model|::Read
 ) -> |execution|::ExecutionOutcome {
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         frame.operation_count != 0 -> |execution|::ExecutionOutcome::BadEncoding,
         token.value == 0x5b88 -> {
             let name: |model|::PathResult = |names|::declared(@input[..], frame.end, token.next, frame.scope);
-            transition name.outcome == |model|::Outcome::Success {
+            match name.outcome == |model|::Outcome::Success {
                 false -> |execution_names|::declaration_outcome(name.outcome),
                 true -> {
                     mutable op: |execution|::Operation = |operands|::pending(token.value, 3, 0);
@@ -44,11 +44,11 @@ machine begin(
         },
         token.value == 0x5b80 -> {
             let name: |model|::PathResult = |names|::declared(@input[..], frame.end, token.next, frame.scope);
-            transition name.outcome == |model|::Outcome::Success {
+            match name.outcome == |model|::Outcome::Success {
                 false -> |execution_names|::declaration_outcome(name.outcome),
                 true -> {
                     let region_space: |model|::Read = |bytes|::read_le(input, frame.end, name.next, 1);
-                    transition region_space.outcome == |model|::Outcome::Success {
+                    match region_space.outcome == |model|::Outcome::Success {
                         false -> |execution_names|::declaration_outcome(region_space.outcome),
                         true -> {
                             mutable op: |execution|::Operation = |operands|::pending(token.value, 2, 0);
@@ -76,7 +76,7 @@ machine begin(
                 0xFFFF_FFFF_FFFF_FFFF,
                 field_budget(frame)
             );
-            transition parsed.pending {
+            match parsed.pending {
                 |field_model|::Pending::BankTermArgRemainder { unparsed } -> {
                     mutable op: |execution|::Operation = |operands|::pending(token.value, 1, 0);
                     op.predicate = frame.pc;
@@ -98,7 +98,8 @@ machine begin(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine retire(
@@ -115,7 +116,7 @@ machine retire(
         frame.size,
         op.operands[0]
     );
-    transition base.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match base.outcome == |execution|::ExecutionOutcome::Success {
         false -> base.outcome,
         true -> {
             let length: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
@@ -126,12 +127,12 @@ machine retire(
                 frame.size,
                 op.operands[1]
             );
-            transition length.outcome == |execution|::ExecutionOutcome::Success {
+            match length.outcome == |execution|::ExecutionOutcome::Success {
                 false -> length.outcome,
                 true -> {
                     let name: |model|::PathResult = |names|::declared(@input[..], frame.end, op.predicate, frame.scope);
                     let region_space: |model|::Read = |bytes|::read_le(input, frame.end, name.next, 1);
-                    transition {
+                    match {
                         name.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(name.outcome),
                         region_space.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(region_space.outcome),
                         _ -> bind(store, frame, name.value, (region_space.value & 255) as u8, base.slot.number, length.slot.number)
@@ -139,7 +140,8 @@ machine retire(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine field_budget(
@@ -150,6 +152,7 @@ machine field_budget(
         _ -> 128
     }
 }
+
 machine install(
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
@@ -180,7 +183,7 @@ public machine retire_bank(
     frame: @mutable |execution|::Frame,
     op: |execution|::Operation
 ) -> |execution|::ExecutionOutcome {
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         op.body_end != frame.end || op.body_end > op.parent_end || op.parent_end > frame.source_length || frame.source_length > 1024 ->
             |execution|::ExecutionOutcome::InvalidState,
         _ -> {
@@ -192,7 +195,7 @@ public machine retire_bank(
                 frame.size,
                 op.operands[0]
             );
-            transition value.outcome == |execution|::ExecutionOutcome::Success {
+            match value.outcome == |execution|::ExecutionOutcome::Success {
                 false -> value.outcome,
                 true -> {
                     let header: |field_model|::DeclarationResult = |field_declarations|::parse_declaration(
@@ -217,7 +220,8 @@ public machine retire_bank(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine bind(
@@ -238,6 +242,7 @@ machine bind(
     };
     |execution_names|::declaration_outcome(bound)
 }
+
 machine table_region(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -246,7 +251,7 @@ machine table_region(
 ) -> |execution|::ExecutionOutcome {
     mutable selectors: [|table_requests|::Selector; 3];
     let valid: |execution|::ExecutionOutcome = read_selectors(input, store, frame, op, @mutable selectors, 0);
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         valid != |execution|::ExecutionOutcome::Success -> valid,
         !store.table_locations.supplied -> |execution|::ExecutionOutcome::UnresolvedService,
         store.table_locations.count > 16 -> |execution|::ExecutionOutcome::InvalidState,
@@ -257,7 +262,7 @@ machine table_region(
                 true -> {
                     let table: |locations|::Table = store.table_locations.tables[at];
                     let name: |model|::PathResult = |names|::declared(@input[..], frame.end, op.predicate, frame.scope);
-                    transition {
+                    match {
                         name.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(name.outcome),
                         table.length < 36 || table.length > 4096 || !|locations|::contains (table.range, table.base, table.length) ->
                             |execution|::ExecutionOutcome::Bounds,
@@ -266,8 +271,10 @@ machine table_region(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine read_selectors(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -279,11 +286,11 @@ machine read_selectors(
     requires at <= 3
     terminates by 3 - at
 {
-    transition at < 3 {
+    let dispatch_result: |execution|::ExecutionOutcome = match at < 3 {
         false -> |execution|::ExecutionOutcome::Success,
         true -> {
             let value: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[at]);
-            transition {
+            match {
                 value.outcome != |execution|::ExecutionOutcome::Success -> value.outcome,
                 !(value.value in |model|::Value::String) -> |execution|::ExecutionOutcome::UnsupportedValue,
                 _ -> {
@@ -294,12 +301,12 @@ machine read_selectors(
                         store,
                         op.operands[at]
                     );
-                    transition {
+                    match {
                         checked != |execution|::ExecutionOutcome::Success -> checked,
                         !store.table_locations.supplied -> read_selectors(input, store, frame, op, selectors, at + 1),
                         _ -> {
                             let result: |byte_storage|::ByteRead = |generic_values|::byte_snapshot(input, frame.source_length, frame.body.unit, store, value);
-                            transition result.outcome == |byte_storage|::ByteOutcome::Success {
+                            match result.outcome == |byte_storage|::ByteOutcome::Success {
                                 false -> |generic_values|::bytes_outcome(result.outcome),
                                 true -> {
                                     selectors[at] = |table_requests|::Selector { bytes: result.bytes, length: result.length };
@@ -311,8 +318,10 @@ machine read_selectors(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine find(
     tables: @|locations|::Locations,
     selectors: @[|table_requests|::Selector; 3],
@@ -321,11 +330,11 @@ machine find(
     requires at <= 16
     terminates by 16 - at
 {
-    transition {
+    let outcome: u64 = match {
         at >= tables.count || at == 16 -> 16,
         _ -> {
             let row: |locations|::Table = tables.tables[at];
-            transition |locations|::matches(@selectors[0].bytes, selectors[0].length, @row.identity[0..4], false) && |locations|::matches(
+            match |locations|::matches(@selectors[0].bytes, selectors[0].length, @row.identity[0..4], false) && |locations|::matches(
                     @selectors[1].bytes,
                     selectors[1].length,
                     @row.identity[10..16],
@@ -335,5 +344,6 @@ machine find(
                 false -> find(tables, selectors, at + 1)
             }
         }
-    }
+    };
+    outcome
 }

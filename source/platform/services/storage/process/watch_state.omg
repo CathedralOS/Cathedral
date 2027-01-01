@@ -21,8 +21,8 @@ use log.omg;
 
 const MAX_U64: u64 = 0xffffffffffffffffu64;
 public data AuditCache [copy] {
-    loaded: bool;
-    corrupt: bool;
+    loaded: bool8;
+    corrupt: bool8;
     policy: |db_rec|::AuditPolicyRecord;
 }
 
@@ -63,7 +63,7 @@ public machine root_idx(
 public machine has_active_capture(
     wt: @WatchTable,
     root: u8
-) -> bool
+) -> bool8
     reaches none
 {
     let root_table_index: u64 = root_idx(root);
@@ -107,6 +107,7 @@ public machine recover_watch_state(
         apply_policy(wt, root_table_index, gp, @pbuf);
         blocks? |subscriptions|::rebuild(engine, gate, clock, vol, root, @mutable wt.indexes[root_table_index]);
     }
+
     machine apply_policy(
         wt: @mutable WatchTable,
         root_table_index: u64,
@@ -122,6 +123,7 @@ public machine recover_watch_state(
             |eng|::GetOutcome::Found { len } -> decode_pol(wt, root_table_index, pbuf, len)
         }
     }
+
     machine clear_audit(
         wt: @mutable WatchTable,
         root_table_index: u64
@@ -132,6 +134,7 @@ public machine recover_watch_state(
         wt.audit[root_table_index].loaded = false;
         wt.audit[root_table_index].corrupt = false;
     }
+
     machine mark_corrupt(
         wt: @mutable WatchTable,
         root_table_index: u64
@@ -142,6 +145,7 @@ public machine recover_watch_state(
         wt.audit[root_table_index].loaded = false;
         wt.audit[root_table_index].corrupt = true;
     }
+
     machine decode_pol(
         wt: @mutable WatchTable,
         root_table_index: u64,
@@ -151,11 +155,12 @@ public machine recover_watch_state(
         requires root_table_index < 2u64
         reaches none
     {
-        transition len <= 56u64 {
+        match len <= 56u64 {
             true -> on_pol(wt, root_table_index, |db_rec|::decode_audit_policy(@pbuf[0..len])),
             _ -> mark_corrupt(wt, root_table_index)
-        }
+        };
     }
+
     machine on_pol(
         wt: @mutable WatchTable,
         root_table_index: u64,
@@ -169,6 +174,7 @@ public machine recover_watch_state(
             |db_rec|::AuditPolicyDecode::Err { error } -> mark_corrupt(wt, root_table_index)
         }
     }
+
     machine set_pol(
         wt: @mutable WatchTable,
         root_table_index: u64,
@@ -194,6 +200,7 @@ public machine retire_connection_watches(
     blocks?
 {
     blocks? loop_ret(gate, wt, root, 0u64)
+
     machine loop_ret(
         gate: @|kernel|::Gate,
         wt: @mutable WatchTable,
@@ -210,6 +217,7 @@ public machine retire_connection_watches(
             _ -> done()
         }
     }
+
     machine step(
         gate: @|kernel|::Gate,
         wt: @mutable WatchTable,
@@ -224,6 +232,7 @@ public machine retire_connection_watches(
         blocks? clear_if_match(gate, wt, root, i);
         blocks? loop_ret(gate, wt, root, i + 1u64)
     }
+
     machine clear_if_match(
         gate: @|kernel|::Gate,
         wt: @mutable WatchTable,
@@ -239,6 +248,7 @@ public machine retire_connection_watches(
             _ -> done()
         }
     }
+
     machine clear_slot(
         gate: @|kernel|::Gate,
         wt: @mutable WatchTable,
@@ -250,6 +260,7 @@ public machine retire_connection_watches(
     {
         blocks? remove_live(gate, wt, i)
     }
+
     machine done()
         reaches none
     {
@@ -318,7 +329,7 @@ public machine capture_batch_in_tx(
         blocks?
         terminates?
     {
-        let req_audit: bool = wt.audit[root_table_index].loaded && ((wt.audit[root_table_index].policy.flags & |watch_wire|::AUDIT_POLICY_ENABLED) != 0u64);
+        let req_audit: bool8 = wt.audit[root_table_index].loaded && ((wt.audit[root_table_index].policy.flags & |watch_wire|::AUDIT_POLICY_ENABLED) != 0u64);
         transition req_audit {
             true -> blocks? verify_audit_sub(engine, gate, clock, vol, root, wt, root_table_index, batch, charged),
             _ -> blocks? capture_matches(engine, gate, clock, vol, root, wt, root_table_index, batch, charged)
@@ -450,11 +461,12 @@ public machine capture_batch_in_tx(
     {
         mutable sbuf: [u8; 88];
         let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @cursor.key[..], @mutable sbuf[..]);
-        transition g {
+        let outcome: |db_ops|::UnitOutcome = match g {
             |eng|::GetOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: |db_ops|::map_engine_err(error) }),
             |eng|::GetOutcome::NotFound -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt }),
             |eng|::GetOutcome::Found { len } -> blocks? decode_sub(engine, gate, clock, vol, root, wt, root_table_index, batch, cursor, @sbuf, len, charged)
-        }
+        };
+        outcome
     }
 
     machine decode_sub(
@@ -476,10 +488,11 @@ public machine capture_batch_in_tx(
         blocks?
         terminates?
     {
-        transition len <= 88u64 {
+        let outcome: |db_ops|::UnitOutcome = match len <= 88u64 {
             true -> blocks? on_sub(engine, gate, clock, vol, root, wt, root_table_index, batch, cursor, |db_rec|::decode_watch_sub(@sbuf[0..len]), charged),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 
     machine on_sub(
@@ -525,8 +538,8 @@ public machine capture_batch_in_tx(
         blocks?
         terminates?
     {
-        let is_audit: bool = sub_in.sub_id == |watch_wire|::AUDIT_SUB_ID;
-        let audit_disabled: bool = is_audit && !(wt.audit[root_table_index].loaded && ((wt.audit[root_table_index].policy.flags & |watch_wire|::AUDIT_POLICY_ENABLED) != 0u64));
+        let is_audit: bool8 = sub_in.sub_id == |watch_wire|::AUDIT_SUB_ID;
+        let audit_disabled: bool8 = is_audit && !(wt.audit[root_table_index].loaded && ((wt.audit[root_table_index].policy.flags & |watch_wire|::AUDIT_POLICY_ENABLED) != 0u64));
         transition audit_disabled {
             true -> blocks? next_match(engine, gate, clock, vol, root, wt, root_table_index, batch, cursor.remaining, charged),
             _ -> blocks? run_sub_batch(engine, gate, clock, vol, root, wt, root_table_index, batch, cursor, sub_in, is_audit, charged)
@@ -544,7 +557,7 @@ public machine capture_batch_in_tx(
         batch: @|matching|::PendingBatch,
         cursor: Cursor,
         sub_in: |db_rec|::WatchSubRecord,
-        is_audit: bool,
+        is_audit: bool8,
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
         requires root_table_index < 2u64 && batch.count >= 1u64 && batch.count <= 8u64
@@ -553,7 +566,7 @@ public machine capture_batch_in_tx(
         terminates?
     {
         mutable sub: |db_rec|::WatchSubRecord = sub_in;
-        let fail_closed: bool = is_audit && ((wt.audit[root_table_index].policy.flags & |watch_wire|::AUDIT_POLICY_FAIL_CLOSED) != 0u64);
+        let fail_closed: bool8 = is_audit && ((wt.audit[root_table_index].policy.flags & |watch_wire|::AUDIT_POLICY_FAIL_CLOSED) != 0u64);
         let group: u64 = sub.commit_group +% 1u64;
         let change_scan_outcome: |db_ops|::BoolOutcome = blocks? loop_changes(
             engine,
@@ -586,12 +599,12 @@ public machine capture_batch_in_tx(
         root: u8,
         batch: @|matching|::PendingBatch,
         sub: @mutable |db_rec|::WatchSubRecord,
-        is_audit: bool,
+        is_audit: bool8,
         bit: u64,
-        fail_closed: bool,
+        fail_closed: bool8,
         group: u64,
         idx: u64,
-        dirty: bool,
+        dirty: bool8,
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::BoolOutcome
         requires idx <= batch.count && batch.count <= 8u64
@@ -613,12 +626,12 @@ public machine capture_batch_in_tx(
         root: u8,
         batch: @|matching|::PendingBatch,
         sub: @mutable |db_rec|::WatchSubRecord,
-        is_audit: bool,
+        is_audit: bool8,
         bit: u64,
-        fail_closed: bool,
+        fail_closed: bool8,
         group: u64,
         idx: u64,
-        dirty: bool,
+        dirty: bool8,
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::BoolOutcome
         requires idx < batch.count && batch.count <= 8u64
@@ -626,7 +639,7 @@ public machine capture_batch_in_tx(
         blocks?
         terminates?
     {
-        let rec_flag: bool = (sub.flags & |watch_wire|::WATCH_FLAG_RECURSIVE) != 0u64;
+        let rec_flag: bool8 = (sub.flags & |watch_wire|::WATCH_FLAG_RECURSIVE) != 0u64;
         let m: |matching|::MatchOutcome = |matching|::match_change(bit, sub.target, rec_flag, sub.scope0, sub.scope1, @batch.changes[idx]);
         transition m {
             |matching|::MatchOutcome::None ->
@@ -672,9 +685,9 @@ public machine capture_batch_in_tx(
         root: u8,
         batch: @|matching|::PendingBatch,
         sub: @mutable |db_rec|::WatchSubRecord,
-        is_audit: bool,
+        is_audit: bool8,
         bit: u64,
-        fail_closed: bool,
+        fail_closed: bool8,
         group: u64,
         idx: u64,
         kind_flags: u64,
@@ -687,9 +700,9 @@ public machine capture_batch_in_tx(
         blocks?
         terminates?
     {
-        let already_ovf: bool = (sub.flags & |db_rec|::SUB_FLAG_OVERFLOW) != 0u64;
+        let already_ovf: bool8 = (sub.flags & |db_rec|::SUB_FLAG_OVERFLOW) != 0u64;
         let ret: u64 = retained_count(sub);
-        let full: bool = ret >= sub.max_retained;
+        let full: bool8 = ret >= sub.max_retained;
         transition {
             full && fail_closed -> (|db_ops|::BoolOutcome::Err { error: |db_err|::StoreError::Capacity }),
             already_ovf -> (|db_ops|::BoolOutcome::Ok { value: false }),
@@ -737,9 +750,9 @@ public machine capture_batch_in_tx(
         root: u8,
         batch: @|matching|::PendingBatch,
         sub: @mutable |db_rec|::WatchSubRecord,
-        is_audit: bool,
+        is_audit: bool8,
         bit: u64,
-        fail_closed: bool,
+        fail_closed: bool8,
         group: u64,
         idx: u64,
         kind_flags: u64,
@@ -803,7 +816,7 @@ public machine capture_batch_in_tx(
         batch: @|matching|::PendingBatch,
         cursor: Cursor,
         sub: @|db_rec|::WatchSubRecord,
-        dirty: bool,
+        dirty: bool8,
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
         requires root_table_index < 2u64 && batch.count >= 1u64 && batch.count <= 8u64
@@ -971,13 +984,14 @@ public machine capture_and_commit_obj(
     object: |db_ops|::ObjectSummary,
     kind: u64,
     cat_flags: u64,
-    observed: bool
+    observed: bool8
 ) -> |db_ops|::ObjectOutcome
     reaches none
     blocks?
     terminates?
 {
-    transition has_active_capture(wt, root) {
+    let condition: bool8 = has_active_capture(wt, root);
+    transition condition {
         true -> blocks? with_capture(engine, gate, clock, vol, root, wt, object, kind, cat_flags, observed),
         _ -> blocks? do_commit(engine, gate, clock, vol, object, observed)
     }
@@ -1003,7 +1017,7 @@ public machine capture_and_commit_obj(
         object: |db_ops|::ObjectSummary,
         kind: u64,
         cat_flags: u64,
-        observed: bool
+        observed: bool8
     ) -> |db_ops|::ObjectOutcome
         reaches none
         blocks?
@@ -1027,7 +1041,7 @@ public machine capture_and_commit_obj(
         kind: u64,
         cat_flags: u64,
         members: u64,
-        observed: bool
+        observed: bool8
     ) -> |db_ops|::ObjectOutcome
         reaches none
         blocks?
@@ -1052,7 +1066,7 @@ public machine capture_and_commit_obj(
         cat_flags: u64,
         members: u64,
         final_q: u64,
-        observed: bool
+        observed: bool8
     ) -> |db_ops|::ObjectOutcome
         reaches none
         blocks?
@@ -1087,7 +1101,7 @@ public machine capture_and_commit_obj(
         object: |db_ops|::ObjectSummary,
         ch: @|matching|::PendingChange,
         final_q: u64,
-        observed: bool
+        observed: bool8
     ) -> |db_ops|::ObjectOutcome
         reaches none
         blocks?
@@ -1109,7 +1123,7 @@ public machine capture_and_commit_obj(
         wt: @mutable WatchTable,
         obj: |db_ops|::ObjectSummary,
         ch: @|matching|::PendingChange,
-        observed: bool
+        observed: bool8
     ) -> |db_ops|::ObjectOutcome
         reaches none
         blocks?
@@ -1142,7 +1156,7 @@ public machine capture_and_commit_obj(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         object: |db_ops|::ObjectSummary,
-        observed: bool
+        observed: bool8
     ) -> |db_ops|::ObjectOutcome
         reaches none
         blocks?
@@ -1185,7 +1199,7 @@ public machine capture_and_commit_obj(
     {
         let p_lbl: [u8; 8] = "prepared";
         let cb_lbl: [u8; 12] = "commit-begin";
-        let trace: bool = vol.trace_commits;
+        let trace: bool8 = vol.trace_commits;
         maybe_trace(gate, clock, trace, @p_lbl[..]);
         |log|::report_metrics(gate, @p_lbl[..]);
         maybe_trace(gate, clock, trace, @cb_lbl[..]);
@@ -1199,7 +1213,7 @@ public machine capture_and_commit_obj(
     machine maybe_trace(
         gate: @|kernel|::Gate,
         clock: u64,
-        trace: bool,
+        trace: bool8,
         lbl: @[u8]
     )
         requires lbl.length <= 48u64
@@ -1209,6 +1223,7 @@ public machine capture_and_commit_obj(
             true -> |log|::storage_trace(gate, clock, lbl, 0u64, 0u64),
             _ -> done()
         }
+
         machine done()
             reaches none
         {
@@ -1218,7 +1233,7 @@ public machine capture_and_commit_obj(
     machine finish_obs(
         gate: @|kernel|::Gate,
         clock: u64,
-        trace: bool,
+        trace: bool8,
         object: |db_ops|::ObjectSummary
     ) -> |db_ops|::ObjectOutcome
         reaches none
@@ -1246,7 +1261,8 @@ public machine capture_and_commit_delete(
     blocks?
     terminates?
 {
-    transition has_active_capture(wt, root) {
+    let condition: bool8 = has_active_capture(wt, root);
+    transition condition {
         true -> blocks? with_cap(engine, gate, clock, vol, root, wt, obj_id, deleted_rev, old_parent),
         _ -> blocks? commit_only(engine, gate, clock, vol)
     }
@@ -1421,7 +1437,8 @@ public machine capture_and_commit_batch(
     blocks?
     terminates?
 {
-    transition has_active_capture(wt, root) && mcount >= 1u64 && mcount <= 8u64 {
+    let condition: bool8 = has_active_capture(wt, root) && mcount >= 1u64 && mcount <= 8u64;
+    transition condition {
         true -> blocks? build_batch(engine, gate, clock, vol, root, wt, results, mcount),
         _ -> blocks? commit_only(engine, gate, clock, vol)
     }

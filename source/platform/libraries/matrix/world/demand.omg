@@ -12,23 +12,26 @@ public data Requested [copy] {
     case Ticket(ticket: u64);
     case Refused(code: u64);
 }
+
 public machine render_demand(
     world: @mutable |level|::World,
-    frames: bool
+    frames: bool8
 ) {
     transition world.no_frames == !frames {
         true -> done(),
         _ -> changed(world, frames)
     }
+
     machine changed(
         world: @mutable |level|::World,
-        frames: bool
+        frames: bool8
     ) {
         world.no_frames = !frames;
         transition {
             _ -> refreshing(world, 0u64)
         }
     }
+
     machine refreshing(
         world: @mutable |level|::World,
         slot: u64
@@ -41,6 +44,7 @@ public machine render_demand(
             _ -> done()
         }
     }
+
     machine refreshed(
         world: @mutable |level|::World,
         slot: u64
@@ -54,21 +58,23 @@ public machine render_demand(
         }
     }
 }
+
 // Owner-selected visibility keeps the child's scene, extent, routes and capture;
 // it removes new pointer hits and display demand.
 public machine visible(
     world: @mutable |level|::World,
     slot: u64,
-    visible: bool
+    visible: bool8
 ) -> u64 {
     transition slot < 5u64 {
         true -> checked(world, slot, visible),
         _ -> (|main|::DENIED)
     }
+
     machine checked(
         world: @mutable |level|::World,
         slot: u64,
-        visible: bool
+        visible: bool8
     ) -> u64
         requires slot < 5u64
     {
@@ -77,10 +83,11 @@ public machine visible(
             _ -> changed(world, slot, visible)
         }
     }
+
     machine changed(
         world: @mutable |level|::World,
         slot: u64,
-        visible: bool
+        visible: bool8
     ) -> u64
         requires slot < 5u64
     {
@@ -89,6 +96,7 @@ public machine visible(
         0u64
     }
 }
+
 // Recompute one child's demand from the world's demand, its visibility and
 // any pending frame request; a change wakes the child.
 public machine refresh_child(
@@ -97,15 +105,16 @@ public machine refresh_child(
 )
     requires slot <= 4u64
 {
-    let wanted: bool = (!world.no_frames && !world.children[slot].hidden) || world.children[slot].frame_ticket != 0u64;
+    let wanted: bool8 = (!world.no_frames && !world.children[slot].hidden) || world.children[slot].frame_ticket != 0u64;
     transition world.children[slot].no_frames == !wanted {
         true -> done(),
         _ -> changed(world, slot, wanted)
     }
+
     machine changed(
         world: @mutable |level|::World,
         slot: u64,
-        wanted: bool
+        wanted: bool8
     )
         requires slot <= 4u64
     {
@@ -113,6 +122,7 @@ public machine refresh_child(
         world.children[slot].notify = true;
     }
 }
+
 // Owner-only, after capture admission and funding: one request per source.
 public machine request_frame(
     world: @mutable |level|::World,
@@ -120,10 +130,12 @@ public machine request_frame(
     incarnation: u64,
     epoch: u64
 ) -> Requested {
-    transition |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64 {
+    let condition: bool8 = |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64;
+    transition condition {
         true -> checked(world, slot),
         _ -> (Requested::Refused { code: |main|::DENIED })
     }
+
     machine checked(
         world: @mutable |level|::World,
         slot: u64
@@ -137,6 +149,7 @@ public machine request_frame(
             _ -> issued(world, slot, serial)
         }
     }
+
     machine issued(
         world: @mutable |level|::World,
         slot: u64,
@@ -153,27 +166,31 @@ public machine request_frame(
         Requested::Ticket { ticket: ticket }
     }
 }
+
 public machine frame_ready(
     world: @|level|::World,
     slot: u64,
     incarnation: u64,
     epoch: u64,
     ticket: u64
-) -> bool {
-    transition |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64 {
+) -> bool8 {
+    let condition: bool8 = |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64;
+    transition condition {
         true -> checked(world, slot, ticket),
         _ -> (false)
     }
+
     machine checked(
         world: @|level|::World,
         slot: u64,
         ticket: u64
-    ) -> bool
+    ) -> bool8
         requires slot < 5u64
     {
         world.children[slot].frame_ticket == ticket && world.children[slot].frame_ready
     }
 }
+
 // Release after capture pins its result, times out, is refused or loses its
 // consumer. A stale release cannot remove a replacement request's demand.
 public machine release_frame(
@@ -183,10 +200,12 @@ public machine release_frame(
     epoch: u64,
     ticket: u64
 ) -> u64 {
-    transition |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64 {
+    let condition: bool8 = |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64;
+    transition condition {
         true -> checked(world, slot, ticket),
         _ -> (|main|::DENIED)
     }
+
     machine checked(
         world: @mutable |level|::World,
         slot: u64,
@@ -199,6 +218,7 @@ public machine release_frame(
             _ -> (|main|::DENIED)
         }
     }
+
     machine released(
         world: @mutable |level|::World,
         slot: u64
@@ -211,6 +231,7 @@ public machine release_frame(
         0u64
     }
 }
+
 // Optional owner policy, independent of hiding pixels: keep the child's view and
 // grant but cancel its current holds and forget its local routes.
 public machine deactivate_input(
@@ -221,6 +242,7 @@ public machine deactivate_input(
         true -> deactivated(world, slot),
         _ -> (|main|::DENIED)
     }
+
     machine deactivated(
         world: @mutable |level|::World,
         slot: u64
@@ -232,22 +254,24 @@ public machine deactivate_input(
         0u64
     }
 }
+
 // Owner-controlled interactive session lock on a child slot: keeps the child's
 // grant, epoch, surfaces and storage intact while blocking input/focus and
 // toggling visibility independently of execution suspension.
 public machine set_locked(
     world: @mutable |level|::World,
     slot: u64,
-    locked: bool
+    locked: bool8
 ) -> u64 {
     transition slot < 5u64 {
         true -> applied(world, slot, locked),
         _ -> (|main|::DENIED)
     }
+
     machine applied(
         world: @mutable |level|::World,
         slot: u64,
-        locked: bool
+        locked: bool8
     ) -> u64
         requires slot < 5u64
     {
@@ -258,6 +282,7 @@ public machine set_locked(
             _ -> (vis)
         }
     }
+
     machine lock_input(
         world: @mutable |level|::World,
         slot: u64,
@@ -269,5 +294,6 @@ public machine set_locked(
         vis
     }
 }
+
 machine done() {
 }

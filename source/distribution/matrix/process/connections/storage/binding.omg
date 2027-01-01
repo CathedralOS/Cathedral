@@ -11,6 +11,7 @@ use {runtime}/link.omg;
 use {runtime}/connection/main.omg as connection_main;
 use {world}/scopes.omg;
 use storage/storage.omg as storage_storage;
+
 public machine relink(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -23,10 +24,12 @@ public machine relink(
     terminates?
 {
     let opened: |main|::Opened = |link|::connect(gate, context.store.handles[source]);
-    transition opened {
+    let outcome: u64 = match opened {
         |main|::Opened::Ready { channel } -> blocks? adopting(gate, context, now, source, channel.sender, channel.receiver),
         |main|::Opened::Failed { code } -> (unchanged(context, source, code))
-    }
+    };
+    outcome
+
     machine unchanged(
         context: @|shared_state|::State,
         source: u64,
@@ -39,6 +42,7 @@ public machine relink(
             _ -> (code)
         }
     }
+
     machine adopting(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -65,6 +69,7 @@ public machine relink(
             _ -> blocks? refused(gate, context, source, status)
         }
     }
+
     machine refused(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -79,6 +84,7 @@ public machine relink(
         let outcome: |storage|::Outcome = blocks? retired(gate, context, source, code);
         code
     }
+
     machine adopted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -92,6 +98,7 @@ public machine relink(
         0u64
     }
 }
+
 public machine client(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -110,6 +117,7 @@ public machine client(
         _ -> (|kernel|::PEER_CLOSED)
     }
 }
+
 public machine retired(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -124,10 +132,12 @@ public machine retired(
     |report|::storage_lost(gate, index, code);
     let closed: u64 = blocks? |connection_main|::close(gate, @mutable context.store.links[index]);
     context.store.linked[index] = false;
-    transition index == |storage_storage|::UPSTREAM {
+    let outcome: |storage|::Outcome = match index == |storage_storage|::UPSTREAM {
         true -> (parent_lost(context, code)),
         _ -> (source_lost(context, index, code))
-    }
+    };
+    outcome
+
     machine source_lost(
         context: @mutable |shared_state|::State,
         index: u64,
@@ -139,6 +149,7 @@ public machine retired(
         |scopes|::revoke_source(@mutable context.store.scopes, index);
         failed(code)
     }
+
     machine parent_lost(
         context: @mutable |shared_state|::State,
         code: u64
@@ -161,6 +172,7 @@ public machine accept(
         true -> learned(context, revision, words[2]),
         _ -> unbound(context, words[0])
     }
+
     machine learned(
         context: @mutable |shared_state|::State,
         revision: u64,
@@ -171,6 +183,7 @@ public machine accept(
             _ -> replaced(context, revision, realm)
         }
     }
+
     machine replaced(
         context: @mutable |shared_state|::State,
         revision: u64,
@@ -180,6 +193,7 @@ public machine accept(
         context.store.revision = revision;
         kept(context, realm)
     }
+
     machine kept(
         context: @mutable |shared_state|::State,
         realm: u64
@@ -189,6 +203,7 @@ public machine accept(
         context.store.failed = context.store.failed & ~1u64;
         0u64
     }
+
     machine unbound(
         context: @mutable |shared_state|::State,
         status: u64
@@ -203,6 +218,7 @@ public machine accept(
         }
     }
 }
+
 machine failed(
     code: u64
 ) -> |storage|::Outcome {
@@ -221,6 +237,7 @@ public machine prepare(
         true -> captured(context, 0u64),
         _ -> captured(context, |storage_storage|::UPSTREAM)
     }
+
     machine captured(
         context: @|shared_state|::State,
         index: u64
@@ -240,6 +257,7 @@ public machine prepare(
             _ -> (grant)
         }
     }
+
     machine accepted(
         grant: |storage|::Prepared
     ) -> |storage|::Prepared {
@@ -248,14 +266,16 @@ public machine prepare(
         ready
     }
 }
+
 public machine still_current(
     context: @|shared_state|::State,
     prepared: |storage|::Prepared
-) -> bool {
+) -> bool8 {
     let current: |storage|::Prepared = prepare(context);
     prepared.status == 0u64 && current.status == 0u64 && |bounds|::storage_index(current.index) == |bounds|::storage_index(prepared.index) && current.receiver == prepared.receiver
         && current.revision == prepared.revision && current.realm == prepared.realm && current.root == prepared.root
 }
+
 public machine install(
     context: @mutable |shared_state|::State,
     slot: u64,
@@ -264,10 +284,12 @@ public machine install(
 ) -> u64
     requires slot <= 4u64
 {
-    transition context.slots[slot].live && still_current(context, prepared) {
+    let condition: bool8 = context.slots[slot].live && still_current(context, prepared);
+    transition condition {
         true -> installed(context, slot, subtree),
         _ -> (|kernel|::DENIED)
     }
+
     machine installed(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -282,6 +304,7 @@ public machine install(
             _ -> (status)
         }
     }
+
     machine healthy(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -295,6 +318,7 @@ public machine install(
         context.saved_bound[slot] = true;
         0u64
     }
+
     machine sources(
         context: @|shared_state|::State
     ) -> u64 {

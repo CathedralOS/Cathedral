@@ -2,8 +2,8 @@
 use {frames}/frame.omg;
 use {net}/channel.omg;
 use {chat}/conversation.omg as app;
-use {system}/console.omg;
-use {system}/filesystem.omg as fs;
+use {system}/console/console.omg;
+use {system}/filesystem/filesystem.omg as fs;
 use {omega}/language/core/process/process_exit.omg as exit;
 use {omega}/language/core/math/nat.omg;
 
@@ -12,7 +12,7 @@ public machine entry()
     terminates?
 {
     mutable c: |app|::Chat;
-    let ok: bool = blocks? run(@mutable c);
+    let ok: bool8 = blocks? run(@mutable c);
     |exit|::ProcessExit::exit_process(
         match ok {
             true -> 0,
@@ -20,15 +20,16 @@ public machine entry()
         }
     );
 }
+
 machine run(
     c: @mutable |app|::Chat
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     mutable f: |frame|::Frame;
     let n: u64 = blocks? read(@mutable f, 0);
-    transition {
+    let outcome: bool8 = match {
         n == 0 -> true,
         n != 36 || !step(c, @mutable f) -> false,
         _ ->
@@ -40,8 +41,10 @@ machine run(
                     },
                 _ -> false
             }
-    }
+    };
+    outcome
 }
+
 machine read(
     f: @mutable |frame|::Frame,
     i: u64
@@ -49,7 +52,7 @@ machine read(
     blocks?
     terminates?
 {
-    transition {
+    let outcome: u64 = match {
         i >= 36 -> i,
         _ ->
             match blocks? |console|::Console::read_stdin_bytes(@mutable f.bytes[i..36]) {
@@ -60,19 +63,20 @@ machine read(
                     },
                 _ -> 37
             }
-    }
+    };
+    outcome
 }
 
 machine step(
     c: @mutable |app|::Chat,
     f: @mutable |frame|::Frame
-) -> bool {
+) -> bool8 {
     mutable m: |channel|::Message;
-    transition {
+    let outcome: bool8 = match {
         !|frame|::unpack(f, @mutable m) -> false,
         f.bytes[0] == |frame|::EDIT -> {
             type_line(c, @m, 0);
-            transition |app|::prepare(c, @mutable m) {
+            match |app|::prepare(c, @mutable m) {
                 true -> {
                     let out: |frame|::Frame = |frame|::pack(|frame|::MESSAGE, @m);
                     f.bytes = out.bytes;
@@ -84,7 +88,7 @@ machine step(
         },
         f.bytes[0] == |frame|::DELIVER && |app|::deliver(c, @m) -> {
             let received: |app|::Line = c.history[((c.next % 8) + 7) % 8];
-            transition received.length <= 34 {
+            match received.length <= 34 {
                 true -> {
                     let out: |frame|::Frame = |frame|::make(|frame|::RECEIVED, @received.bytes[0..received.length]);
                     f.bytes = out.bytes;
@@ -94,8 +98,10 @@ machine step(
             }
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine type_line(
     c: @mutable |app|::Chat,
     m: @|channel|::Message,
@@ -103,11 +109,11 @@ machine type_line(
 )
     terminates by (i, 34u64) -> |nat|::Nat::BoundedDistance
 {
-    transition i < m.size && i < 34 {
+    match i < m.size && i < 34 {
         true -> {
             |app|::edit(c, m.bytes[i] as u64);
             type_line(c, m, i + 1)
         },
         false -> {}
-    }
+    };
 }

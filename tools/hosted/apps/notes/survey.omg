@@ -16,9 +16,9 @@ use {scheduler}/scheduler.omg as sch;
 
 public machine verify(
     editor: @|local_state|::State,
-    recovery: bool,
-    refuse: bool
-) -> bool {
+    recovery: bool8,
+    refuse: bool8
+) -> bool8 {
     mutable s: |session|::Session;
     mutable root: |control|::LossSurvey;
     mutable nested: |control|::LossSurvey;
@@ -57,10 +57,10 @@ machine ask(
     caller: u64,
     outgoing: u64,
     incoming: u64
-) -> bool {
+) -> bool8 {
     mutable bytes: [u8; 80];
     |session|::put_le64_80(@mutable bytes, 0, |protocol|::LOSS);
-    let sent: bool = |transport|::send(s, caller, outgoing, @bytes[0..64]);
+    let sent: bool8 = |transport|::send(s, caller, outgoing, @bytes[0..64]);
     let handle: |session|::SyscallOutcome = |channel|::simple(s, caller, |user|::IPC_HANDLE, incoming, 0, 10);
     let wait: |session|::SyscallOutcome = |channel|::simple(s, caller, |user|::IPC_RECEIVE_UNTIL, handle.value, 20, 10);
     sent && |control|::begin_survey(false, survey) && |control|::record_query(survey, 0, sent) && |control|::finish_survey(survey, false) in |control|::SurveyConclusion::Waiting
@@ -70,7 +70,7 @@ machine ask(
 machine request(
     s: @mutable |session|::Session,
     caller: u64
-) -> bool {
+) -> bool8 {
     let packet: |session|::SyscallOutcome = |transport|::receive(s, caller, 0);
     packet.ok && packet.copyout_len == 64 && |channel|::word(@packet.copyout, 0) == |protocol|::LOSS
 }
@@ -79,11 +79,11 @@ machine reply(
     s: @mutable |session|::Session,
     caller: u64,
     outgoing: u64,
-    changed: bool
-) -> bool {
+    changed: bool8
+) -> bool8 {
     mutable bytes: [u8; 80];
     |session|::put_le64_80(@mutable bytes, 8, changed as u64);
-    let sent: bool = |transport|::send(s, caller, outgoing, @bytes[0..64]);
+    let sent: bool8 = |transport|::send(s, caller, outgoing, @bytes[0..64]);
     |ops|::session_wake_waits(s, 10, 7u32);
     sent && (caller != 2 || (!s.tasks[0].completion.has_result && s.scheduler.states[0] in |sch|::TaskState::Blocked))
 }
@@ -92,7 +92,7 @@ machine accept(
     s: @mutable |session|::Session,
     survey: @mutable |control|::LossSurvey,
     slot: u64
-) -> bool
+) -> bool8
     requires slot < 2
 {
     let completion: |session|::TaskCompletion = s.tasks[slot].completion;
@@ -106,27 +106,29 @@ machine accept(
         0,
         |control|::LossAnswer::Uncertain
     )
+
     machine clean(
         bytes: @[u8; 80],
         remaining: u64
-    ) -> bool
+    ) -> bool8
         requires remaining <= 8
         terminates by remaining
     {
-        transition {
+        let outcome: bool8 = match {
             remaining == 0 -> true,
             |channel|::word(bytes, (remaining - 1) * 8) != 0 -> false,
             _ -> clean(bytes, remaining - 1)
-        }
+        };
+        outcome
     }
 }
 
 machine forward(
     s: @mutable |session|::Session,
     nested: @mutable |control|::LossSurvey,
-    recovery: bool
-) -> bool {
-    transition accept(s, nested, 1) {
+    recovery: bool8
+) -> bool8 {
+    let outcome: bool8 = match accept(s, nested, 1) {
         true ->
             match |control|::finish_survey(nested, recovery) {
                 |control|::SurveyConclusion::NothingToLose -> reply(s, 1, 1, false),
@@ -134,15 +136,16 @@ machine forward(
                 _ -> false
             },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine decide(
     s: @mutable |session|::Session,
     root: @mutable |control|::LossSurvey,
-    refuse: bool
-) -> bool {
-    transition accept(s, root, 0) {
+    refuse: bool8
+) -> bool8 {
+    let outcome: bool8 = match accept(s, root, 0) {
         true ->
             match |control|::finish_survey(root, false) {
                 |control|::SurveyConclusion::NothingToLose ->
@@ -152,5 +155,6 @@ machine decide(
                 _ -> false
             },
         false -> false
-    }
+    };
+    outcome
 }

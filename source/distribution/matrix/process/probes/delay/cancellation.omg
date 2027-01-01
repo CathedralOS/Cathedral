@@ -36,8 +36,8 @@ public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     now: u64,
-    held: bool
-) -> bool
+    held: bool8
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -46,60 +46,65 @@ public machine step(
         true -> (false),
         _ -> blocks? run(gate, context, now, held)
     }
+
     machine run(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         now: u64,
-        held: bool
-    ) -> bool
+        held: bool8
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         let slot: u64 = context.probe.delay.cancel_slot;
-        let bad_slot: bool = slot >= 5u64 || !context.slots[slot].live || context.slots[slot].listener.incarnation != context.probe.delay.cancel_incarnation;
-        transition {
+        let bad_slot: bool8 = slot >= 5u64 || !context.slots[slot].live || context.slots[slot].listener.incarnation != context.probe.delay.cancel_incarnation;
+        let outcome: bool8 = match {
             bad_slot || |time|::reached(now, context.probe.delay.cancel_until) -> failed(context),
             context.probe.delay.cancel_stage == STAGE_RECOVER && (held || !|time|::reached(now, context.probe.delay.cancel_next_probe)) -> (false),
             slot <= 4u64 -> blocks? poll_step(gate, context, slot, now, held),
             _ -> failed(context)
-        }
+        };
+        outcome
     }
+
     machine failed(
         context: @mutable |shared_state|::State
-    ) -> bool {
+    ) -> bool8 {
         |control|::fail(context);
         context.probe.delay.cancel_active = false;
         false
     }
+
     machine poll_step(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         slot: u64,
         now: u64,
-        held: bool
-    ) -> bool
+        held: bool8
+    ) -> bool8
         requires slot <= 4u64
         reaches none
         blocks?
         terminates?
     {
         let stage: u64 = context.probe.delay.cancel_stage;
-        let ask: bool = !context.probe.delay.cancel_asked;
+        let ask: bool8 = !context.probe.delay.cancel_asked;
         transition ask && (stage == STAGE_LOSS || stage == STAGE_STOP) && !held {
             true -> failed(context),
             _ -> blocks? issue(gate, context, slot, stage, ask, now, held)
         }
     }
+
     machine issue(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         slot: u64,
         stage: u64,
-        ask: bool,
+        ask: bool8,
         now: u64,
-        held: bool
-    ) -> bool
+        held: bool8
+    ) -> bool8
         requires slot <= 4u64
         reaches none
         blocks?
@@ -116,9 +121,10 @@ public machine step(
             _ -> finish_poll(gate, context, stage, hops, now, held, reply)
         }
     }
+
     machine maybe_log_stop(
         gate: @|kernel|::Gate,
-        do_log: bool,
+        do_log: bool8,
         hops: u64
     )
         reaches none
@@ -128,6 +134,7 @@ public machine step(
             _ -> done()
         }
     }
+
     machine log_stop(
         gate: @|kernel|::Gate,
         hops: u64
@@ -137,6 +144,7 @@ public machine step(
         let lbl: [u8; 24] = "selection-stop-requested";
         |probe|::sample1(gate, @lbl[..], hops);
     }
+
     machine command_words(
         stage: u64,
         target: u64
@@ -147,15 +155,16 @@ public machine step(
             _ -> ([|matrix|::STORAGE_BINDING, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
         }
     }
+
     machine finish_poll(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         stage: u64,
         hops: u64,
         now: u64,
-        held: bool,
+        held: bool8,
         reply: |control|::ProbeReply
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         context.probe.delay.cancel_asked = true;
@@ -165,15 +174,16 @@ public machine step(
             |control|::ProbeReply::Answered { words } -> handle_reply(gate, context, stage, hops, now, held, words)
         }
     }
+
     machine handle_reply(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         stage: u64,
         hops: u64,
         now: u64,
-        held: bool,
+        held: bool8,
         words: [u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition {
@@ -184,25 +194,28 @@ public machine step(
             _ -> handle_recover(gate, context, hops, words)
         }
     }
+
     machine handle_loss(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         hops: u64,
-        held: bool,
+        held: bool8,
         words: [u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition held && |control|::is_error_reply(@words, |kernel|::BUSY) {
+        let condition: bool8 = held && |control|::is_error_reply(@words, |kernel|::BUSY);
+        transition condition {
             true -> loss_ok(gate, context, hops),
             _ -> failed(context)
         }
     }
+
     machine loss_ok(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         hops: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let lbl: [u8; 19] = "selection-loss-busy";
@@ -211,27 +224,30 @@ public machine step(
         context.probe.delay.cancel_asked = false;
         false
     }
+
     machine handle_stop_routed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         hops: u64,
         now: u64,
-        held: bool,
+        held: bool8,
         words: [u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition held && |control|::is_error_reply(@words, |kernel|::TIMED_OUT) {
+        let condition: bool8 = held && |control|::is_error_reply(@words, |kernel|::TIMED_OUT);
+        transition condition {
             true -> stop_timed_out(gate, context, hops, now),
             _ -> failed(context)
         }
     }
+
     machine stop_timed_out(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         hops: u64,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let lbl: [u8; 24] = "selection-stop-timed-out";
@@ -241,23 +257,26 @@ public machine step(
         context.probe.delay.cancel_next_probe = now;
         false
     }
+
     machine handle_stop_local(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        held: bool,
+        held: bool8,
         words: [u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition !held && |control|::is_zero_reply(@words) {
+        let condition: bool8 = !held && |control|::is_zero_reply(@words);
+        transition condition {
             true -> stop_acked(gate, context),
             _ -> failed(context)
         }
     }
+
     machine stop_acked(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let lbl: [u8; 27] = "selection-stop-acknowledged";
@@ -265,34 +284,37 @@ public machine step(
         context.probe.delay.cancel_active = false;
         true
     }
+
     machine retry_recover(
         context: @mutable |shared_state|::State,
         now: u64
-    ) -> bool {
+    ) -> bool8 {
         context.probe.delay.cancel_asked = false;
         context.probe.delay.cancel_next_probe = |time|::after(now, 5u64);
         false
     }
+
     machine handle_recover(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         hops: u64,
         words: [u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        let ok: bool = words[0] == 0u64 && words[1] < 2u64 && words[2] != 0u64 && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64
+        let ok: bool8 = words[0] == 0u64 && words[1] < 2u64 && words[2] != 0u64 && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64
             && words[7] == 0u64;
         transition ok {
             true -> recovered(gate, context, hops),
             _ -> failed(context)
         }
     }
+
     machine recovered(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         hops: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let lbl: [u8; 27] = "selection-control-recovered";
@@ -300,6 +322,7 @@ public machine step(
         context.probe.delay.cancel_active = false;
         true
     }
+
     machine done() {
     }
 }

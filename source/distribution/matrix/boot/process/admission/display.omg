@@ -141,10 +141,11 @@ public machine display_start(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: DisplayStart = match tick {
             |time|::Tick::Read { value } -> blocks? open_port(gate, clock, attempt, probe, launch0, send, recv, |time|::after(value, |protocol|::READY_TICKS)),
             |time|::Tick::Failed { code } -> (DisplayStart::Failed { code: code })
-        }
+        };
+        outcome
     }
 
     machine open_port(
@@ -392,10 +393,11 @@ machine display_expect_denied(
     terminates?
 {
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: u64 = match tick {
         |time|::Tick::Read { value } -> blocks? call_denied(gate, clock, peer, words, |time|::after(value, |protocol|::READY_TICKS)),
         |time|::Tick::Failed { code } -> (code)
-    }
+    };
+    outcome
 
     machine call_denied(
         gate: @|kernel|::Gate,
@@ -438,10 +440,11 @@ public machine display_request(
     terminates?
 {
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: u64 = match tick {
         |time|::Tick::Read { value } -> blocks? call_req(gate, clock, peer, words, |time|::after(value, |protocol|::READY_TICKS)),
         |time|::Tick::Failed { code } -> (code)
-    }
+    };
+    outcome
 
     machine call_req(
         gate: @|kernel|::Gate,
@@ -487,14 +490,15 @@ public machine restart_display(
     terminates?
 {
     let launch0: u64 = |task|::launch(gate, |protocol|::STAGE_DISPLAY);
-    transition launch0 < |kernel|::ERROR_BASE {
+    let outcome: u64 = match launch0 < |kernel|::ERROR_BASE {
         true -> blocks? spawn_disp(gate, clock, admitted, launch0, input_ep, output_ep),
         false -> {
             let i1: u64 = |kernel|::Kernel::close(gate, input_ep);
             let i2: u64 = |kernel|::Kernel::close(gate, output_ep);
             launch0
         }
-    }
+    };
+    outcome
 
     machine spawn_disp(
         gate: @|kernel|::Gate,
@@ -511,23 +515,10 @@ public machine restart_display(
         let route: u64 = |handoff|::open(gate, @mutable admitted.display_route);
         let moved: [u64; 5] = [input_ep, output_ep, route, 0u64, 0u64];
         let empty_loans: [u64; 14] = [
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64
+            0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64
         ];
         let child: u64 = blocks? |task|::spawn(gate, launch0, 0u64, @moved, 3u64, @empty_loans, 0u64);
-        transition child < |kernel|::ERROR_BASE {
+        let outcome: u64 = match child < |kernel|::ERROR_BASE {
             true -> blocks? connect_disp(gate, clock, admitted, launch0, child),
             false -> {
                 _ = |kernel|::Kernel::close(gate, route);
@@ -536,7 +527,8 @@ public machine restart_display(
                 _ = |kernel|::Kernel::close(gate, output_ep);
                 child
             }
-        }
+        };
+        outcome
     }
 
     machine connect_disp(
@@ -551,10 +543,11 @@ public machine restart_display(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? open_port(gate, clock, admitted, launch0, child, |time|::after(value, |protocol|::READY_TICKS)),
             |time|::Tick::Failed { code } -> blocks? fail_child(gate, child, code)
-        }
+        };
+        outcome
     }
 
     machine open_port(
@@ -628,7 +621,7 @@ public machine restart_display(
         blocks?
         terminates?
     {
-        let ok: bool = frame.bytes == |disp|::REQUEST_BYTES && frame.payload[0] == 0u64 && frame.payload[1] == admitted.width && frame.payload[2] == admitted.height;
+        let ok: bool8 = frame.bytes == |disp|::REQUEST_BYTES && frame.payload[0] == 0u64 && frame.payload[1] == admitted.width && frame.payload[2] == admitted.height;
         transition ok {
             true -> blocks? configure_bg(gate, clock, admitted, child, disp_ctrl),
             false -> blocks? fail_peer_child(gate, disp_ctrl, child, |kernel|::IO_ERROR)
@@ -677,13 +670,14 @@ public machine restart_display(
         let ptr: [u64; 8] = [|disp_ptr|::ENABLE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let s2: u64 = blocks? display_request(gate, clock, disp_ctrl, @ptr);
         let ignored: u64 = blocks? |conn|::close(gate, disp_ctrl);
-        transition s2 == 0u64 {
+        let outcome: u64 = match s2 == 0u64 {
             true -> {
                 admitted.display_task = child;
                 0u64
             },
             false -> blocks? fail_child(gate, child, s2)
-        }
+        };
+        outcome
     }
 
     machine fail_peer_child(

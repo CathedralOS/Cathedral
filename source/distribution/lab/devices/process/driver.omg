@@ -26,7 +26,8 @@ public machine run(
     let device: u64 = blocks? |kernel|::Kernel::device_op(gate, |uart|::OP_HANDLE, 0u64, 0u64, 0u64);
     let requests: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let replies: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition |uart|::is_ok(clock) && |uart|::is_ok(device) && device != previous && |uart|::is_ok(requests) && |uart|::is_ok(replies) {
+    let condition: bool8 = |uart|::is_ok(clock) && |uart|::is_ok(device) && device != previous && |uart|::is_ok(requests) && |uart|::is_ok(replies);
+    transition condition {
         true -> blocks? check_initial_probes(gate, clock, previous, device, requests, replies),
         _ -> (1u64)
     }
@@ -91,10 +92,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? run_invalid_waits(gate, clock, previous, device, requests, replies, |time|::after(value, 10u64)),
             |time|::Tick::Failed { code } -> (4u64)
-        }
+        };
+        outcome
     }
 
     machine run_invalid_waits(
@@ -138,7 +140,8 @@ public machine run(
         mutable command_words: [u64; 8];
         let command_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, requests, @mutable command_words);
         let mode: u64 = command_words[0u64] & 0xffu64;
-        transition |uart|::is_ok(command_receive_result) {
+        let condition: bool8 = |uart|::is_ok(command_receive_result);
+        transition condition {
             true -> blocks? probe_timeout_both(gate, clock, device, requests, replies, mode),
             _ -> (6u64)
         }
@@ -157,10 +160,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? do_timeout_both(gate, clock, device, requests, replies, mode, |time|::after(value, 2u64)),
             |time|::Tick::Failed { code } -> (7u64)
-        }
+        };
+        outcome
     }
 
     machine do_timeout_both(
@@ -201,10 +205,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? do_timeout_empty(gate, clock, device, requests, replies, mode, |time|::after(value, 2u64)),
             |time|::Tick::Failed { code } -> (9u64)
-        }
+        };
+        outcome
     }
 
     machine do_timeout_empty(
@@ -278,10 +283,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? do_park(gate, device, requests, |time|::after(value, 1000u64)),
             |time|::Tick::Failed { code } -> (12u64)
-        }
+        };
+        outcome
     }
 
     machine do_park(
@@ -317,7 +323,7 @@ public machine run(
         terminates?
     {
         mutable u: |uart|::Uart;
-        let started: bool = blocks? |uart|::start(gate, @mutable u, device, true);
+        let started: bool8 = blocks? |uart|::start(gate, @mutable u, device, true);
         let dup_arm: u64 = blocks? |uart|::arm(gate, device);
         transition started && dup_arm == |kernel|::BUSY {
             true -> blocks? after_start(gate, clock, @mutable u, device, requests, replies, mode),
@@ -338,7 +344,7 @@ public machine run(
         blocks?
         terminates?
     {
-        let masked_ok: bool = blocks? masked_delivery(gate, clock, u, device, requests);
+        let masked_ok: bool8 = blocks? masked_delivery(gate, clock, u, device, requests);
         transition masked_ok {
             true -> blocks? loopback_bytes(gate, clock, u, device, requests, replies, mode, 0u64),
             _ -> (14u64)
@@ -382,7 +388,7 @@ public machine run(
         blocks?
         terminates?
     {
-        let sent: bool = blocks? send_blocking(gate, u, byte);
+        let sent: bool8 = blocks? send_blocking(gate, u, byte);
         transition sent {
             true -> blocks? recv_one(gate, clock, u, device, requests, replies, mode, pattern_byte_index, byte),
             _ -> (15u64)
@@ -490,7 +496,7 @@ public machine run(
     {
         let w7: u64 = blocks? |uart|::write8(gate, device, 7u64, 0xeeu64);
         // Leave a notification and unread byte behind before faulting.
-        let sent: bool = blocks? send_blocking(gate, u, 0x77u8);
+        let sent: bool8 = blocks? send_blocking(gate, u, 0x77u8);
         let w_irq: u64 = blocks? |uart|::wait_irq(gate, device);
         // A second byte remains unread with the route masked.
         let w0: u64 = blocks? |uart|::write8(gate, device, 0u64, 0x88u64);
@@ -521,10 +527,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? check_stop_wait(gate, clock, device, requests, |time|::after(value, 100u64)),
             |time|::Tick::Failed { code } -> (20u64)
-        }
+        };
+        outcome
     }
 
     machine check_stop_wait(
@@ -594,10 +601,11 @@ public machine run(
         blocks?
         terminates?
     {
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? check_post_release(gate, device, |time|::after(value, 1u64)),
             |time|::Tick::Failed { code } -> (24u64)
-        }
+        };
+        outcome
     }
 
     machine check_post_release(
@@ -627,7 +635,7 @@ machine send_blocking(
     gate: @|kernel|::Gate,
     u: @|uart|::Uart,
     byte: u8
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -643,7 +651,7 @@ machine send_blocking(
         gate: @|kernel|::Gate,
         u: @|uart|::Uart,
         byte: u8
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -659,7 +667,7 @@ machine masked_delivery(
     u: @|uart|::Uart,
     device: u64,
     requests: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -676,16 +684,17 @@ machine masked_delivery(
         u: @|uart|::Uart,
         device: u64,
         requests: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: bool8 = match tick {
             |time|::Tick::Read { value } -> blocks? check_ready_waits(gate, clock, u, device, requests, |time|::after(value, 100u64)),
             |time|::Tick::Failed { code } -> (false)
-        }
+        };
+        outcome
     }
 
     machine check_ready_waits(
@@ -695,7 +704,7 @@ machine masked_delivery(
         device: u64,
         requests: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -719,7 +728,7 @@ machine masked_delivery(
         device: u64,
         wait_records: @[u64; 8],
         tick: |time|::Tick
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -736,7 +745,7 @@ machine masked_delivery(
         device: u64,
         wait_records: @[u64; 8],
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -762,12 +771,12 @@ machine masked_delivery(
         gate: @|kernel|::Gate,
         u: @|uart|::Uart,
         device: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
-        let sent: bool = blocks? send_blocking(gate, u, 0x44u8);
+        let sent: bool8 = blocks? send_blocking(gate, u, 0x44u8);
         transition sent {
             true -> blocks? wait_data_ready(gate, device),
             _ -> (false)
@@ -777,23 +786,24 @@ machine masked_delivery(
     machine wait_data_ready(
         gate: @|kernel|::Gate,
         device: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         let lsr: u64 = blocks? |uart|::read8(gate, device, 5u64);
-        transition {
+        let outcome: bool8 = match {
             !|uart|::is_ok(lsr) -> (false),
             (lsr & 1u64) == 0u64 -> blocks? yield_for_data(gate, device),
             _ -> blocks? check_stays_masked(gate, device, 0u64)
-        }
+        };
+        outcome
     }
 
     machine yield_for_data(
         gate: @|kernel|::Gate,
         device: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -806,7 +816,7 @@ machine masked_delivery(
         gate: @|kernel|::Gate,
         device: u64,
         step: u64
-    ) -> bool
+    ) -> bool8
         requires step <= 8u64
         reaches none
         blocks?
@@ -822,7 +832,7 @@ machine masked_delivery(
         gate: @|kernel|::Gate,
         device: u64,
         step: u64
-    ) -> bool
+    ) -> bool8
         requires step < 8u64
         reaches none
         blocks?
@@ -839,7 +849,7 @@ machine masked_delivery(
     machine drain_and_rearm(
         gate: @|kernel|::Gate,
         device: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {

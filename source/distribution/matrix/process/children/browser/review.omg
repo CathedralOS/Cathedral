@@ -25,7 +25,7 @@ use launch/launch.omg;
 
 public machine handles(
     op: u64
-) -> bool {
+) -> bool8 {
     op == |documents|::REVIEW || op == |documents|::DECIDE || op == |documents|::RETURN_FOCUS || op == |transfer|::READ || |edit|::handles(op)
 }
 
@@ -42,11 +42,11 @@ public machine request(
     blocks?
     terminates?
 {
-    transition {
+    let outcome: |present_submission|::Submission = match {
         words[0] == |transfer|::READ || |edit|::handles(words[0]) -> editor(s, slot, holder, words),
         !|workspace|::chrome(s, slot, holder) -> denied(),
         words[0] == |documents|::RETURN_FOCUS && |geometry|::zeros_from(words, 3) && |layout|::allowed(@s.world, slot, holder, words[1]) -> {
-            transition |focus|::restore(s, words[2]) {
+            match |focus|::restore(s, words[2]) {
                 true -> ok(),
                 false -> denied()
             }
@@ -58,7 +58,8 @@ public machine request(
         words[0] == |documents|::DECIDE && words[2] <= 1 && |geometry|::zeros_from(words, 4) && |layout|::allowed(@s.world, slot, holder, words[3]) && s.launch.purpose.question == 0 ->
             blocks? decide(gate, s, now, holder, words[1], words[2] == 1),
         _ -> denied()
-    }
+    };
+    outcome
 }
 
 public machine propose(
@@ -68,7 +69,7 @@ public machine propose(
     item: |browser|::Entry
 ) {
     let a: |browser|::Intent = s.browser_session.intent;
-    let creating: bool = a.verb == |browser|::CREATE || a.verb == |browser|::MKDIR;
+    let creating: bool8 = a.verb == |browser|::CREATE || a.verb == |browser|::MKDIR;
     let path: |documents|::Path = match creating {
         true -> |catalogue|::path_for(@s.browser_session.catalogue, a.id, @a.name, a.length),
         false -> |catalogue|::path_for(@s.browser_session.catalogue, item.parent, @item.name, item.length)
@@ -77,7 +78,7 @@ public machine propose(
         true -> |documents|::MKDIR,
         false -> |documents|::CREATE
     };
-    let asked: bool = match {
+    let asked: bool8 = match {
         creating && s.directories.documents != 0 -> |documents|::ask_path(@mutable s.review, slot, holder, action, s.browser_session.request.serial, @path),
         a.verb == |browser|::OPEN && item.kind == |browser|::TEXT && s.editor.slot == 0 ->
             |documents|::ask_path(@mutable s.review, slot, holder, |documents|::EDIT, s.browser_session.request.serial, @path),
@@ -114,7 +115,7 @@ machine editor(
 ) -> |present_submission|::Submission
     requires slot <= 4
 {
-    transition {
+    let outcome: |present_submission|::Submission = match {
         slot == 0 || slot != s.editor.slot || holder != s.editor.incarnation || !s.desktop || !s.slots[slot].live || s.retire_after_present[slot] || s.slots[slot].listener.incarnation != holder ->
             denied(),
         words[0] == |transfer|::READ -> {
@@ -148,7 +149,8 @@ machine editor(
             };
             |present_submission|::Submission::Answer { words: reply }
         }
-    }
+    };
+    outcome
 }
 
 machine decide(
@@ -157,17 +159,18 @@ machine decide(
     now: u64,
     chrome: u64,
     serial: u64,
-    approve: bool
+    approve: bool8
 ) -> |present_submission|::Submission
     reaches none
     blocks?
     terminates?
 {
     let slot: u64 = s.review.slot;
-    transition {
+    let outcome: |present_submission|::Submission = match {
         slot == 0 || slot > 3 || !|documents|::matches(@s.review, serial, slot, s.review.holder) -> denied(),
         _ -> blocks? current(gate, s, now, chrome, slot, approve)
-    }
+    };
+    outcome
 }
 
 machine current(
@@ -176,7 +179,7 @@ machine current(
     now: u64,
     chrome: u64,
     slot: u64,
-    approve: bool
+    approve: bool8
 ) -> |present_submission|::Submission
     requires slot >= 1 && slot <= 3
     reaches none
@@ -184,12 +187,12 @@ machine current(
     terminates?
 {
     let holder: u64 = s.review.holder;
-    let live: bool = s.slots[slot].live && !s.retire_after_present[slot] && s.slots[slot].listener.incarnation == holder;
-    transition {
+    let live: bool8 = s.slots[slot].live && !s.retire_after_present[slot] && s.slots[slot].listener.incarnation == holder;
+    let outcome: |present_submission|::Submission = match {
         !live -> denied(),
         s.review.action == |documents|::SAVE && s.editor.slot == slot && s.editor.incarnation == holder && |consent|::available(@s.editor.session.request, s.review.request) -> {
-            let allowed: bool = approve && |consent|::redeem(@mutable s.editor.session.request, s.review.request);
-            transition {
+            let allowed: bool8 = approve && |consent|::redeem(@mutable s.editor.session.request, s.review.request);
+            match {
                 _ -> blocks? publish(gate, s, now, slot, allowed)
             }
         },
@@ -198,14 +201,15 @@ machine current(
         !approve || !(blocks? |catalogue|::list(gate, s, now)) || !|browser|::valid(@s.browser_session.catalogue, s.browser_session.intent) -> done(s, false),
         !|consent|::redeem(@mutable s.browser_session.request, s.review.request) -> done(s, false),
         s.review.action == |documents|::CREATE || s.review.action == |documents|::MKDIR -> {
-            let ok: bool = blocks? |disk|::create(gate, s, now);
-            transition {
+            let ok: bool8 = blocks? |disk|::create(gate, s, now);
+            match {
                 _ -> done(s, ok)
             }
         },
         s.review.action == |documents|::EDIT && s.editor.slot == 0 -> blocks? invite(gate, s, now, chrome),
         _ -> done(s, false)
-    }
+    };
+    outcome
 }
 
 machine publish(
@@ -213,7 +217,7 @@ machine publish(
     s: @mutable |desktop|::State,
     now: u64,
     slot: u64,
-    approve: bool
+    approve: bool8
 ) -> |present_submission|::Submission
     requires slot <= 4
     reaches none
@@ -261,7 +265,7 @@ machine invite(
     let path: [u64; 4] = [0x2f726573776f7242, 0x6f696c6f46, 0, 0];
     let root: u64 = |listing|::realm(s);
     let program: u64 = blocks? |listing|::find_path(gate, s, now, root, @path);
-    transition program != 0 && (blocks? |disk|::prepare(gate, s, now)) {
+    let outcome: |present_submission|::Submission = match program != 0 && (blocks? |disk|::prepare(gate, s, now)) {
         true -> {
             let mask: u64 = |services|::SLOT_IMPORTS & ~|services|::INTERACTION;
             let purpose: |files|::Purpose = |files|::Purpose {
@@ -271,25 +275,27 @@ machine invite(
                 revision: 0
             };
             let result: |present_submission|::Submission = |launch|::begin(gate, s, 0, chrome, [|ui|::LAUNCH, program, mask, 0, 0, 0, 0, 0], purpose);
-            transition result {
+            match result {
                 |present_submission|::Submission::Pending -> (|present_submission|::Submission::Pending),
                 _ -> done(s, false)
             }
         },
         false -> done(s, false)
-    }
+    };
+    outcome
 }
 
 machine done(
     s: @mutable |desktop|::State,
-    success: bool
+    success: bool8
 ) -> |present_submission|::Submission {
     finish(s, success);
     ok()
 }
+
 public machine finish(
     s: @mutable |desktop|::State,
-    success: bool
+    success: bool8
 ) {
     let slot: u64 = s.review.slot;
     |browser|::finish(@mutable s.browser_session, success);
@@ -323,6 +329,7 @@ machine denied(
 ) -> |present_submission|::Submission {
     |present_submission|::Submission::Answer { words: [|kernel|::DENIED, 0, 0, 0, 0, 0, 0, 0] }
 }
+
 machine ok(
 ) -> |present_submission|::Submission {
     |present_submission|::Submission::Answer { words: [0, 0, 0, 0, 0, 0, 0, 0] }

@@ -3,9 +3,9 @@
 use state.omg as cpu;
 
 public data Operand [copy] {
-    memory: bool;
-    relative: bool;
-    high: bool;
+    memory: bool8;
+    relative: bool8;
+    high: bool8;
     value: u64;
 }
 public data Pair [copy] {
@@ -17,23 +17,27 @@ public data Pair [copy] {
 public machine mask(
     n: u64
 ) -> u64 {
-    match n {
+    let outcome: u64 = match n {
         1 -> 255,
         2 -> 65535,
         4 -> 0xffffffff,
         _ -> 0xffffffffffffffff
-    }
+    };
+    outcome
 }
+
 public machine sign(
     n: u64
 ) -> u64 {
-    match n {
+    let outcome: u64 = match n {
         1 -> 128,
         2 -> 32768,
         4 -> 0x80000000,
         _ -> 0x8000000000000000
-    }
+    };
+    outcome
 }
+
 public machine extend(
     v: u64,
     n: u64
@@ -41,6 +45,7 @@ public machine extend(
     let bit: u64 = sign(n);
     ((v & mask(n)) ^ bit) -% bit
 }
+
 public machine arithmetic_right(
     x: u64,
     n: u64,
@@ -52,22 +57,24 @@ public machine arithmetic_right(
     };
     ((x ^ fill) >>(shift & 63)) ^ fill
 }
+
 public machine immediate(
     m: @mutable |cpu|::Cpu,
     n: u64
 ) -> u64 {
-    transition n == 8 {
+    let outcome: u64 = match n == 8 {
         true -> extend(|cpu|::take(m, 4), 4),
         false -> |cpu|::take(m, n)
-    }
+    };
+    outcome
 }
 
 public machine reg(
     index: u64,
-    byte: bool,
+    byte: bool8,
     rex: u64
 ) -> Operand {
-    let high: bool = byte && rex == 0 && index >= 4 && index <= 7;
+    let high: bool8 = byte && rex == 0 && index >= 4 && index <= 7;
     Operand {
         memory: false,
         relative: false,
@@ -78,6 +85,7 @@ public machine reg(
         }
     }
 }
+
 public machine decode(
     m: @mutable |cpu|::Cpu,
     rex: u64,
@@ -96,6 +104,7 @@ public machine decode(
     };
     Pair { extension: extension, reg: reg(r, rn == 1, rex), rm: other }
 }
+
 // The fast window has already fetched a memory ModR/M byte. MOV and
 // LEA have no trailing immediate, so resolve RIP after the displacement.
 // Preserve the ordinary addressing and permission checks.
@@ -112,7 +121,7 @@ public machine memory_move(
     m.next = m.next +% 1;
     let mem: Operand = address(m, selector >> 6, low, index, rex);
     let addr: u64 = location(m, mem);
-    transition {
+    match {
         m.status != |cpu|::RUN -> {},
         code == 0x89 -> {
             let v: u64 = m.regs[reg_index];
@@ -130,8 +139,9 @@ public machine memory_move(
                 false -> {}
             };
         }
-    }
+    };
 }
+
 machine address(
     m: @mutable |cpu|::Cpu,
     mode: u64,
@@ -139,7 +149,7 @@ machine address(
     index: u64,
     rex: u64
 ) -> Operand {
-    let sib: bool = low == 4;
+    let sib: bool8 = low == 4;
     let extra: u64 = match sib {
         true -> |cpu|::take(m, 1),
         false -> 0
@@ -148,7 +158,7 @@ machine address(
         true -> (extra & 7) | ((rex & 1) << 3),
         false -> index
     };
-    let omit: bool = mode == 0 && (base & 7) == 5;
+    let omit: bool8 = mode == 0 && (base & 7) == 5;
     let scale: u64 = (extra >> 6) & 3;
     let part: u64 = ((extra >> 3) & 7) | ((rex & 2) << 2);
     let offset: u64 = match {
@@ -171,27 +181,32 @@ machine address(
         value: first +% second +% offset
     }
 }
+
 public machine location(
     m: @|cpu|::Cpu,
     op: Operand
 ) -> u64 {
-    match op.relative {
+    let outcome: u64 = match op.relative {
         true -> op.value +% m.next,
         false -> op.value
-    }
+    };
+    outcome
 }
+
 public machine get(
     m: @mutable |cpu|::Cpu,
     op: Operand,
     n: u64
 ) -> u64 {
     let addr: u64 = location(m, op);
-    transition {
+    let outcome: u64 = match {
         op.memory -> |cpu|::read(m, addr, n),
         op.high -> ((m.regs[op.value & 15] >> 8) & 255),
         _ -> (m.regs[op.value & 15] & mask(n))
-    }
+    };
+    outcome
 }
+
 public machine put(
     m: @mutable |cpu|::Cpu,
     op: Operand,
@@ -201,7 +216,7 @@ public machine put(
     let addr: u64 = location(m, op);
     let i: u64 = op.value & 15;
     let v: u64 = value & mask(n);
-    transition {
+    match {
         m.status != |cpu|::RUN -> {},
         op.memory -> |cpu|::write(m, addr, n, v),
         op.high -> {
@@ -213,7 +228,7 @@ public machine put(
         _ -> {
             m.regs[i] = v;
         }
-    }
+    };
 }
 
 public machine push(
@@ -227,8 +242,9 @@ public machine push(
             m.regs[4] = a;
         },
         false -> {}
-    }
+    };
 }
+
 public machine pop(
     m: @mutable |cpu|::Cpu
 ) -> u64 {

@@ -14,7 +14,7 @@ public machine omega_app_step(
     terminates?
 {
     let denied: u64 = blocks? |kernel|::Kernel::device_op(gate, 0, 0, 0, 0);
-    transition {
+    let outcome: u64 = match {
         denied != |kernel|::BAD_HANDLE -> 1,
         !(blocks? observe(gate, 2, |kernel|::BAD_HANDLE)) -> 2,
         !(blocks? observe(gate, 1, 16)) -> 3,
@@ -22,14 +22,15 @@ public machine omega_app_step(
             _ = |log|::write_line(gate, "EDU userspace firmware interrupt GSI 16 verified\n");
             blocks? |ipc|::run(gate, first, second)
         }
-    }
+    };
+    outcome
 }
 
 machine observe(
     gate: @|kernel|::Gate,
     index: u64,
     expected: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -37,7 +38,7 @@ machine observe(
     let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, 0);
     mutable result: [u64; 8];
     let status: u64 = blocks? |kernel|::Kernel::task_wait(gate, child, @mutable result);
-    transition {
+    let outcome: bool8 = match {
         status != 0 -> {
             _ = |log|::write_line(gate, "EDU driver launch or wait failed (launch, child, status)\n");
             diagnostic(gate, launch, child, status);
@@ -52,13 +53,14 @@ machine observe(
         result[1] == |kernel|::BAD_HANDLE -> fail(gate, "EDU driver snapshot unavailable\n"),
         result[1] == |kernel|::INVALID_ARGUMENT -> fail(gate, "EDU driver could not resolve table\n"),
         _ -> fail(gate, "EDU driver unexpected interrupt\n")
-    }
+    };
+    outcome
 }
 
 machine fail(
     gate: @|kernel|::Gate,
     message: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     _ = |log|::write_line(gate, message);
@@ -82,6 +84,7 @@ machine diagnostic(
     line[50] = 10;
     _ = |kernel|::Kernel::write_bytes(gate, @line, 51);
 }
+
 machine hex(
     line: @mutable [u8; 256],
     start: u64,
@@ -91,7 +94,7 @@ machine hex(
     requires start <= 34 && digit <= 16
     terminates by 16 - digit
 {
-    transition digit < 16 {
+    match digit < 16 {
         true -> {
             let n: u64 = (value >>((15 - digit) * 4)) & 15;
             line[start + digit] = match n < 10 {
@@ -100,7 +103,6 @@ machine hex(
             };
             hex(line, start, value, digit + 1)
         },
-        false -> {
-        }
-    }
+        false -> {}
+    };
 }

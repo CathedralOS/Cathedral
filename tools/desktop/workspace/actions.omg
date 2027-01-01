@@ -37,6 +37,7 @@ public machine fixed(
     o.epoch = epoch;
     o
 }
+
 public machine installed(
     o: @mutable Offer,
     slot: u64,
@@ -44,7 +45,7 @@ public machine installed(
     ticket: u64
 ) {
     let frame: [u64; 8] = [0, 0, 0, 0, title[0], title[1], title[2], title[3]];
-    transition slot < 2 && o.catalogue != 0 && o.catalogue != 0xffffffffffffffff {
+    match slot < 2 && o.catalogue != 0 && o.catalogue != 0xffffffffffffffff {
         true -> {
             match |resource|::title(@frame, @mutable o.names[slot]) {
                 true -> {
@@ -58,17 +59,20 @@ public machine installed(
             };
         },
         false -> {}
-    }
+    };
 }
+
 public machine slot(
     op: u64
 ) -> u64 {
-    match {
+    let outcome: u64 = match {
         op == FIRST -> 0,
         op == SECOND -> 1,
         _ -> 2
-    }
+    };
+    outcome
 }
+
 public machine resolve(
     o: @Offer,
     q: @[u8],
@@ -76,23 +80,24 @@ public machine resolve(
 ) -> u64 {
     let ids: [u64; 2] = [o.grants & FIRST, o.grants & SECOND];
     let names: [[u8; 13]; 2] = o.names;
-    transition |titles|::resolve(q, @names[..], @ids[..]) {
+    let outcome: u64 = match |titles|::resolve(q, @names[..], @ids[..]) {
         |titles|::Match::Missing -> (built_in),
         |titles|::Match::Unique { row } -> {
             // Passive metadata must never silently outrank a built-in phrase.
-            transition built_in == 0 && row < 2 {
+            match built_in == 0 && row < 2 {
                 true -> (ids[row]),
                 false -> (0)
             }
         },
         _ -> (0)
-    }
+    };
+    outcome
 }
 
 public machine label(
     op: u64
 ) -> @[u8] {
-    match {
+    let outcome: @[u8] = match {
         op == NOTES -> "Open Notes",
         op == COLORS -> "Open Colors",
         op == NESTED -> "Open Nested",
@@ -104,13 +109,14 @@ public machine label(
         op == RESTORE -> "Restore this window",
         op == MINIMIZE -> "Minimize this window",
         _ -> "Unavailable"
-    }
+    };
+    outcome
 }
 
 public machine available(
     grants: u64,
     op: u64
-) -> bool {
+) -> bool8 {
     op != 0 && op <= SECOND && (op & (op -| 1)) == 0 && (grants & op) == op
 }
 
@@ -121,6 +127,7 @@ public machine offered(
     index: u64
 ) -> u64 {
     enumerate(grants, index, 0)
+
     machine enumerate(
         grants: u64,
         index: u64,
@@ -129,7 +136,7 @@ public machine offered(
         requires i <= 12
         terminates by 12u64 - i
     {
-        transition i < 12 {
+        let outcome: u64 = match i < 12 {
             true -> {
                 let order: [u64; 12] = [
                     NOTES,
@@ -146,14 +153,15 @@ public machine offered(
                     MINIMIZE
                 ];
                 let op: u64 = order[i];
-                transition {
+                match {
                     (grants & op) == 0 -> enumerate(grants, index, i + 1),
                     index == 0 -> (op),
                     _ -> enumerate(grants, index -| 1, i + 1)
                 }
             },
             false -> (0)
-        }
+        };
+        outcome
     }
 }
 
@@ -181,11 +189,11 @@ public machine propose(
     op: u64,
     offer: @Offer
 ) -> u64 {
-    transition {
+    let outcome: u64 = match {
         b.pending != 0 || b.serial == 0xffffffffffffffff -> (0),
         _ -> {
             b.serial = b.serial +| 1;
-            transition offer.epoch != 0 && available(offer.grants, op) {
+            match offer.epoch != 0 && available(offer.grants, op) {
                 true -> {
                     b.pending = op;
                     b.offer = $offer;
@@ -198,31 +206,35 @@ public machine propose(
                 }
             }
         }
-    }
+    };
+    outcome
 }
 
 public machine current(
     b: @Broker,
     now: @Offer
-) -> bool {
+) -> bool8 {
     let i: u64 = slot(b.pending);
     let prior: Offer = b.offer;
-    transition {
+    let outcome: bool8 = match {
         now.epoch == 0 || prior.epoch != now.epoch || prior.grants != now.grants || !available(now.grants, b.pending) -> (false),
         // Reinstalling even identical metadata is a new offer. A reviewed
         // focus request must not restart an exited instance either.
         i < 2 -> (prior.catalogue == now.catalogue && prior.tickets[i] == now.tickets[i]),
         _ -> (true)
-    }
+    };
+    outcome
 }
+
 public machine replay(
     d: Decision,
     now: @Offer
 ) -> u64 {
-    match available(now.grants, d.op) && (slot(d.op) == 2 || d.catalogue == now.catalogue) {
+    let outcome: u64 = match available(now.grants, d.op) && (slot(d.op) == 2 || d.catalogue == now.catalogue) {
         true -> d.op,
         false -> 0
-    }
+    };
+    outcome
 }
 
 // Owner input only. A decision applies to the reviewed action, and any
@@ -232,9 +244,9 @@ public machine decide(
     b: @mutable Broker,
     id: u64,
     offer: @Offer,
-    allow: bool
+    allow: bool8
 ) -> u64 {
-    transition id == b.serial && id != 0 && b.pending != 0 {
+    let outcome: u64 = match id == b.serial && id != 0 && b.pending != 0 {
         true -> {
             let op: u64 = b.pending;
             let result: u64 = match {
@@ -249,7 +261,8 @@ public machine decide(
             }
         },
         false -> (0)
-    }
+    };
+    outcome
 }
 
 public machine revoke(
@@ -258,8 +271,9 @@ public machine revoke(
     match b.pending != 0 {
         true -> record(b, REVOKED),
         false -> {}
-    }
+    };
 }
+
 machine record(
     b: @mutable Broker,
     result: u64
@@ -275,6 +289,7 @@ machine record(
     let empty: Offer;
     b.offer = empty;
 }
+
 public machine recent(
     b: @Broker,
     offset: u64

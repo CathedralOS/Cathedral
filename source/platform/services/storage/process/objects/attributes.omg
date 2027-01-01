@@ -28,6 +28,7 @@ public machine store_metadata(
         |records|::HeadOutcome::Err { error } -> (MetadataHeadOutcome::Err { error: error }),
         |records|::HeadOutcome::Valid { head } -> blocks? fetch_meta(engine, gate, clock, vol, root, id, @head)
     }
+
     machine fetch_meta(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -42,10 +43,11 @@ public machine store_metadata(
         terminates?
     {
         let mr: |ops|::MetaReadOutcome = blocks? |ops|::read_entry_meta(engine, gate, clock, vol, root, id, head.parent);
-        transition mr {
+        let outcome: MetadataHeadOutcome = match mr {
             |ops|::MetaReadOutcome::Err { error } -> (MetadataHeadOutcome::Err { error: error }),
             |ops|::MetaReadOutcome::Ok { metadata } -> (MetadataHeadOutcome::Ok { head: |ops|::copy_head(head), metadata: metadata })
-        }
+        };
+        outcome
     }
 }
 
@@ -64,10 +66,12 @@ public machine store_set_metadata(
     terminates?
 {
     let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-    transition tx {
+    let outcome: |ops|::ObjectOutcome = match tx {
         |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
         |eng|::TxOutcome::Ok -> blocks? in_tx(engine, gate, clock, vol, root, id, expected, value)
-    }
+    };
+    outcome
+
     machine in_tx(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -88,6 +92,7 @@ public machine store_set_metadata(
             |records|::HeadOutcome::Valid { head } -> blocks? check_rev(engine, gate, clock, vol, root, id, expected, @head, value)
         }
     }
+
     machine check_rev(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -109,6 +114,7 @@ public machine store_set_metadata(
             _ -> blocks? load_quota(engine, gate, clock, vol, root, id, head, value)
         }
     }
+
     machine load_quota(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -127,9 +133,10 @@ public machine store_set_metadata(
         let quota_read_outcome: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
         transition quota_read_outcome {
             |ops|::U64Outcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
-            |ops|::U64Outcome::Ok { value } -> blocks? apply_edit(engine, gate, clock, vol, root, id, head, meta, value)
+            |ops|::U64Outcome::Ok { value } -> blocks? apply_edit(engine, gate, clock, vol, root, id, head, $meta, value)
         }
     }
+
     machine apply_edit(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -153,6 +160,7 @@ public machine store_set_metadata(
             |ops|::UnitOutcome::Ok -> blocks? write_event_and_head(engine, gate, clock, vol, root, id, head, @mutable charged)
         }
     }
+
     machine write_event_and_head(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -182,6 +190,7 @@ public machine store_set_metadata(
             |ops|::UnitOutcome::Ok -> blocks? put_head(engine, gate, clock, vol, root, id, @next_head, @hbytes, charged.bytes)
         }
     }
+
     machine put_head(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -199,7 +208,7 @@ public machine store_set_metadata(
     {
         let hk: [u8; 10] = |records|::head_key(root, id);
         let r2: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @hk[..], @hbytes[..]);
-        transition r2 {
+        let outcome: |ops|::ObjectOutcome = match r2 {
             |eng|::PutOutcome::Err { error } -> |ops|::abort_obj(engine, vol, |ops|::map_engine_err(error)),
             _ ->
                 blocks? finish_quota(
@@ -216,8 +225,10 @@ public machine store_set_metadata(
                     },
                     final_q
                 )
-        }
+        };
+        outcome
     }
+
     machine finish_quota(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,

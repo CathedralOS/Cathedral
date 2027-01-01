@@ -1,7 +1,7 @@
-use {system}/console.omg;
-use {system}/console_process.omg as cp;
-use {system}/arguments.omg as args;
-use {system}/filesystem.omg as fs;
+use {system}/console/console.omg;
+use {system}/console_process/console_process.omg as cp;
+use {system}/arguments/arguments.omg as args;
+use {system}/filesystem/filesystem.omg as fs;
 use relay.omg;
 use remote.omg;
 use {omega}/language/core/process/process_exit.omg as exit;
@@ -15,7 +15,7 @@ public machine entry()
     terminates?
 {
     mutable arg: [u8; 16];
-    let ok: bool = match |args|::ProcessArgumentReader::read_argument(1, @mutable arg[..]) {
+    let ok: bool8 = match |args|::ProcessArgumentReader::read_argument(1, @mutable arg[..]) {
         |args|::ArgumentRead::End -> blocks? local(1, 1),
         |args|::ArgumentRead::Ok { length } ->
             match {
@@ -36,28 +36,30 @@ public machine entry()
 
 machine matrix(
     depth: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition blocks? |links|::branch(depth) {
+    let outcome: bool8 = match blocks? |links|::branch(depth) {
         |cp|::SpawnOutcome::Ok { child } -> {
-            let ok: bool = blocks? interpose(@child);
+            let ok: bool8 = blocks? interpose(@child);
             (blocks? |links|::finish(child)) && ok
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine interpose(
     child: @|cp|::SpawnedChild
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     mutable f: |frame|::Frame;
     let size: u64 = blocks? read(@mutable f, 0);
     mutable m: |channel|::Message;
-    transition {
+    let outcome: bool8 = match {
         size == 0 -> true,
         size != 36 || !|frame|::unpack(@f, @mutable m) -> false,
         !(blocks? |links|::exchange(child, @mutable f)) || !|frame|::unpack(@f, @mutable m) -> false,
@@ -70,8 +72,10 @@ machine interpose(
                     },
                 _ -> false
             }
-    }
+    };
+    outcome
 }
+
 machine read(
     f: @mutable |frame|::Frame,
     i: u64
@@ -79,82 +83,89 @@ machine read(
     blocks?
     terminates?
 {
-    transition {
+    let outcome: u64 = match {
         i >= 36 -> i,
         _ ->
             match blocks? |console|::Console::read_byte() {
                 |console|::ByteRead::Byte { value } -> {
                     f.bytes[i] = value as u8;
-                    transition {
+                    match {
                         _ -> blocks? read(f, i + 1)
                     }
                 },
                 |console|::ByteRead::Eof -> i,
                 _ -> 37
             }
-    }
+    };
+    outcome
 }
 
 machine local(
     left: u64,
     right: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition blocks? |links|::branch(left) {
+    let outcome: bool8 = match blocks? |links|::branch(left) {
         |cp|::SpawnOutcome::Ok { child } -> {
-            let ok: bool = blocks? second(@child, left, right);
+            let ok: bool8 = blocks? second(@child, left, right);
             (blocks? |links|::finish(child)) && ok
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine second(
     alice: @|cp|::SpawnedChild,
     left: u64,
     right: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition blocks? |links|::branch(right) {
+    let outcome: bool8 = match blocks? |links|::branch(right) {
         |cp|::SpawnOutcome::Ok { child } -> {
             mutable r: |routes|::Route;
-            let ok: bool = |routes|::replace(@mutable r, left, right, false, false, true) && (blocks? conversation(@mutable r, alice, @child));
+            let ok: bool8 = |routes|::replace(@mutable r, left, right, false, false, true) && (blocks? conversation(@mutable r, alice, @child));
             |routes|::stop(@mutable r);
             (blocks? |links|::finish(child)) && ok
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 // Prefix each line with A or B and a space to select the focused leaf.
 machine conversation(
     r: @mutable |routes|::Route,
     a: @|cp|::SpawnedChild,
     b: @|cp|::SpawnedChild
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     mutable line: [u8; 39];
-    transition blocks? |console|::Console::read_line(@mutable line[..]) {
+    let outcome: bool8 = match blocks? |console|::Console::read_line(@mutable line[..]) {
         |console|::LineReadResult::LineComplete { count } -> {
-            let sent: bool = match {
+            let sent: bool8 = match {
                 count < 4 || count > 37 || line[1] != 32 -> false,
                 line[0] == 65 -> blocks? transfer(r, a, b, |routes|::ALICE, |routes|::BOB, @line[2..count - 1]),
                 line[0] == 66 -> blocks? transfer(r, b, a, |routes|::BOB, |routes|::ALICE, @line[2..count - 1]),
                 _ -> false
             };
-            transition sent {
+            match sent {
                 true -> blocks? conversation(r, a, b),
                 false -> false
             }
         },
         |console|::LineReadResult::EndOfInput { count } -> count == 0,
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine transfer(
     r: @mutable |routes|::Route,
     src: @|cp|::SpawnedChild,
@@ -162,18 +173,18 @@ machine transfer(
     from: u64,
     to: u64,
     text: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     mutable f: |frame|::Frame = |frame|::make(|frame|::EDIT, text);
     mutable m: |channel|::Message;
-    transition {
+    let outcome: bool8 = match {
         !(blocks? |links|::exchange(src, @mutable f)) -> false,
         !|relay|::forward(r, from, to, @mutable f) -> false,
         _ -> {
             mutable incoming: |frame|::Frame = f;
-            transition {
+            match {
                 !(blocks? |links|::exchange(dst, @mutable incoming)) || !|frame|::unpack(@incoming, @mutable m) -> false,
                 _ -> {
                     |console|::Console::write(
@@ -191,5 +202,6 @@ machine transfer(
                 }
             }
         }
-    }
+    };
+    outcome
 }

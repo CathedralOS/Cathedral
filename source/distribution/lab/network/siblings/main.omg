@@ -16,13 +16,14 @@ public machine omega_app_step(
     blocks?
     terminates?
 {
-    transition {
+    let outcome: u64 = match {
         (blocks? |kernel|::Kernel::device_op(gate, 0, 0, 0, 0)) != |kernel|::BAD_HANDLE -> 10,
         first == 1 || first == 2 -> blocks? matrix(gate),
         first == 3 || first == 4 -> blocks? |leaf|::run(gate, first == 3),
         first == 0 -> blocks? parent(gate),
         _ -> 11
-    }
+    };
+    outcome
 }
 
 machine parent(
@@ -34,19 +35,19 @@ machine parent(
     let b: u64 = |task|::launch(g, 1);
     let left: u64 = |task|::launch(g, 2);
     let right: u64 = |task|::launch(g, 3);
-    let remote: bool = right >= |kernel|::ERROR_BASE;
+    let remote: bool8 = right >= |kernel|::ERROR_BASE;
     let local: u64 = blocks? launch(g, a, left);
-    transition {
+    let outcome: u64 = match {
         local >= |kernel|::ERROR_BASE -> 12,
         _ -> {
             let peer: u64 = match remote {
                 true -> blocks? |kernel|::Kernel::task_spawn(g, b, 0),
                 false -> blocks? launch(g, b, right)
             };
-            let ok: bool = peer < |kernel|::ERROR_BASE && (blocks? connect(g, a, b));
-            let x: bool = blocks? collect(g, local, ok);
-            let y: bool = peer < |kernel|::ERROR_BASE && (blocks? collect(g, peer, ok));
-            transition {
+            let ok: bool8 = peer < |kernel|::ERROR_BASE && (blocks? connect(g, a, b));
+            let x: bool8 = blocks? collect(g, local, ok);
+            let y: bool8 = peer < |kernel|::ERROR_BASE && (blocks? collect(g, peer, ok));
+            match {
                 !ok || !x || !y -> 13,
                 _ -> {
                     _ = |log|::write_line(
@@ -60,8 +61,10 @@ machine parent(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine launch(
     g: @|kernel|::Gate,
     owner: u64,
@@ -74,11 +77,12 @@ machine launch(
     loans[0] = leaf;
     blocks? |task|::spawn(g, owner, 0, @endpoints, 0, @loans, 1)
 }
+
 machine collect(
     g: @|kernel|::Gate,
     child: u64,
-    ok: bool
-) -> bool
+    ok: bool8
+) -> bool8
     blocks?
 {
     match !ok {
@@ -90,36 +94,39 @@ machine collect(
     mutable result: [u64; 8];
     (blocks? |kernel|::Kernel::task_wait(g, child, @mutable result)) == 0 && result[0] == 0 && result[1] == 0 && ok
 }
+
 machine connect(
     g: @|kernel|::Gate,
     a: u64,
     b: u64
-) -> bool
+) -> bool8
     blocks?
 {
-    transition |task|::control(g, a) {
+    let outcome: bool8 = match |task|::control(g, a) {
         |task|::Control::Ready { channel } -> {
-            let ok: bool = blocks? right(g, channel.receiver, channel.sender, b);
+            let ok: bool8 = blocks? right(g, channel.receiver, channel.sender, b);
             _ = |kernel|::Kernel::close(g, channel.receiver);
             _ = |kernel|::Kernel::close(g, channel.sender);
             ok
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine right(
     g: @|kernel|::Gate,
     rx: u64,
     tx: u64,
     b: u64
-) -> bool
+) -> bool8
     blocks?
 {
-    transition |task|::control(g, b) {
+    let outcome: bool8 = match |task|::control(g, b) {
         |task|::Control::Ready { channel } -> {
             mutable route: |routes|::Route;
             let end: u64 = |log|::deadline_in(g, 10000);
-            let ok: bool = |routes|::replace(@mutable route, 1, 1, false, false, true) && (blocks? forward(
+            let ok: bool8 = |routes|::replace(@mutable route, 1, 1, false, false, true) && (blocks? forward(
                 g,
                 @mutable route,
                 rx,
@@ -135,8 +142,10 @@ machine right(
             ok
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine forward(
     g: @|kernel|::Gate,
     r: @mutable |routes|::Route,
@@ -145,18 +154,19 @@ machine forward(
     from: u64,
     to: u64,
     end: u64
-) -> bool
+) -> bool8
     blocks?
 {
     mutable m: |channel|::Message;
     (blocks? |page|::take_until(g, rx, 0, end, @mutable m)) && |routes|::send(r, from, @m, 0) == |channel|::OK && |routes|::take(r, to, @mutable m, 0)
         && (blocks? |page|::publish(g, tx, 0, @m))
 }
+
 machine done(
     g: @|kernel|::Gate,
     rx: u64,
     end: u64
-) -> bool
+) -> bool8
     blocks?
 {
     mutable ack: [u64; 8];
@@ -169,15 +179,15 @@ machine matrix(
     blocks?
 {
     let ticket: u64 = |task|::launch(g, 0);
-    transition {
+    let outcome: u64 = match {
         |task|::launch(g, 1) < |kernel|::ERROR_BASE -> 14,
         _ -> {
             let child: u64 = blocks? |kernel|::Kernel::task_spawn(g, ticket, 0);
-            transition {
+            match {
                 child >= |kernel|::ERROR_BASE -> 15,
                 _ -> {
-                    let ok: bool = blocks? bridge(g, ticket);
-                    transition {
+                    let ok: bool8 = blocks? bridge(g, ticket);
+                    match {
                         !(blocks? collect(g, child, ok)) -> 16,
                         !(blocks? |log|::send_cmd(g, |kernel|::Kernel::bootstrap(g, 1), 1, 0, 0, 0)) -> 17,
                         _ -> 0
@@ -185,19 +195,21 @@ machine matrix(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine bridge(
     g: @|kernel|::Gate,
     ticket: u64
-) -> bool
+) -> bool8
     blocks?
 {
     let end: u64 = |log|::deadline_in(g, 10000);
-    transition |task|::control(g, ticket) {
+    let outcome: bool8 = match |task|::control(g, ticket) {
         |task|::Control::Ready { channel } -> {
             mutable m: |channel|::Message;
-            let ok: bool = (blocks? |page|::take_until(g, channel.receiver, 0, end, @mutable m)) && (blocks? |page|::publish(
+            let ok: bool8 = (blocks? |page|::take_until(g, channel.receiver, 0, end, @mutable m)) && (blocks? |page|::publish(
                 g,
                 |kernel|::Kernel::bootstrap(g, 1),
                 0,
@@ -209,5 +221,6 @@ machine bridge(
             ok
         },
         _ -> false
-    }
+    };
+    outcome
 }

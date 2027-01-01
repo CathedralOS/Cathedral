@@ -14,12 +14,12 @@ use application/application.omg;
 public data Context {
     // A client may keep unpublished work outside the active document,
     // for example a session-only volume with several records.
-    pending_loss: bool;
+    pending_loss: bool8;
     services: |main|::Services;
     owner: |server_main|::Server;
     clock: u64;
     storage: |storage_main|::Scope;
-    pending_storage: bool;
+    pending_storage: bool8;
     pending_deadline: u64;
     text: |staging|::Buffer;
     text_filled: u64;
@@ -205,11 +205,12 @@ machine run_mode(
     mutable context: Context;
     context.probe.mode = mode;
     let status: u64 = blocks? |startup|::open(gate, @mutable context);
-    transition {
+    let outcome: u64 = match {
         status == 0u64 -> blocks? started(gate, @mutable context),
         |probe_state|::is_startup_fault(mode) -> (status),
         _ -> blocks? finished(gate, @mutable context, status)
-    }
+    };
+    outcome
 }
 
 machine started(
@@ -221,10 +222,11 @@ machine started(
     terminates?
 {
     let status: u64 = blocks? |application|::run(gate, context);
-    transition status != 0u64 && |probe_state|::is_admitted_fault(context.probe.mode) {
+    let outcome: u64 = match status != 0u64 && |probe_state|::is_admitted_fault(context.probe.mode) {
         true -> (status),
         _ -> (blocks? finished(gate, context, status))
-    }
+    };
+    outcome
 }
 
 machine finished(
@@ -242,6 +244,7 @@ machine finished(
     blocks? |main|::close(gate, @mutable context.services);
     blocks? |server_main|::close(gate, @mutable context.owner);
     status
+
     machine close_retained(
         gate: @|kernel|::Gate,
         endpoint: u64
@@ -253,6 +256,7 @@ machine finished(
             _ -> done()
         }
     }
+
     machine close_one(
         gate: @|kernel|::Gate,
         endpoint: u64
@@ -261,6 +265,7 @@ machine finished(
     {
         let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
     }
+
     machine done()
         reaches none
     {

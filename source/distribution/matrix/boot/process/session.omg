@@ -44,16 +44,17 @@ public machine run_with_probe(
     terminates?
 {
     let clock: u64 = |kernel|::Kernel::clock(gate);
-    transition clock < |kernel|::ERROR_BASE {
+    let outcome: u64 = match clock < |kernel|::ERROR_BASE {
         true -> blocks? start_session(gate, clock, probe, |audio|::configured(gate)),
         _ -> (1u64)
-    }
+    };
+    outcome
 
     machine start_session(
         gate: @|kernel|::Gate,
         clock: u64,
         probe: |probes|::ProbeConfig,
-        with_audio: bool
+        with_audio: bool8
     ) -> u64
         reaches none
         blocks?
@@ -70,33 +71,34 @@ public machine run_with_probe(
         gate: @|kernel|::Gate,
         clock: u64,
         session: @mutable |lifetime|::Session,
-        with_audio: bool,
-        replacement: bool
+        with_audio: bool8,
+        replacement: bool8
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let ok: bool = match replacement {
+        let ok: bool8 = match replacement {
             true -> blocks? |reconnect|::attach(gate, clock, @mutable session.admitted, session.playback.route, @session.probe),
             false -> blocks? |admission|::interactive(gate, clock, @mutable session.admitted, @session.probe)
         };
-        transition ok {
+        let outcome: u64 = match ok {
             true -> blocks? run_admitted(gate, clock, session, with_audio, replacement),
             false ->
                 match replacement {
                     true -> blocks? end_session(gate, clock, session),
                     false -> (1u64)
                 }
-        }
+        };
+        outcome
     }
 
     machine run_admitted(
         gate: @|kernel|::Gate,
         clock: u64,
         session: @mutable |lifetime|::Session,
-        with_audio: bool,
-        replacement: bool
+        with_audio: bool8,
+        replacement: bool8
     ) -> u64
         reaches none
         blocks?
@@ -105,49 +107,49 @@ public machine run_with_probe(
         match with_audio && !replacement {
             true -> {
                 session.playback.next_check = 0u64;
-                let started: bool = blocks? |audio|::start(gate, @mutable session.playback, @mutable session.admitted.audio_setup);
+                let started: bool8 = blocks? |audio|::start(gate, @mutable session.playback, @mutable session.admitted.audio_setup);
                 match !started {
                     true -> |diagnostic|::write_line(gate, "Cathedral desktop: audio unavailable\n"),
-                    _ -> {
-                    }
+                    _ -> {}
                 }
             },
-            _ -> {
-            }
+            _ -> {}
         };
         let result: u64 = match replacement {
             true -> blocks? resume_signin(gate, clock, session),
             false -> blocks? begin_storage(gate, clock, session)
         };
-        transition session.lost || session.admitted.session_peer.fault != 0u64 {
+        let outcome: u64 = match session.lost || session.admitted.session_peer.fault != 0u64 {
             true -> blocks? recover(gate, clock, session, with_audio, replacement),
             false -> {
                 blocks? |audio|::stop(gate, @mutable session.playback);
                 result
             }
-        }
+        };
+        outcome
     }
 
     machine recover(
         gate: @|kernel|::Gate,
         clock: u64,
         session: @mutable |lifetime|::Session,
-        with_audio: bool,
-        replacement: bool
+        with_audio: bool8,
+        replacement: bool8
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
         |diagnostic|::write_line(gate, "Cathedral boot: user session lost\n");
-        transition replacement {
+        let outcome: u64 = match replacement {
             true -> blocks? end_session(gate, clock, session),
             false -> {
                 blocks? |attempt|::stop_session(gate, @mutable session.admitted);
                 |lifetime|::clear_user(session);
                 blocks? supervise(gate, clock, session, with_audio, true)
             }
-        }
+        };
+        outcome
     }
 
     machine end_session(
@@ -211,7 +213,7 @@ public machine run_with_probe(
                     @mutable session.probe_state
                 )
         };
-        transition status == 0u64 {
+        let outcome: u64 = match status == 0u64 {
             true -> {
                 |diagnostic|::write_line(gate, "Cathedral boot: session replaced; sign in again\n");
                 blocks? tick_loop(gate, clock, session)
@@ -220,7 +222,8 @@ public machine run_with_probe(
                 session.lost = true;
                 1u64
             }
-        }
+        };
+        outcome
     }
 
     machine begin_storage(
@@ -290,14 +293,15 @@ public machine run_with_probe(
         terminates?
     {
         let waited: |task|::Completion = |task|::try_wait(gate, session.admitted.session_task);
-        transition waited {
+        let dispatch_result: u64 = match waited {
             |task|::Completion::Pending -> blocks? advance(gate, clock, session),
             |task|::Completion::Failed { code } -> session_lost(session),
             |task|::Completion::Ready { outcome } -> {
                 session.admitted.session_task = 0u64;
                 session_lost(session)
             }
-        }
+        };
+        dispatch_result
     }
 
     machine advance(
@@ -309,8 +313,8 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let injected: bool = session.probe_state.live_service_triggered;
-        transition {
+        let injected: bool8 = session.probe_state.live_service_triggered;
+        let outcome: u64 = match {
             !(blocks? |display_watch|::check(gate, clock, session)) -> (1u64),
             !(blocks? |input_watch|::check(gate, clock, session)) -> (1u64),
             !(blocks? |storage|::readiness(gate, clock, session)) -> (1u64),
@@ -319,7 +323,8 @@ public machine run_with_probe(
             !(blocks? |fixtures|::observe(gate, clock, session)) -> (1u64),
             !injected && session.probe_state.live_service_triggered -> blocks? tick_loop(gate, clock, session),
             _ -> blocks? idle_wait(gate, clock, session)
-        }
+        };
+        outcome
     }
 
     machine session_lost(
@@ -355,18 +360,18 @@ public machine run_with_probe(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> {
-                let ok: bool = blocks? |audio|::observe(gate, @mutable session.playback, value);
+                let ok: bool8 = blocks? |audio|::observe(gate, @mutable session.playback, value);
                 match !ok {
                     true -> |diagnostic|::write_line(gate, "Cathedral desktop: audio stopped\n"),
-                    _ -> {
-                    }
+                    _ -> {}
                 };
                 blocks? park(gate, clock, session, |time|::after(value, |protocol|::IDLE_TICKS))
             },
             |time|::Tick::Failed { code } -> (1u64)
-        }
+        };
+        outcome
     }
 
     machine park(

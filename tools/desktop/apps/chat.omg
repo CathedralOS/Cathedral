@@ -1,6 +1,6 @@
 // Opt-in hosted workspace. The parent owns the route and input focus.
 // Each leaf sees just its own editor, inbox and clipped pane.
-use {system}/arguments.omg as args;
+use {system}/arguments/arguments.omg as args;
 use {matrix}/children/configuration/placement.omg as place;
 use {chat}/conversation.omg as app;
 use {room}/session.omg as room;
@@ -12,20 +12,22 @@ use apps/ink.omg;
 public data Desk {
     pair: |room|::Session;
     parked: |app|::Chat;
-    bob: bool;
-    busy: [bool; 2];
+    bob: bool8;
+    busy: [bool8; 2];
     mode: u64;
 }
 
 public machine requested(
-) -> bool {
+) -> bool8 {
     mutable flag: [u8; 8];
-    transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+    let outcome: bool8 = match |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
         |args|::ArgumentRead::Ok { length } ->
             (length == 6 && flag[0] == 45 && flag[1] == 45 && flag[2] == 99 && flag[3] == 104 && flag[4] == 97 && flag[5] == 116),
         _ -> false
-    }
+    };
+    outcome
 }
+
 public machine select(
     d: @mutable Desk,
     mode: u64
@@ -42,7 +44,7 @@ public machine select(
     d.mode = mode;
     d.busy[0] = false;
     d.busy[1] = false;
-    transition {
+    match {
         mode == 3 -> |routes|::stop(@mutable d.pair.route),
         mode == 4 -> {
             d.bob = false;
@@ -55,8 +57,9 @@ public machine select(
             };
             _ = |routes|::replace(@mutable d.pair.route, 1, depth, mode == 2, false, true);
         }
-    }
+    };
 }
+
 public machine input(
     d: @mutable Desk,
     kind: u64,
@@ -65,7 +68,7 @@ public machine input(
     y: u64,
     now: u64
 ) {
-    transition {
+    match {
         kind == 256 && key >= 112 && key <= 115 -> select(d, key - 111),
         kind == 513 && y >= 70 && y < 540 -> {
             d.bob = x >= 400;
@@ -84,12 +87,13 @@ public machine input(
         },
         d.bob -> |app|::edit(@mutable d.pair.bob, key),
         _ -> |app|::edit(@mutable d.pair.alice, key)
-    }
+    };
 }
+
 public machine poll(
     d: @mutable Desk,
     now: u64
-) -> bool {
+) -> bool8 {
     |room|::poll(@mutable d.pair, now)
 }
 
@@ -112,20 +116,21 @@ public machine draw(
     };
     |ink|::text(s, 488, 26, route, 0x94e3cb);
     |ink|::text(s, 24, 554, "F1 Local    F2 Delayed    F3 Revoke    F4 Echo             Tab Switch    Enter Send", 0xb8c6d8);
-    let online: bool = d.pair.route.flow != 0;
+    let online: bool8 = d.pair.route.flow != 0;
     s.area = |place|::Rectangle { x: 20, y: 70, width: 370, height: 460 };
     pane(s, @d.pair.alice, "Alice", !d.bob, online, d.busy[0], 0x8ddfc5);
     s.area = |place|::Rectangle { x: 410, y: 70, width: 370, height: 460 };
     pane(s, @d.pair.bob, "Bob", d.bob, online && d.pair.route.peer == |routes|::BOB, d.busy[1], 0xb6baff);
     s.area = full;
 }
+
 machine pane(
     s: @mutable |screen|::Screen,
     c: @|app|::Chat,
     name: @[u8],
-    active: bool,
-    connected: bool,
-    busy: bool,
+    active: bool8,
+    connected: bool8,
+    busy: bool8,
     accent: u64
 )
     terminates?
@@ -159,6 +164,7 @@ machine pane(
         false -> {}
     };
 }
+
 machine lines(
     s: @mutable |screen|::Screen,
     c: @|app|::Chat,
@@ -167,7 +173,7 @@ machine lines(
 )
     terminates?
 {
-    transition i < c.count && i < 8 {
+    match i < c.count && i < 8 {
         true -> {
             let line: |app|::Line = c.history[((c.next % 8) + 7 - i) % 8];
             let w: u64 = 24 +| line.length *| 8;
@@ -189,33 +195,34 @@ machine lines(
                 true -> |ink|::text(s, x +| 12, y +| 8, @line.bytes[0..line.length], fg),
                 false -> {}
             };
-            transition {
+            match {
                 _ -> lines(s, c, accent, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
+
 public machine verify(
     s: @mutable |screen|::Screen
-) -> bool
+) -> bool8
     terminates?
 {
     mutable d: Desk;
     select(@mutable d, 1);
     input(@mutable d, 258, 65, 0, 0, 0);
     input(@mutable d, 258, 13, 0, 0, 0);
-    let sent: bool = poll(@mutable d, 0);
+    let sent: bool8 = poll(@mutable d, 0);
     input(@mutable d, 513, 0, 600, 240, 0);
     input(@mutable d, 258, 66, 0, 0, 1);
     input(@mutable d, 258, 13, 0, 0, 1);
-    let replied: bool = poll(@mutable d, 1);
+    let replied: bool8 = poll(@mutable d, 1);
     draw(@d, s);
-    let active: bool = d.bob && d.pair.alice.history[1].bytes[0] == 66;
+    let active: bool8 = d.bob && d.pair.alice.history[1].bytes[0] == 66;
     input(@mutable d, 258, 9, 0, 0, 2);
     input(@mutable d, 258, 88, 0, 0, 3);
     select(@mutable d, 4);
-    let separate: bool = d.pair.alice.count == 0 && d.pair.alice.draft.length == 0;
+    let separate: bool8 = d.pair.alice.count == 0 && d.pair.alice.draft.length == 0;
     select(@mutable d, 1);
     sent && replied && active && separate && d.pair.alice.draft.bytes[0] == 88 && s.pixels[70 * 800 + 550] == 0xb6baff && s.pixels[70 * 800 + 150] == 0x415269
 }

@@ -14,7 +14,7 @@ public machine start(
     g: @|kernel|::Gate,
     rx: u64,
     tx: u64
-) -> bool
+) -> bool8
     blocks?
 {
     let end: u64 = |log|::deadline_in(g, 10000);
@@ -23,13 +23,13 @@ public machine start(
     mutable loans: [u64; 14];
     loans[0] = |task|::launch(g, 2);
     let child: u64 = blocks? |task|::spawn(g, launch, 0, @eps, 0, @loans, 1);
-    transition {
+    let outcome: bool8 = match {
         child >= |kernel|::ERROR_BASE -> false,
         _ -> {
-            let ok: bool = match |task|::control(g, launch) {
+            let ok: bool8 = match |task|::control(g, launch) {
                 |task|::Control::Ready { channel } -> {
                     mutable msg: |channel|::Message;
-                    let passed: bool = (blocks? |page|::take_until(g, channel.receiver, 0, end, @mutable msg)) && (blocks? |page|::publish(g, tx, 0, @msg))
+                    let passed: bool8 = (blocks? |page|::take_until(g, channel.receiver, 0, end, @mutable msg)) && (blocks? |page|::publish(g, tx, 0, @msg))
                         && (blocks? |page|::upstream(g, channel.receiver, rx, end, @mutable msg)) && (blocks? |log|::send_cmd(g, tx, 1, 0, 0, 0))
                         && (blocks? |page|::publish(g, channel.sender, 0, @msg)) && (blocks? done(g, channel.receiver, end));
                     _ = |kernel|::Kernel::close(g, channel.receiver);
@@ -40,23 +40,26 @@ public machine start(
             };
             blocks? collect(g, child, ok)
         }
-    }
+    };
+    outcome
 }
+
 machine done(
     g: @|kernel|::Gate,
     rx: u64,
     end: u64
-) -> bool
+) -> bool8
     blocks?
 {
     mutable ack: [u64; 8];
     (blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable ack, end)) == 64 && ack[0] == 1
 }
+
 machine collect(
     g: @|kernel|::Gate,
     child: u64,
-    ok: bool
-) -> bool
+    ok: bool8
+) -> bool8
     blocks?
 {
     match !ok {
@@ -68,6 +71,7 @@ machine collect(
     mutable result: [u64; 8];
     (blocks? |kernel|::Kernel::task_wait(g, child, @mutable result)) == 0 && result[0] == 0 && result[1] == 0 && ok
 }
+
 public machine matrix(
     g: @|kernel|::Gate
 ) -> u64
@@ -76,26 +80,28 @@ public machine matrix(
     _ = |log|::write_line(g, "Network matrix has no device\n");
     let launch: u64 = |task|::launch(g, 0);
     let child: u64 = blocks? |kernel|::Kernel::task_spawn(g, launch, 0);
-    transition {
+    let outcome: u64 = match {
         child >= |kernel|::ERROR_BASE -> 31,
         _ -> {
-            let ok: bool = match |task|::control(g, launch) {
+            let ok: bool8 = match |task|::control(g, launch) {
                 |task|::Control::Ready { channel } -> {
-                    let pass: bool = blocks? |routes|::run(g, channel.receiver, channel.sender);
+                    let pass: bool8 = blocks? |routes|::run(g, channel.receiver, channel.sender);
                     _ = |kernel|::Kernel::close(g, channel.receiver);
                     _ = |kernel|::Kernel::close(g, channel.sender);
                     pass
                 },
                 _ -> false
             };
-            transition {
+            match {
                 !(blocks? collect(g, child, ok)) -> 32,
                 !(blocks? |log|::send_cmd(g, |kernel|::Kernel::bootstrap(g, 1), 1, 0, 0, 0)) -> 33,
                 _ -> 0
             }
         }
-    }
+    };
+    outcome
 }
+
 public machine leaf(
     g: @|kernel|::Gate
 ) -> u64
@@ -106,7 +112,7 @@ public machine leaf(
     _ = |log|::write_line(g, "Nested Chat started without a device\n");
     let end: u64 = |log|::deadline_in(g, 10000);
     let old: u64 = blocks? open(g, rx, tx, end);
-    transition {
+    let outcome: u64 = match {
         |task|::launch(g, 0) < |kernel|::ERROR_BASE -> 34,
         old == 0 || !(blocks? round(g, rx, tx, old, true, end)) -> 35,
         !((blocks? |rpc|::call_until(g, rx, tx, |control|::CHECK, old, end)) in |control|::Result::Denied) -> 38,
@@ -119,8 +125,10 @@ public machine leaf(
                 false -> 37
             }
         }
-    }
+    };
+    outcome
 }
+
 machine open(
     g: @|kernel|::Gate,
     rx: u64,
@@ -129,18 +137,20 @@ machine open(
 ) -> u64
     blocks?
 {
-    match blocks? |rpc|::call_until(g, rx, tx, |control|::OPEN, 0, end) {
+    let outcome: u64 = match blocks? |rpc|::call_until(g, rx, tx, |control|::OPEN, 0, end) {
         |control|::Result::Ready { flow } -> flow,
         _ -> 0
-    }
+    };
+    outcome
 }
+
 machine reconnect(
     g: @|kernel|::Gate,
     rx: u64,
     tx: u64,
     old: u64,
     end: u64
-) -> bool
+) -> bool8
     blocks?
 {
     let fresh: u64 = blocks? open(g, rx, tx, end);
@@ -155,14 +165,15 @@ machine reconnect(
         end
     )) in |control|::Result::Ready)
 }
+
 machine round(
     g: @|kernel|::Gate,
     rx: u64,
     tx: u64,
     tag: u64,
-    large: bool,
+    large: bool8,
     end: u64
-) -> bool
+) -> bool8
     blocks?
 {
     mutable msg: |channel|::Message;

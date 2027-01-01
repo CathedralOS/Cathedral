@@ -13,13 +13,13 @@ public machine install(
     op: |model|::Read
 ) -> |model|::Outcome {
     let source: |model|::ValueRead = |static_data|::field_source(@input[..], load.end, op.next, load.unit, load.scope);
-    transition source.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Outcome = match source.outcome == |model|::Outcome::Success {
         false -> |loader|::fail(load, source.outcome, source.offset),
         true ->
             match source.value {
                 |model|::Value::NameReference { name, scope } -> {
                     let found: |model|::Lookup = |namespace|::search(load.space, name, scope);
-                    transition found.outcome == |model|::Outcome::Success {
+                    match found.outcome == |model|::Outcome::Success {
                         false -> |loader|::fail(load, found.outcome, op.next),
                         true -> bounds(input, load, op.value, found.object, source.next)
                     }
@@ -27,7 +27,8 @@ public machine install(
                 |model|::Value::Buffer { buffer_storage } -> literal(input, load, op, source),
                 _ -> |loader|::fail(load, |model|::Outcome::InvalidState, op.next)
             }
-    }
+    };
+    dispatch_result
 }
 
 machine literal(
@@ -38,11 +39,11 @@ machine literal(
 ) -> |model|::Outcome {
     let original: |model|::Namespace = load.space;
     let backing: |model|::Read = |namespace|::allocate_mut(@mutable load.space, source.value);
-    transition backing.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Outcome = match backing.outcome == |model|::Outcome::Success {
         false -> |loader|::fail(load, backing.outcome, op.next),
         true -> {
             let outcome: |model|::Outcome = bounds(input, load, op.value, backing.value, source.next);
-            transition outcome == |model|::Outcome::Success {
+            match outcome == |model|::Outcome::Success {
                 true -> outcome,
                 false -> {
                     load.space = original;
@@ -50,7 +51,8 @@ machine literal(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine bounds(
@@ -61,7 +63,7 @@ machine bounds(
     at: u64
 ) -> |model|::Outcome {
     let offset: |model|::Read = |values|::integer(input, load.end, at);
-    transition offset.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Outcome = match offset.outcome == |model|::Outcome::Success {
         false -> |loader|::fail(load, offset.outcome, offset.offset),
         true ->
             match opcode {
@@ -79,20 +81,24 @@ machine bounds(
                         false -> |loader|::fail(load, |model|::Outcome::BadEncoding, at)
                     }
             }
-    }
+    };
+    dispatch_result
 }
+
 public machine fixed_width(
     opcode: u64
 ) -> u64 {
-    match opcode {
+    let outcome: u64 = match opcode {
         0x8d -> 1,
         0x8a -> 32,
         0x8b -> 16,
         0x8c -> 8,
         0x8f -> 64,
         _ -> 0
-    }
+    };
+    outcome
 }
+
 machine target(
     input: @[u8; 1024],
     load: @mutable |model|::LoadState,
@@ -100,10 +106,10 @@ machine target(
     start: u64,
     width: u64,
     at: u64,
-    variable: bool
+    variable: bool8
 ) -> |model|::Outcome {
     let name: |model|::PathResult = |loader|::declared_name(input, load.end, at, load.scope);
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         name.outcome != |model|::Outcome::Success -> |loader|::fail(load, name.outcome, name.offset),
         backing >= load.space.object_count || backing >= 64 -> |loader|::fail(load, |model|::Outcome::InvalidState, at),
         _ -> {
@@ -117,8 +123,10 @@ machine target(
                 _ -> |loader|::fail(load, |model|::Outcome::UnsupportedSyntax, at)
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine publish(
     input: @[u8; 1024],
     load: @mutable |model|::LoadState,
@@ -126,13 +134,13 @@ machine publish(
     start: u64,
     width: u64,
     name: |model|::PathResult,
-    variable: bool
+    variable: bool8
 ) -> |model|::Outcome {
     let declaration: u64 = load.at;
     mutable staged: |model|::ObjectStore;
     staged.space = load.space;
     let result: |byte_storage|::ByteResult = |byte_storage|::create_field(input, load.end, load.unit, @mutable staged, backing, start, width, variable);
-    transition result.outcome {
+    let dispatch_result: |model|::Outcome = match result.outcome {
         |byte_storage|::ByteOutcome::Success -> {
             let bound: |model|::NamespaceResult = |namespace|::bind(staged.space, name.value, result.object);
             |loader|::namespace_result(load, bound, name.next)
@@ -140,5 +148,6 @@ machine publish(
         |byte_storage|::ByteOutcome::Bounds -> |loader|::fail(load, |model|::Outcome::BadEncoding, declaration),
         |byte_storage|::ByteOutcome::Capacity -> |loader|::fail(load, |model|::Outcome::Capacity, declaration),
         _ -> |loader|::fail(load, |model|::Outcome::InvalidState, declaration)
-    }
+    };
+    dispatch_result
 }

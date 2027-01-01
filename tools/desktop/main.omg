@@ -34,7 +34,7 @@ data Desktop {
     height: i32;
     frame: |viewport|::Frame;
     fixed: |viewport|::Size;
-    overlay: bool;
+    overlay: bool8;
     session: |workspace|::Session;
     path: |branches|::Path;
     store: |storage|::Store;
@@ -42,13 +42,13 @@ data Desktop {
     menu: |install|::Menu;
     picker: |open_with|::Picker;
     sample: |sandbox|::Preview;
-    foreground: bool;
-    down: bool;
-    control: bool;
-    shift: bool;
+    foreground: bool8;
+    down: bool8;
+    control: bool8;
+    shift: bool8;
     chord: u64;
     last: u64;
-    frame_motion: bool;
+    frame_motion: bool8;
     capture_depth: u64;
 }
 
@@ -75,14 +75,15 @@ public machine entry_start()
     // process after the owner closes its windows and unmounts storage.
     |process|::ProcessExit::exit_process(0);
 }
+
 machine desktop()
     blocks?
     terminates?
 {
     mutable d: Desktop;
     let mode: |storage|::Mode = |storage|::requested();
-    let saved: bool = mode in |storage|::Mode::Saved || mode in |storage|::Mode::Resume;
-    let direct: bool = mode in |storage|::Mode::Preview || mode in |storage|::Mode::Scratch;
+    let saved: bool8 = mode in |storage|::Mode::Saved || mode in |storage|::Mode::Resume;
+    let direct: bool8 = mode in |storage|::Mode::Preview || mode in |storage|::Mode::Scratch;
     match !direct {
         true -> {
             d.fixed = |viewport|::requested(
@@ -95,11 +96,11 @@ machine desktop()
         false -> {}
     };
     mutable native: |port|::Window;
-    let opened: bool = blocks? |port|::Surface::create(@mutable native, saved, false);
-    transition opened {
+    let opened: bool8 = blocks? |port|::Surface::create(@mutable native, saved, false);
+    match opened {
         true -> {
-            let staged: bool = direct || (blocks? |stock|::mount(@mutable d.session.library));
-            let ready: bool = staged && (!saved || (blocks? |storage|::mount(@mutable d.store, @mutable d.session)));
+            let staged: bool8 = direct || (blocks? |stock|::mount(@mutable d.session.library));
+            let ready: bool8 = staged && (!saved || (blocks? |storage|::mount(@mutable d.store, @mutable d.session)));
             match ready {
                 true -> {
                     d.surface.size = |viewport|::desktop(native.width, native.height, d.fixed);
@@ -129,12 +130,12 @@ machine desktop()
                 }
             };
             blocks? |port|::Surface::destroy(@mutable native, ready && !direct && !|viewport|::supported(d.fixed));
-            transition {
+            match {
                 _ -> blocks? |storage|::unmount(@mutable d.store)
             }
         },
         false -> {}
-    }
+    };
 }
 
 machine pump(
@@ -145,7 +146,7 @@ machine pump(
     terminates?
 {
     let message: |screen|::Event = |port|::Surface::poll(window);
-    let received: bool = message.kind != 0;
+    let received: bool8 = message.kind != 0;
     // Capture can transfer during dispatch without a queued button-up.
     match d.down && !window.captured {
         true -> {
@@ -160,7 +161,7 @@ machine pump(
         },
         false -> {}
     };
-    transition {
+    match {
         !window.alive -> {},
         received -> {
             let kind: u64 = message.kind;
@@ -169,7 +170,7 @@ machine pump(
                 false -> {}
             };
             let key: u64 = message.a;
-            transition {
+            match {
                 kind == 16 -> {
                     // Record navigation on exit, without flushing the disk for every switch.
                     match d.store.saved && d.session.base_depth == 0 && !d.session.io.failed && !d.store.recovered {
@@ -178,13 +179,13 @@ machine pump(
                         },
                         false -> {}
                     };
-                    let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
-                    let clean: bool = saved && !|branches|::pending(@d.path) && |loss|::branch(@mutable d.session, 0);
-                    transition clean || (blocks? |prompts|::discard(window)) {
+                    let saved: bool8 = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
+                    let clean: bool8 = saved && !|branches|::pending(@d.path) && |loss|::branch(@mutable d.session, 0);
+                    match clean || (blocks? |prompts|::discard(window)) {
                         true -> {},
                         false -> {
                             d.surface.dirty = true;
-                            transition {
+                            match {
                                 _ -> blocks? pump(window, d)
                             }
                         }
@@ -202,7 +203,7 @@ machine pump(
                     blocks? navigate(window, d);
                     match |workspace|::needs_prompt(@mutable d.session, @mutable d.surface) {
                         true -> {
-                            let discard: bool = blocks? |prompts|::discard_app(window);
+                            let discard: bool8 = blocks? |prompts|::discard_app(window);
                             |workspace|::confirm(@mutable d.session, @mutable d.surface, discard);
                             d.surface.dirty = true;
                         },
@@ -217,7 +218,7 @@ machine pump(
                     };
                     match kind == 256 || kind == 260 || kind == 513 || kind == 514 || kind == 516 {
                         true -> {
-                            let ok: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
+                            let ok: bool8 = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
                             match ok {
                                 true -> {},
                                 false -> {
@@ -227,7 +228,7 @@ machine pump(
                         },
                         false -> {}
                     };
-                    transition {
+                    match {
                         _ -> blocks? pump(window, d)
                     }
                 }
@@ -236,7 +237,7 @@ machine pump(
         _ -> {
             measure(window, d);
             // A host can restore focus without a separate paint event.
-            let foreground: bool = window.focused;
+            let foreground: bool8 = window.focused;
             d.surface.dirty = d.surface.dirty || (foreground && !d.foreground);
             d.foreground = foreground;
             match !foreground {
@@ -252,7 +253,7 @@ machine pump(
             };
             match |sandbox|::active(@d.sample) {
                 true -> {
-                    let changed: bool = |sandbox|::step(@mutable d.sample);
+                    let changed: bool8 = |sandbox|::step(@mutable d.sample);
                     d.surface.dirty = d.surface.dirty || changed;
                 },
                 false -> {}
@@ -264,7 +265,7 @@ machine pump(
                 false -> {}
             };
             d.frame_motion = false;
-            let ran: bool = d.picker.selected == 0 && !d.inspector.visible && d.menu.target == 0 && |workspace|::pulse(@mutable d.session, @mutable d.surface);
+            let ran: bool8 = d.picker.selected == 0 && !d.inspector.visible && d.menu.target == 0 && |workspace|::pulse(@mutable d.session, @mutable d.surface);
             match d.picker.selected == 0 && !d.down && !d.inspector.visible && d.menu.target == 0 {
                 true -> blocks? decisions(window, d),
                 false -> {}
@@ -309,11 +310,11 @@ machine pump(
                 true -> |port|::Surface::wait(),
                 false -> {}
             };
-            transition {
+            match {
                 _ -> blocks? pump(window, d)
             }
         }
-    }
+    };
 }
 
 machine decisions(
@@ -325,7 +326,7 @@ machine decisions(
 {
     d.picker.review = |broker|::review(@d.session);
     let n: u64 = d.picker.review.prompt.length;
-    transition {
+    match {
         d.picker.review.source == 0 -> {},
         d.foreground && d.picker.review.prompt.second != 0 -> {
             d.picker.selected = 1;
@@ -347,11 +348,11 @@ machine decisions(
                 },
                 _ -> blocks? |prompts|::ask(window, @d.picker.review.prompt.bytes[0..n])
             };
-            transition {
+            match {
                 _ -> complete(d, answer)
             }
         }
-    }
+    };
 }
 
 machine complete(
@@ -376,14 +377,14 @@ machine choose(
     terminates?
 {
     d.surface.dirty = true;
-    transition {
+    match {
         choice == |open_with|::WAIT -> {},
         choice == 0 || !d.foreground -> complete(d, 0),
         _ -> {
             let confirm: |decision|::Prompt = |broker|::recipient(@d.session, @d.picker.review, choice);
             let n: u64 = confirm.length;
-            let ok: bool = n > 0 && n <= 122 && (blocks? |prompts|::ask(window, @confirm.bytes[0..n])) == 1;
-            transition {
+            let ok: bool8 = n > 0 && n <= 122 && (blocks? |prompts|::ask(window, @confirm.bytes[0..n])) == 1;
+            match {
                 _ ->
                     complete(
                         d,
@@ -394,7 +395,7 @@ machine choose(
                     )
             }
         }
-    }
+    };
 }
 
 machine inspect(
@@ -417,11 +418,11 @@ machine measure(
 )
     terminates?
 {
-    let warning: bool = !d.inspector.visible && (d.session.refused || d.session.io.failed || (d.store.saved && d.session.changed) || (d.store.recovered
+    let warning: bool8 = !d.inspector.visible && (d.session.refused || d.session.io.failed || (d.store.saved && d.session.changed) || (d.store.recovered
         && d.session.depth == 0));
     match window.alive {
         true -> {
-            let changed: bool = window.width != d.width || window.height != d.height;
+            let changed: bool8 = window.width != d.width || window.height != d.height;
             match changed {
                 true -> {
                     d.menu.target = 0;
@@ -432,7 +433,7 @@ machine measure(
             d.width = window.width;
             d.height = window.height;
             let size: |viewport|::Size = |viewport|::desktop(d.width, d.height, d.fixed);
-            let active: bool = d.width > 0 && d.height > 0;
+            let active: bool8 = d.width > 0 && d.height > 0;
             match {
                 d.inspector.visible -> {
                     d.surface.size = |viewport|::Size { width: 800, height: 640 };
@@ -471,13 +472,13 @@ machine button(
     blocks?
     terminates?
 {
-    let picking: bool = d.picker.selected != 0;
+    let picking: bool8 = d.picker.selected != 0;
     measure(window, d);
     let physical: u64 = |viewport|::map(d.frame, raw);
-    let hit: bool = |viewport|::inside(d.frame, raw);
-    let frame: bool = !picking && !d.inspector.visible && d.menu.target == 0 && ((kind == 513 && hit && !d.down && (physical >> 16) < d.session.host.height)
+    let hit: bool8 = |viewport|::inside(d.frame, raw);
+    let frame: bool8 = !picking && !d.inspector.visible && d.menu.target == 0 && ((kind == 513 && hit && !d.down && (physical >> 16) < d.session.host.height)
         || (kind == 514 && d.down)) && |workspace|::frame_event(@mutable d.session, @mutable d.surface, kind == 513, physical & 0xffff, physical >> 16);
-    let outside: bool = !d.inspector.visible && !d.down && (kind == 513 || kind == 516) && !|panes|::inside(
+    let outside: bool8 = !d.inspector.visible && !d.down && (kind == 513 || kind == 516) && !|panes|::inside(
         |workspace|::view(@d.session),
         physical & 0xffff,
         physical >> 16
@@ -496,7 +497,7 @@ machine button(
         },
         false -> {}
     };
-    transition {
+    match {
         frame -> {
             let index: u64 = d.session.depth -| 1;
             d.down = kind == 513 && index < 3 && d.session.layers[index].window.drag != 0;
@@ -516,7 +517,7 @@ machine button(
                 },
                 false -> 0
             };
-            transition {
+            match {
                 _ -> blocks? choose(window, d, target)
             }
         },
@@ -528,14 +529,14 @@ machine button(
                 true -> |install|::pick(@d.session, menu, arg & 0xffff, arg >> 16),
                 false -> |install|::Pick::Cancel
             };
-            transition {
+            match {
                 choice in |install|::Pick::Role -> {
                     let message: @[u8] = match {
                         menu.assigned -> "Restore the bundled Files app for this workspace?",
                         menu.target == 5 -> "Use app 1 as Files? It can list names and request launches. Opening content and changing files need approval.",
                         _ -> "Use app 2 as Files? It can list names and request launches. Opening content and changing files need approval."
                     };
-                    transition (blocks? |prompts|::ask(window, message)) == 1 && !|install|::assign(@mutable d.session, @mutable d.surface, menu) {
+                    match (blocks? |prompts|::ask(window, message)) == 1 && !|install|::assign(@mutable d.session, @mutable d.surface, menu) {
                         true -> blocks? |prompts|::explain(window, "Use a closed CXE that runs with Interaction only in a writable workspace."),
                         false -> {}
                     }
@@ -555,7 +556,7 @@ machine button(
         kind == 516 -> {},
         kind == 514 || hit -> blocks? host_input(window, d, kind, 0, arg),
         _ -> {}
-    }
+    };
 }
 
 machine browse_install(
@@ -567,14 +568,14 @@ machine browse_install(
     terminates?
 {
     d.surface.dirty = true;
-    transition blocks? |port|::Surface::browse(window, @mutable d.inspector.path) {
+    match blocks? |port|::Surface::browse(window, @mutable d.inspector.path) {
         |selection|::Outcome::Selected -> {
             blocks? select_image(d);
-            transition {
+            match {
                 target == 0 -> blocks? apply_install(window, d, 0),
                 target == 1 -> {
                     let filed: |packages|::Result = |install|::file(@mutable d.session, @mutable d.surface, @d.inspector.source);
-                    transition {
+                    match {
                         _ -> blocks? outcome(window, d, filed)
                     }
                 },
@@ -583,8 +584,9 @@ machine browse_install(
         },
         |selection|::Outcome::Cancel -> {},
         |selection|::Outcome::Failed -> blocks? |prompts|::explain(window, "Could not open the file picker.")
-    }
+    };
 }
+
 // The host dialogs are synchronous. No workspace event, Matrix switch
 // or file reread occurs between reviewing the snapshot and authorizing it.
 machine review_update(
@@ -601,20 +603,21 @@ machine review_update(
     |workspace|::compose(@mutable d.session, @mutable d.surface);
     display(window, d);
     let result: |packages|::Result = |install|::update(@mutable d.session, @mutable d.surface, @d.inspector.source, target, false);
-    let files: bool = result in |packages|::Result::ReviewFiles;
+    let files: bool8 = result in |packages|::Result::ReviewFiles;
     let realm: u64 = (d.session.user -| 1) *| 3 +| (d.session.depth -| 1);
-    let browser: bool = realm < 9 && d.session.depth > 0 && d.session.user > 0 && d.session.cabinets[realm].role == target;
-    transition {
+    let browser: bool8 = realm < 9 && d.session.depth > 0 && d.session.user > 0 && d.session.cabinets[realm].role == target;
+    match {
         !files && !(result in |packages|::Result::Review) -> blocks? outcome(window, d, result),
         blocks? |prompts|::approve_update(window, target, files, browser) -> {
             let selected: |packages|::Result = |install|::update(@mutable d.session, @mutable d.surface, @d.inspector.source, target, true);
-            transition {
+            match {
                 _ -> blocks? outcome(window, d, selected)
             }
         },
         _ -> {}
-    }
+    };
 }
+
 machine apply_install(
     window: @mutable |port|::Window,
     d: @mutable Desktop,
@@ -629,6 +632,7 @@ machine apply_install(
         _ -> blocks? outcome(window, d, result)
     }
 }
+
 machine outcome(
     window: @mutable |port|::Window,
     d: @mutable Desktop,
@@ -638,7 +642,7 @@ machine outcome(
     terminates?
 {
     d.surface.dirty = true;
-    transition result {
+    match result {
         |packages|::Result::Added -> {
             d.inspector.visible = false;
         },
@@ -648,8 +652,8 @@ machine outcome(
         |packages|::Result::Removed -> {},
         |packages|::Result::Exists -> blocks? |prompts|::explain(window, "This exact app is already installed here."),
         |packages|::Result::Updated -> {
-            let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
-            transition {
+            let saved: bool8 = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
+            match {
                 !saved -> blocks? |prompts|::explain(window, "Updated in memory. Could not confirm the saved checkpoint. Press F5 to retry."),
                 d.session.io.failed -> blocks? |prompts|::explain(window, "Updated this workspace, but the launcher did not refresh."),
                 // Success is visible in the refreshed launcher. Another
@@ -667,7 +671,7 @@ machine outcome(
         |packages|::Result::TooLarge -> blocks? |prompts|::explain(window, "This desktop accepts apps up to 2 MiB."),
         |packages|::Result::Unsupported -> blocks? |prompts|::explain(window, "The app needs a valid declaration and services offered by this Matrix."),
         _ -> blocks? |prompts|::explain(window, "Choose a readable Cathedral x86-64 executable up to 2 MiB.")
-    }
+    };
 }
 
 machine select_image(
@@ -681,21 +685,23 @@ machine select_image(
     d.inspector.page = 0;
     d.surface.dirty = true;
 }
+
 machine reload(
     d: @mutable Desktop
 )
     blocks?
     terminates?
 {
-    let scratch: bool = d.sample.scratch;
+    let scratch: bool8 = d.sample.scratch;
     d.inspector.visible = true;
     d.sample.visible = false;
     blocks? select_image(d);
-    transition d.inspector.status in |image|::Result::Loaded {
+    match d.inspector.status in |image|::Result::Loaded {
         true -> |sandbox|::start(@mutable d.sample, @d.inspector.program, scratch, false),
         false -> {}
-    }
+    };
 }
+
 machine navigate(
     window: @mutable |port|::Window,
     d: @mutable Desktop
@@ -719,23 +725,24 @@ machine navigate(
         },
         _ -> |branches|::collect(@mutable d.path, @mutable d.session)
     };
-    transition d.session.descend {
+    match d.session.descend {
         true -> {
-            let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
+            let saved: bool8 = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
             d.down = false;
             d.surface.dirty = true;
-            transition saved && |branches|::down(@mutable d.path, @mutable d.session, @mutable d.surface) {
+            match saved && |branches|::down(@mutable d.path, @mutable d.session, @mutable d.surface) {
                 true -> {},
                 false -> {
-                    let keep: bool = d.path.children.top.address != 0;
+                    let keep: bool8 = d.path.children.top.address != 0;
                     |workspace|::return_from_branch(@mutable d.session, @mutable d.surface, keep);
                     blocks? |prompts|::explain(window, "Could not open Nested. Close unused apps or check the workspace save.")
                 }
             }
         },
         false -> {}
-    }
+    };
 }
+
 machine host_input(
     window: @mutable |port|::Window,
     d: @mutable Desktop,
@@ -754,12 +761,12 @@ machine host_input(
         },
         false -> {}
     };
-    let press: bool = kind == 256 && arg & 0x40000000 == 0;
+    let press: bool8 = kind == 256 && arg & 0x40000000 == 0;
     let x: u64 = arg & 0xffff;
     let y: u64 = (arg >> 16) & 0xffff;
-    let strip: bool = kind == 513 && y >= 600 && y < 640;
-    let back: bool = d.inspector.visible && ((press && key == 27) || (strip && x >= 590));
-    transition {
+    let strip: bool8 = kind == 513 && y >= 600 && y < 640;
+    let back: bool8 = d.inspector.visible && ((press && key == 27) || (strip && x >= 590));
+    match {
         kind == 257 && key == 17 -> {
             d.control = false;
         },
@@ -768,11 +775,11 @@ machine host_input(
         },
         d.picker.selected != 0 -> {
             d.surface.dirty = d.surface.dirty || kind == 15;
-            transition {
+            match {
                 kind == 8 -> complete(d, 0),
                 press -> {
                     let choice: u64 = |open_with|::key(@mutable d.picker, key, press);
-                    transition {
+                    match {
                         _ -> blocks? choose(window, d, choice)
                     }
                 },
@@ -791,7 +798,7 @@ machine host_input(
         },
         !d.down && !d.inspector.visible && press && key == 45 && d.session.depth > 0 -> {
             let target: u64 = d.control as u64;
-            transition {
+            match {
                 _ -> blocks? browse_install(window, d, target)
             }
         },
@@ -804,8 +811,8 @@ machine host_input(
         },
         d.sample.visible && ((press && key == 118) || (strip && x >= 210 && x < 590)) -> blocks? reload(d),
         d.inspector.visible && !d.inspector.dialog_error && d.inspector.status in |image|::Result::Loaded && ((press && (key == 116 || (key == 120 && !d.sample.visible))) || (d.sample.visible && strip && x < 210) || (!d.sample.visible && kind == 513 && x >= 260 && y >= 210 && y < 250)) -> {
-            let restart: bool = d.sample.visible;
-            let scratch: bool = match restart {
+            let restart: bool8 = d.sample.visible;
+            let scratch: bool8 = match restart {
                 true -> d.sample.scratch,
                 false -> key == 120 || (kind == 513 && x >= 495)
             };
@@ -813,7 +820,7 @@ machine host_input(
             d.surface.dirty = true;
         },
         d.sample.visible -> {
-            let changed: bool = |sandbox|::deliver(@mutable d.sample, kind, translate(key), arg);
+            let changed: bool8 = |sandbox|::deliver(@mutable d.sample, kind, translate(key), arg);
             d.surface.dirty = d.surface.dirty || changed;
         },
         !d.down && ((press && key == 117 && !d.shift) || back) -> {
@@ -835,7 +842,7 @@ machine host_input(
         },
         d.inspector.visible && ((press && key == 119) || (kind == 513 && y >= 168 && y < 210 && x < 520)) -> {
             d.surface.dirty = true;
-            transition blocks? |port|::Surface::browse(window, @mutable d.inspector.path) {
+            match blocks? |port|::Surface::browse(window, @mutable d.inspector.path) {
                 |selection|::Outcome::Selected -> blocks? select_image(d),
                 |selection|::Outcome::Cancel -> {},
                 |selection|::Outcome::Failed -> {
@@ -869,7 +876,7 @@ machine host_input(
             d.surface.dirty = true;
         },
         _ -> dispatch(d, kind, key, arg)
-    }
+    };
 }
 
 machine dispatch(
@@ -882,7 +889,7 @@ machine dispatch(
 {
     let x: u64 = arg & 0xffff;
     let y: u64 = (arg >> 16) & 0xffff;
-    transition {
+    match {
         kind == 522 && !d.down && ((key >> 16) & 0xffff) != 0 -> |workspace|::wheel(@mutable d.session, @mutable d.surface, (key & 0x80000000) == 0),
         kind == 512 && d.down && d.capture_depth == d.session.depth -> {
             let pos: u64 = |viewport|::map(d.frame, arg);
@@ -903,19 +910,19 @@ machine dispatch(
         },
         kind == 513 && y >= d.surface.size.height -> {},
         kind == 513 || kind == 514 -> {
-            transition kind == 513 {
+            match kind == 513 {
                 true -> {
                     d.last = arg;
                     d.down = true;
                     d.capture_depth = d.session.depth;
-                    transition {
+                    match {
                         _ -> pointer(d, 0x100000101, x, y)
                     }
                 },
                 false -> {
-                    let release: bool = d.down && d.session.depth == d.capture_depth;
+                    let release: bool8 = d.down && d.session.depth == d.capture_depth;
                     d.down = false;
-                    transition release {
+                    match release {
                         true -> pointer(d, 0x100000001, x, y),
                         false -> {}
                     }
@@ -946,7 +953,7 @@ machine dispatch(
                 },
                 false -> {}
             };
-            transition {
+            match {
                 d.chord == key && key != 0 -> {
                     match action == 0 {
                         true -> {
@@ -956,7 +963,7 @@ machine dispatch(
                     };
                 },
                 |workspace|::modal(@d.session) -> {
-                    transition key == 27 || code != 0 {
+                    match key == 27 || code != 0 {
                         true ->
                             |workspace|::input(
                                 @mutable d.session,
@@ -990,13 +997,13 @@ machine dispatch(
                 },
                 d.control && key == 68 && !d.down && action == 1 && d.session.depth != 0 -> {
                     d.chord = key;
-                    transition {
+                    match {
                         _ -> |workspace|::published(@mutable d.session, @mutable d.surface)
                     }
                 },
                 d.control && panel != 0 && !d.down && action == 1 && d.session.depth != 0 -> {
                     d.chord = key;
-                    transition {
+                    match {
                         _ -> |workspace|::hotkey(@mutable d.session, @mutable d.surface, panel)
                     }
                 },
@@ -1009,7 +1016,7 @@ machine dispatch(
             }
         },
         _ -> {}
-    }
+    };
 }
 
 machine translate(
@@ -1020,10 +1027,11 @@ machine translate(
         key >= 48 && key <= 57 -> (key -| 7),
         _ -> special(key)
     }
+
     machine special(
         key: u64
     ) -> u64 {
-        match key {
+        let outcome: u64 = match key {
             38 -> 1,
             40 -> 2,
             37 -> 3,
@@ -1038,7 +1046,8 @@ machine translate(
             32 -> 51,
             8 -> 52,
             _ -> 0
-        }
+        };
+        outcome
     }
 }
 
@@ -1071,20 +1080,21 @@ machine display(
     terminates?
 {
     let index: u64 = d.session.depth -| 1;
-    transition !d.inspector.visible && index < 3 && |workspace|::framed(@d.session) {
+    match !d.inspector.visible && index < 3 && |workspace|::framed(@d.session) {
         true -> {
             |projection|::render(@d.session.layers[index], @d.surface, @mutable d.output);
             match d.frame.source.height > d.session.host.height {
                 true -> |controls|::warning(@mutable d.output, d.session.io.failed, d.store.saved && d.session.changed, false),
                 false -> {}
             };
-            transition {
+            match {
                 _ -> present(window, @d.output, d.frame)
             }
         },
         false -> present(window, @d.surface, d.frame)
-    }
+    };
 }
+
 machine present(
     window: @mutable |port|::Window,
     s: @|screen|::Screen,
@@ -1092,11 +1102,11 @@ machine present(
 )
     terminates?
 {
-    transition frame.width > 0 && frame.width <= 32767 && frame.height > 0 && frame.height <= 32767 && frame.left <= 32767 && frame.top <= 32767
-            && frame.source.width <= 4096 && frame.source.height <= 4136 && frame.source.width *| frame.source.height <= 9601024 {
+    match frame.width > 0 && frame.width <= 32767 && frame.height > 0 && frame.height <= 32767 && frame.left <= 32767 && frame.top <= 32767 && frame.source.width <= 4096
+            && frame.source.height <= 4136 && frame.source.width *| frame.source.height <= 9601024 {
         true -> |port|::Surface::paint(window, s, frame),
         false -> {}
-    }
+    };
 }
 
 // A separate temporary workspace keeps Chat out of the saved desktop and
@@ -1108,7 +1118,7 @@ machine chat_window()
     mutable desk: |chat|::Desk;
     mutable s: |screen|::Screen;
     mutable native: |port|::Window;
-    transition blocks? |port|::Surface::create(@mutable native, false, true) {
+    match blocks? |port|::Surface::create(@mutable native, false, true) {
         true -> {
             |chat|::select(@mutable desk, 1);
             s.dirty = true;
@@ -1116,8 +1126,9 @@ machine chat_window()
             blocks? |port|::Surface::destroy(@mutable native, false);
         },
         _ -> {}
-    }
+    };
 }
+
 machine chat_events(
     window: @mutable |port|::Window,
     desk: @mutable |chat|::Desk,
@@ -1128,8 +1139,8 @@ machine chat_events(
     let msg: |screen|::Event = |port|::Surface::poll(window);
     let kind: u64 = msg.kind;
     let key: u64 = msg.a;
-    let received: bool = kind != 0;
-    transition {
+    let received: bool8 = kind != 0;
+    match {
         !window.alive || kind == 16 -> {},
         _ -> {
             let f: |viewport|::Frame = |viewport|::fit(window.width, window.height, |viewport|::baseline());
@@ -1160,9 +1171,9 @@ machine chat_events(
                 true -> |port|::Surface::wait(),
                 false -> {}
             };
-            transition {
+            match {
                 _ -> chat_events(window, desk, s)
             }
         }
-    }
+    };
 }

@@ -76,6 +76,7 @@ public BootstrapProbeProvider satisfies |entry|::Program {
         }
     }
 }
+
 // The lab wrapper may request a short observation window. The ordinary process
 // entry always supplies zero; kernel arguments never enable test behavior.
 public machine start(
@@ -90,6 +91,7 @@ public machine start(
 {
     blocks? start_probed(gate, construction_ticks, handoff_ticks, 0u64)
 }
+
 public machine start_probed(
     gate: @|kernel|::Gate,
     construction_ticks: u64,
@@ -120,7 +122,7 @@ machine run_instance(
     construction_ticks: u64,
     handoff_ticks: u64,
     probe_flags: u64,
-    user_session: bool
+    user_session: bool8
 ) -> u64
     reaches none
     requires construction_ticks <= 100u64 && handoff_ticks <= 100u64
@@ -138,6 +140,7 @@ machine run_instance(
         _ -> blocks? cleanup(gate, @mutable context, status)
     }
 }
+
 machine serve(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -152,6 +155,7 @@ machine serve(
         _ -> blocks? cleanup(gate, context, 401u64)
     }
 }
+
 machine turn(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -161,11 +165,13 @@ machine turn(
     blocks?
     terminates?
 {
-    transition blocks? |turn|::advance(gate, context, now) {
+    let condition: bool8 = blocks? |turn|::advance(gate, context, now);
+    transition condition {
         true -> blocks? parked(gate, context, now),
         _ -> blocks? cleanup(gate, context, 403u64)
     }
 }
+
 // Park on every live interest; the wake interval only bounds the next look,
 // sooner while a parent's snapshot is still owed.
 machine parked(
@@ -197,6 +203,7 @@ machine parked(
         true -> blocks? serve(gate, context),
         _ -> blocks? cleanup(gate, context, 404u64)
     }
+
     machine record_wake(
         context: @mutable |shared_state|::State,
         set: @|waiting|::Set,
@@ -208,6 +215,7 @@ machine parked(
             _ -> full_sweep(context)
         }
     }
+
     machine hinted(
         context: @mutable |shared_state|::State,
         set: @|waiting|::Set,
@@ -220,6 +228,7 @@ machine parked(
         context.wake_handle = set.records[pos];
         context.fast_turns = turns + 1u64;
     }
+
     machine full_sweep(
         context: @mutable |shared_state|::State
     ) {
@@ -227,13 +236,14 @@ machine parked(
         context.fast_turns = 0u64;
     }
 }
+
 machine park_ticks(
     context: @|shared_state|::State
 ) -> u64
     ensures result <= IDLE_TICKS
 {
-    let scene_online: bool = context.has_parent || context.has_scene;
-    transition {
+    let scene_online: bool8 = context.has_parent || context.has_scene;
+    let outcome: u64 = match {
         context.os_left_held || context.os_right_held -> (1u64),
         scene_online && context.presentation_work.active && !context.presentation_work.submitted -> (1u64),
         scene_online && context.presentation_work.active -> (OWED_TICKS),
@@ -244,12 +254,14 @@ machine park_ticks(
             (1u64),
         context.refresh_due || context.parent_work.poll_ready -> (OWED_TICKS),
         _ -> (IDLE_TICKS)
-    }
+    };
+    outcome
 }
+
 machine queued_children(
     context: @|shared_state|::State,
     slot: u64
-) -> bool
+) -> bool8
     requires slot <= 5u64
     terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
 {
@@ -257,10 +269,11 @@ machine queued_children(
         true -> checked(context, slot),
         _ -> (false)
     }
+
     machine checked(
         context: @|shared_state|::State,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot <= 4u64
         terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
     {
@@ -270,6 +283,7 @@ machine queued_children(
         }
     }
 }
+
 machine cleanup(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -303,10 +317,11 @@ machine cleanup(
     blocks? |main|::close(gate, @mutable context.source);
     blocks? |main|::close(gate, @mutable context.owner);
     blocks? |upstream|::close(gate, context);
-    transition context.has_scene {
+    let outcome: u64 = match context.has_scene {
         true -> blocks? scene_closed(gate, context, exit_code(status)),
         _ -> (exit_code(status))
-    }
+    };
+    outcome
 
     machine close_staged(
         gate: @|kernel|::Gate,
@@ -319,9 +334,10 @@ machine cleanup(
                 let ignored: u64 = |kernel|::Kernel::close(gate, handle);
             },
             false -> {}
-        }
+        };
     }
 }
+
 machine exit_code(
     status: u64
 ) -> u64 {
@@ -330,6 +346,7 @@ machine exit_code(
         _ -> (1u64)
     }
 }
+
 machine scene_closed(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,

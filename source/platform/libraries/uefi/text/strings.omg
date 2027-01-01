@@ -15,7 +15,7 @@ public data Inspection [copy] {
     case InteriorNul(index: u64);
     case InvalidChar(index: u64);
     case Capacity;
-    case Text(characters: u64, bytes: u64, ascii: bool);
+    case Text(characters: u64, bytes: u64, ascii: bool8);
 }
 
 public machine cstr8(
@@ -27,12 +27,12 @@ public machine cstr8(
 machine narrow(
     input: @[u8],
     at: u64,
-    ascii: bool
+    ascii: bool8
 ) -> Inspection
     requires at <= input.length
     terminates by input.length - at
 {
-    transition at < input.length {
+    let outcome: Inspection = match at < input.length {
         false -> Inspection::MissingNul,
         true ->
             match {
@@ -40,7 +40,8 @@ machine narrow(
                 at + 1 < input.length -> Inspection::InteriorNul { index: at },
                 _ -> Inspection::Text { characters: at, bytes: at + 1, ascii: ascii }
             }
-    }
+    };
+    outcome
 }
 
 public machine cstr16(
@@ -54,16 +55,16 @@ machine wide(
     input: @[u16],
     mode: Termination,
     at: u64,
-    ascii: bool
+    ascii: bool8
 ) -> Inspection
     requires at <= input.length
     terminates by input.length - at
 {
-    transition at < input.length {
+    let outcome: Inspection = match at < input.length {
         false -> Inspection::MissingNul,
         true -> {
             let code: u16 = input[at];
-            transition {
+            match {
                 !|characters|::valid_ucs2(code) -> Inspection::InvalidChar { index: at },
                 code != 0 -> wide(input, mode, at + 1, ascii && code <= 127),
                 mode == Termination::Exact && at + 1 < input.length -> Inspection::InteriorNul { index: at },
@@ -71,7 +72,8 @@ machine wide(
                 _ -> Inspection::Text { characters: at, bytes: (at + 1) * 2, ascii: ascii }
             }
         }
-    }
+    };
+    outcome
 }
 
 // UEFI structures can place a CHAR16 string at an odd byte offset.
@@ -98,12 +100,13 @@ machine unpack(
     requires at <= input.length && count <= scratch.length
     terminates by input.length - at
 {
-    transition {
+    let outcome: Inspection = match {
         at >= input.length -> cstr16(@scratch[0..count], Termination::Exact),
         at + 1 >= input.length || count >= scratch.length -> Inspection::Capacity,
         _ -> {
             scratch[count] = (input[at] as u16) | ((input[at + 1] as u16) << 8);
             unpack(input, scratch, at + 2, count + 1)
         }
-    }
+    };
+    outcome
 }

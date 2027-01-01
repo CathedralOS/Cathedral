@@ -6,6 +6,19 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Current compiler syntax and installed components
+
+With the Rust-built Omega 7596166, 2,882 tracked Omega files under source/
+and tools/ parsed, excluding only the Windows UI gallery, adapter and native
+host test (22 files). The changed-file format check passed. The native
+[headless UI](source/distribution/libraries/omega-ui/tests/headless/build.omg)
+and volume CLI self-tests passed. The stock Matrix native library built,
+the storage service passed source checking and the harness verified 957
+package edges plus both ABI boundaries. The rebuilt x86-64 UEFI kernel
+passed QEMU smoke and the independent OsEmu full serial check (27/27).
+Syntax coverage does not certify each package builds. Installed desktop
+verification continues separately.
+
 ### Host tool rebuilds
 
 The [native tool registry](tools/boot/harness/projects/tools.omg) uses

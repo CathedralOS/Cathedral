@@ -39,7 +39,7 @@ public data CompositorState [copy] {
     presentation: |presentation|::Presentation;
     source_incarnation: u64;
     action: u64;
-    wake: [bool; 3];
+    wake: [bool8; 3];
     stats: [u64; 4];
 }
 
@@ -51,7 +51,7 @@ public data CompositorReply [copy] {
 public const APP_NONE: u64 = 3u64;
 
 data ConfigOutcome [copy] {
-    case Handled(reply: [u64; 6], is_err: bool, err_status: u64);
+    case Handled(reply: [u64; 6], is_err: bool8, err_status: u64);
     case Fallthrough;
 }
 
@@ -88,7 +88,7 @@ public machine compositor_new(
         |scene|::client_empty(),
         |scene|::client_empty()
     ];
-    let empty_wake: [bool; 3] = [false, false, false];
+    let empty_wake: [bool8; 3] = [false, false, false];
     let empty_stats: [u64; 4] = [0u64, 0u64, 0u64, 0u64];
     CompositorState {
         width: width,
@@ -144,6 +144,7 @@ machine u64_to_i64_bits(
         true -> (v as i64),
         _ -> neg_bits(v)
     }
+
     machine neg_bits(
         v: u64
     ) -> i64
@@ -210,11 +211,13 @@ public machine compositor_layout_changed(
         requires c < 3u64
         reaches none
     {
-        transition !|geometry|::rect_valid(comp.clients[c].scope) {
+        let condition: bool8 = !|geometry|::rect_valid(comp.clients[c].scope);
+        transition condition {
             true -> do_invalidate(comp, c),
             _ -> done()
         }
     }
+
     machine do_invalidate(
         comp: @mutable CompositorState,
         c: u64
@@ -225,6 +228,7 @@ public machine compositor_layout_changed(
         |router|::router_scope_lost(@mutable comp.pointers, c, @comp.clients);
         |focus|::focus_revoke_branch(@mutable comp.focus, c, @comp.tree);
     }
+
     machine notify_if_moved(
         comp: @mutable CompositorState,
         c: u64,
@@ -234,11 +238,12 @@ public machine compositor_layout_changed(
         reaches none
     {
         let current_scope: |geometry|::Rect = comp.clients[c].scope;
-        transition !|geometry|::rect_equal(previous_scope, current_scope) && |geometry|::rect_valid(current_scope) {
+        match !|geometry|::rect_equal(previous_scope, current_scope) && |geometry|::rect_valid(current_scope) {
             true -> (|router|::router_moved(@mutable comp.pointers, c, @comp.clients)),
             _ -> done()
-        }
+        };
     }
+
     machine push_if_valid(
         dmg: @mutable |geometry|::DamageList,
         damage_rect: |geometry|::Rect
@@ -247,11 +252,12 @@ public machine compositor_layout_changed(
         ensures dmg.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
-        transition |geometry|::rect_valid(damage_rect) {
+        match |geometry|::rect_valid(damage_rect) {
             true -> (|geometry|::damage_push(dmg, damage_rect)),
             _ -> done()
-        }
+        };
     }
+
     machine done()
         reaches none
     {
@@ -272,6 +278,7 @@ public machine compositor_disconnected(
         true -> drop_source(comp, incarnation, before, @mutable dmg),
         _ -> check_app(comp, client_link, incarnation, before, @mutable dmg)
     }
+
     machine drop_source(
         comp: @mutable CompositorState,
         incarnation: u64,
@@ -286,6 +293,7 @@ public machine compositor_disconnected(
             _ -> finish(comp, before, dmg)
         }
     }
+
     machine clear_source(
         comp: @mutable CompositorState,
         before: [|geometry|::Rect; 2],
@@ -299,6 +307,7 @@ public machine compositor_disconnected(
         comp.source_incarnation = 0u64;
         finish(comp, before, dmg)
     }
+
     machine check_app(
         comp: @mutable CompositorState,
         client_link: u64,
@@ -315,6 +324,7 @@ public machine compositor_disconnected(
             _ -> finish(comp, before, dmg)
         }
     }
+
     machine maybe_drop_app(
         comp: @mutable CompositorState,
         c: u64,
@@ -330,6 +340,7 @@ public machine compositor_disconnected(
             _ -> finish(comp, before, dmg)
         }
     }
+
     machine drop_app(
         comp: @mutable CompositorState,
         c: u64,
@@ -350,6 +361,7 @@ public machine compositor_disconnected(
         compositor_layout_changed(comp, dmg);
         finish(comp, before, dmg)
     }
+
     machine drop_descendant_scope(
         comp: @mutable CompositorState,
         root_c: u64,
@@ -358,11 +370,12 @@ public machine compositor_disconnected(
         requires root_c < 3u64 && desc < 3u64
         reaches none
     {
-        transition |hosting|::tree_within(@comp.tree, root_c, desc) {
+        match |hosting|::tree_within(@comp.tree, root_c, desc) {
             true -> (|router|::router_scope_lost(@mutable comp.pointers, desc, @comp.clients)),
             _ -> done()
-        }
+        };
     }
+
     machine finish(
         comp: @CompositorState,
         before: [|geometry|::Rect; 2],
@@ -374,6 +387,7 @@ public machine compositor_disconnected(
         push_cursor_damage(@comp.pointers, before, dmg);
         |geometry|::DamageList { rects: dmg.rects, count: dmg.count }
     }
+
     machine done()
         reaches none
     {
@@ -388,16 +402,18 @@ public machine compositor_submit(
     incarnation: u64,
     revision: u64,
     scene_bytes: @[u8],
-    trailing_nonzero: bool
+    trailing_nonzero: bool8
 ) -> CompositorReply
     reaches none
 {
     mutable dmg: |geometry|::DamageList = |geometry|::damage_empty();
     let app_slot_index: u64 = app_index(client_link);
-    transition app_slot_index < 3u64 {
+    let outcome: CompositorReply = match app_slot_index < 3u64 {
         true -> do_submit(comp, scratch, app_slot_index, incarnation, revision, scene_bytes, trailing_nonzero, @mutable dmg),
         _ -> (CompositorReply { words: err_words(|user|::DENIED), damage: dmg })
-    }
+    };
+    outcome
+
     machine do_submit(
         comp: @mutable CompositorState,
         scratch: @mutable |scene|::Scene,
@@ -405,19 +421,21 @@ public machine compositor_submit(
         incarnation: u64,
         revision: u64,
         scene_bytes: @[u8],
-        trailing_nonzero: bool,
+        trailing_nonzero: bool8,
         dmg: @mutable |geometry|::DamageList
     ) -> CompositorReply
         requires c < 3u64 && dmg.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
         maybe_reset_pointers(comp, c, incarnation);
-        let was_visible: bool = comp.clients[c].visible && comp.clients[c].incarnation == incarnation;
-        transition trailing_nonzero {
+        let was_visible: bool8 = comp.clients[c].visible && comp.clients[c].incarnation == incarnation;
+        let outcome: CompositorReply = match trailing_nonzero {
             true -> (CompositorReply { words: err_words(|user|::INVALID_ARGUMENT), damage: copy_dmg(dmg) }),
             _ -> run_submit(comp, scratch, c, incarnation, revision, scene_bytes, was_visible, dmg)
-        }
+        };
+        outcome
     }
+
     machine maybe_reset_pointers(
         comp: @mutable CompositorState,
         c: u64,
@@ -426,11 +444,12 @@ public machine compositor_submit(
         requires c < 3u64
         reaches none
     {
-        transition comp.clients[c].incarnation != incarnation {
+        match comp.clients[c].incarnation != incarnation {
             true -> (|router|::router_client_lost(@mutable comp.pointers, c, @comp.clients)),
             _ -> done()
-        }
+        };
     }
+
     machine run_submit(
         comp: @mutable CompositorState,
         scratch: @mutable |scene|::Scene,
@@ -438,24 +457,26 @@ public machine compositor_submit(
         incarnation: u64,
         revision: u64,
         scene_bytes: @[u8],
-        was_visible: bool,
+        was_visible: bool8,
         dmg: @mutable |geometry|::DamageList
     ) -> CompositorReply
         requires c < 3u64 && dmg.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
         let scene_status_outcome: |scene|::StatusOutcome = |scene|::client_submit(@mutable comp.clients[c], incarnation, revision, scene_bytes, scratch);
-        transition scene_status_outcome {
+        let outcome: CompositorReply = match scene_status_outcome {
             |scene|::StatusOutcome::Err { code } -> (CompositorReply { words: err_words(code), damage: copy_dmg(dmg) }),
             |scene|::StatusOutcome::Ok -> finish_submit(comp, scratch, c, revision, was_visible, dmg)
-        }
+        };
+        outcome
     }
+
     machine finish_submit(
         comp: @mutable CompositorState,
         scratch: @|scene|::Scene,
         c: u64,
         revision: u64,
-        was_visible: bool,
+        was_visible: bool8,
         dmg: @mutable |geometry|::DamageList
     ) -> CompositorReply
         requires c < 3u64 && dmg.count <= |geometry|::MAX_DAMAGE_RECTS
@@ -468,18 +489,22 @@ public machine compositor_submit(
         |geometry|::damage_push(dmg, clipped);
         CompositorReply { words: ok_token(revision), damage: copy_dmg(dmg) }
     }
+
     machine compute_damage(
-        was_visible: bool,
+        was_visible: bool8,
         scope: |geometry|::Rect,
         local: |geometry|::Rect
     ) -> |geometry|::Rect
         reaches none
     {
-        transition was_visible && scope.x <= 0x0000ffffffffffffu64 && local.x <= 0x0000ffffffffffffu64 && scope.y <= 0x0000ffffffffffffu64 && local.y <= 0x0000ffffffffffffu64 {
+        let outcome: |geometry|::Rect = match was_visible && scope.x <= 0x0000ffffffffffffu64 && local.x <= 0x0000ffffffffffffu64 && scope.y <= 0x0000ffffffffffffu64
+                && local.y <= 0x0000ffffffffffffu64 {
             true -> (|geometry|::rect_intersect(|geometry|::Rect { x: scope.x + local.x, y: scope.y + local.y, w: local.w, h: local.h }, scope)),
             _ -> (scope)
-        }
+        };
+        outcome
     }
+
     machine copy_dmg(
         d: @|geometry|::DamageList
     ) -> |geometry|::DamageList
@@ -487,6 +512,7 @@ public machine compositor_submit(
     {
         |geometry|::DamageList { rects: d.rects, count: d.count }
     }
+
     machine done()
         reaches none
     {
@@ -496,7 +522,7 @@ public machine compositor_submit(
 // Handle control MATRIX_IMAGE memory-attached request.
 public machine compositor_matrix_image(
     comp: @mutable CompositorState,
-    is_control: bool,
+    is_control: bool8,
     req_bytes: @[u8],
     image_len: u64,
     image_token: u64
@@ -509,9 +535,10 @@ public machine compositor_matrix_image(
         RequestOutcome::Ok { words } -> (CompositorReply { words: words, damage: dmg }),
         RequestOutcome::Err { status } -> on_err(comp, is_control, status, @dmg)
     }
+
     machine on_err(
         comp: @mutable CompositorState,
-        is_control: bool,
+        is_control: bool8,
         status: u64,
         dmg: @|geometry|::DamageList
     ) -> CompositorReply
@@ -523,21 +550,23 @@ public machine compositor_matrix_image(
             damage: |geometry|::DamageList { rects: dmg.rects, count: dmg.count }
         }
     }
+
     machine maybe_poison(
         comp: @mutable CompositorState,
-        is_control: bool,
+        is_control: bool8,
         status: u64
     )
         reaches none
     {
-        transition is_control {
+        match is_control {
             true -> (|presentation|::presentation_poison(@mutable comp.presentation, status)),
             _ -> done()
-        }
+        };
     }
+
     machine prepare(
         comp: @mutable CompositorState,
-        is_control: bool,
+        is_control: bool8,
         req_bytes: @[u8],
         image_len: u64,
         image_token: u64,
@@ -551,6 +580,7 @@ public machine compositor_matrix_image(
             _ -> decode_req(comp, req_bytes, image_len, image_token, dmg)
         }
     }
+
     machine decode_req(
         comp: @mutable CompositorState,
         req_bytes: @[u8],
@@ -567,6 +597,7 @@ public machine compositor_matrix_image(
             |display|::WordsOutcome::Valid { words } -> validate_img(comp, words, image_len, image_token, dmg)
         }
     }
+
     machine validate_img(
         comp: @mutable CompositorState,
         w: [u64; 6],
@@ -584,11 +615,13 @@ public machine compositor_matrix_image(
         let rh: u64 = w[4u64];
         let stride: u64 = w[5u64];
         let tile_idx: u64 = op >> 16u64;
-        transition (op & 0xffffu64) != |wire|::MATRIX_IMAGE || tile_idx >= |wire|::MATRIX_TILES || !|wire|::valid_image(rw, rh, stride, image_len) {
+        let condition: bool8 = (op & 0xffffu64) != |wire|::MATRIX_IMAGE || tile_idx >= |wire|::MATRIX_TILES || !|wire|::valid_image(rw, rh, stride, image_len);
+        transition condition {
             true -> (RequestOutcome::Err { status: |user|::INVALID_ARGUMENT }),
             _ -> validate_rect(comp, tile_idx, x, y, rw, rh, stride, image_token, dmg)
         }
     }
+
     machine validate_rect(
         comp: @mutable CompositorState,
         tile_idx: u64,
@@ -603,13 +636,15 @@ public machine compositor_matrix_image(
         requires dmg.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
-        transition {
+        let outcome: RequestOutcome = match {
             rw == 0u64 && rh == 0u64 -> stage_img(comp, tile_idx, |geometry|::rect_empty(), stride, image_token, dmg),
             |display|::valid_rect(comp.width, comp.height, x, y, rw, rh) ->
                 stage_img(comp, tile_idx, |geometry|::Rect { x: x, y: y, w: rw, h: rh }, stride, image_token, dmg),
             _ -> (RequestOutcome::Err { status: |user|::INVALID_ARGUMENT })
-        }
+        };
+        outcome
     }
+
     machine stage_img(
         comp: @mutable CompositorState,
         tile_idx: u64,
@@ -635,12 +670,14 @@ public machine compositor_matrix_image(
             @mutable comp.image_tokens,
             u
         );
-        transition presentation_outcome {
+        let outcome: RequestOutcome = match presentation_outcome {
             |presentation|::StageOutcome::Staged -> (RequestOutcome::Ok { words: ok_zero() }),
             |presentation|::StageOutcome::Installed { damage } -> push_and_ok(dmg, damage),
             |presentation|::StageOutcome::Err { status } -> (RequestOutcome::Err { status: status })
-        }
+        };
+        outcome
     }
+
     machine push_and_ok(
         dmg: @mutable |geometry|::DamageList,
         damage_rect: |geometry|::Rect
@@ -651,6 +688,7 @@ public machine compositor_matrix_image(
         |geometry|::damage_push(dmg, damage_rect);
         RequestOutcome::Ok { words: ok_zero() }
     }
+
     machine done()
         reaches none
     {
@@ -664,7 +702,7 @@ machine apply_device_report(
     dx: i64,
     dy: i64,
     buttons: u8,
-    reset: bool
+    reset: bool8
 )
     reaches none
 {
@@ -684,6 +722,7 @@ machine apply_device_report(
             _ -> done()
         }
     }
+
     machine do_reset_source(
         comp: @mutable CompositorState,
         incarnation: u64
@@ -693,20 +732,22 @@ machine apply_device_report(
         |router|::router_source_lost(@mutable comp.pointers, @comp.clients);
         comp.source_incarnation = incarnation;
     }
+
     machine after_device(
         comp: @mutable CompositorState,
         prev_buttons: u64,
-        reset: bool
+        reset: bool8
     )
         reaches none
     {
         let cur_state: [u64; 6] = |router|::router_state(@comp.pointers, 0u64);
-        transition {
+        match {
             reset -> (|focus|::focus_source_lost(@mutable comp.focus)),
             prev_buttons == 0u64 && cur_state[3u64] != 0u64 -> click_at(comp, cur_state[1u64], cur_state[2u64]),
             _ -> done()
-        }
+        };
     }
+
     machine click_at(
         comp: @mutable CompositorState,
         px: u64,
@@ -714,13 +755,14 @@ machine apply_device_report(
     )
         reaches none
     {
-        transition {
+        match {
             |scene|::client_hit(@comp.clients[2u64], px, py) -> (|focus|::focus_click(@mutable comp.focus, true, 2u64, @comp.tree, @comp.clients)),
             |scene|::client_hit(@comp.clients[1u64], px, py) -> (|focus|::focus_click(@mutable comp.focus, true, 1u64, @comp.tree, @comp.clients)),
             |scene|::client_hit(@comp.clients[0u64], px, py) -> (|focus|::focus_click(@mutable comp.focus, true, 0u64, @comp.tree, @comp.clients)),
             _ -> (|focus|::focus_click(@mutable comp.focus, false, 0u64, @comp.tree, @comp.clients))
-        }
+        };
     }
+
     machine done()
         reaches none
     {
@@ -732,8 +774,8 @@ machine apply_device_report(
 // for the `PIXEL` control query.
 public machine compositor_request(
     comp: @mutable CompositorState,
-    is_control: bool,
-    has_client: bool,
+    is_control: bool8,
+    has_client: bool8,
     client_link: u64,
     incarnation: u64,
     req_bytes: @[u8],
@@ -747,9 +789,10 @@ public machine compositor_request(
         RequestOutcome::Ok { words } -> (CompositorReply { words: words, damage: dmg }),
         RequestOutcome::Err { status } -> on_err(comp, is_control, status, @dmg)
     }
+
     machine on_err(
         comp: @mutable CompositorState,
-        is_control: bool,
+        is_control: bool8,
         status: u64,
         dmg: @|geometry|::DamageList
     ) -> CompositorReply
@@ -761,23 +804,24 @@ public machine compositor_request(
             damage: |geometry|::DamageList { rects: dmg.rects, count: dmg.count }
         }
     }
+
     machine maybe_poison(
         comp: @mutable CompositorState,
-        is_control: bool,
+        is_control: bool8,
         status: u64
     )
         reaches none
     {
-        transition is_control {
+        match is_control {
             true -> (|presentation|::presentation_poison(@mutable comp.presentation, status)),
             _ -> done()
-        }
+        };
     }
 
     machine dispatch(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         req_bytes: @[u8],
@@ -787,16 +831,17 @@ public machine compositor_request(
         requires dmg.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
-        let is_boot: bool = has_client && client_link == BOOTSTRAP_SLOT;
+        let is_boot: bool8 = has_client && client_link == BOOTSTRAP_SLOT;
         transition is_control || is_boot {
             true -> try_config(comp, is_control, has_client, client_link, incarnation, req_bytes, read_pixel_val, dmg),
             _ -> after_config(comp, is_control, has_client, client_link, incarnation, req_bytes, read_pixel_val, dmg)
         }
     }
+
     machine try_config(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         req_bytes: @[u8],
@@ -812,9 +857,10 @@ public machine compositor_request(
             ConfigOutcome::Fallthrough -> check_boot_only(comp, is_control, has_client, client_link, incarnation, req_bytes, read_pixel_val, dmg)
         }
     }
+
     machine finish_cfg(
         reply: [u64; 6],
-        is_err: bool,
+        is_err: bool8,
         err_status: u64
     ) -> RequestOutcome
         reaches none
@@ -824,10 +870,11 @@ public machine compositor_request(
             _ -> (RequestOutcome::Ok { words: reply })
         }
     }
+
     machine check_boot_only(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         req_bytes: @[u8],
@@ -857,6 +904,7 @@ public machine compositor_request(
             _ -> decode_cfg(comp, req_bytes, dmg)
         }
     }
+
     machine handle_label(
         comp: @mutable CompositorState,
         req_bytes: @[u8],
@@ -867,11 +915,13 @@ public machine compositor_request(
         reaches none
     {
         let lr: |labels|::LabelSetOutcome = |labels|::labels_set(@mutable comp.labels, req_bytes, comp.width, comp.height);
-        transition lr {
+        let outcome: ConfigOutcome = match lr {
             |labels|::LabelSetOutcome::Err { code } -> (ConfigOutcome::Handled { reply: ok_zero(), is_err: true, err_status: code }),
             |labels|::LabelSetOutcome::Ok { damage } -> push_label_dmg(dmg, damage)
-        }
+        };
+        outcome
     }
+
     machine push_label_dmg(
         dmg: @mutable |geometry|::DamageList,
         damage_rect: |geometry|::Rect
@@ -883,6 +933,7 @@ public machine compositor_request(
         |geometry|::damage_push(dmg, damage_rect);
         ConfigOutcome::Handled { reply: ok_zero(), is_err: false, err_status: 0u64 }
     }
+
     machine decode_cfg(
         comp: @mutable CompositorState,
         req_bytes: @[u8],
@@ -898,6 +949,7 @@ public machine compositor_request(
             |display|::WordsOutcome::Valid { words } -> match_cfg(comp, words, dmg)
         }
     }
+
     machine match_cfg(
         comp: @mutable CompositorState,
         w: [u64; 6],
@@ -908,7 +960,7 @@ public machine compositor_request(
         reaches none
     {
         let op: u64 = w[0u64];
-        transition {
+        let outcome: ConfigOutcome = match {
             op == |display|::INFO && w[1u64] == 0u64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
                 (ConfigOutcome::Handled { reply: [0u64, comp.width, comp.height, 0u64, 0u64, 0u64], is_err: false, err_status: 0u64 }),
             op == |wire|::BACKGROUND && w[1u64] <= 0xffffffu64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
@@ -919,8 +971,10 @@ public machine compositor_request(
             op == |display|::INFO || op == |wire|::BACKGROUND ->
                 (ConfigOutcome::Handled { reply: ok_zero(), is_err: true, err_status: |user|::INVALID_ARGUMENT }),
             _ -> (ConfigOutcome::Fallthrough)
-        }
+        };
+        outcome
     }
+
     machine set_bg(
         comp: @mutable CompositorState,
         color: u32,
@@ -934,9 +988,10 @@ public machine compositor_request(
         |geometry|::damage_push(dmg, |geometry|::Rect { x: 0u64, y: 0u64, w: comp.width, h: comp.height });
         ConfigOutcome::Handled { reply: ok_zero(), is_err: false, err_status: 0u64 }
     }
+
     machine set_ptr_en(
         comp: @mutable CompositorState,
-        en: bool,
+        en: bool8,
         dmg: @mutable |geometry|::DamageList
     ) -> ConfigOutcome
         requires dmg.count <= |geometry|::MAX_DAMAGE_RECTS
@@ -951,8 +1006,8 @@ public machine compositor_request(
 
     machine after_config(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         req_bytes: @[u8],
@@ -967,10 +1022,11 @@ public machine compositor_request(
             _ -> decode_words(comp, is_control, has_client, client_link, incarnation, req_bytes, read_pixel_val, dmg)
         }
     }
+
     machine decode_words(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         req_bytes: @[u8],
@@ -986,10 +1042,11 @@ public machine compositor_request(
             |display|::WordsOutcome::Valid { words } -> route_words(comp, is_control, has_client, client_link, incarnation, words, read_pixel_val, dmg)
         }
     }
+
     machine route_words(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         w: [u64; 6],
@@ -1014,7 +1071,7 @@ public machine compositor_request(
 
     machine handle_pres(
         comp: @mutable CompositorState,
-        is_control: bool,
+        is_control: bool8,
         w: [u64; 6],
         dmg: @mutable |geometry|::DamageList
     ) -> RequestOutcome
@@ -1026,6 +1083,7 @@ public machine compositor_request(
             _ -> run_pres(comp, w, dmg)
         }
     }
+
     machine run_pres(
         comp: @mutable CompositorState,
         w: [u64; 6],
@@ -1045,6 +1103,7 @@ public machine compositor_request(
             |presentation|::BatchOutcome::Ok { damage } -> merge_and_ok(dmg, @damage)
         }
     }
+
     machine merge_and_ok(
         dst: @mutable |geometry|::DamageList,
         src: @|geometry|::DamageList
@@ -1052,10 +1111,12 @@ public machine compositor_request(
         requires dst.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
-        transition src.count <= 16u64 {
+        let outcome: RequestOutcome = match src.count <= 16u64 {
             true -> copy_dmg_loop(dst, src, 0u64, src.count),
             _ -> (RequestOutcome::Ok { words: ok_zero() })
-        }
+        };
+        outcome
+
         machine copy_dmg_loop(
             dst: @mutable |geometry|::DamageList,
             src: @|geometry|::DamageList,
@@ -1066,11 +1127,13 @@ public machine compositor_request(
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(n)
         {
-            transition i < n {
+            let outcome: RequestOutcome = match i < n {
                 true -> step(dst, src, i, n),
                 _ -> (RequestOutcome::Ok { words: ok_zero() })
-            }
+            };
+            outcome
         }
+
         machine step(
             dst: @mutable |geometry|::DamageList,
             src: @|geometry|::DamageList,
@@ -1088,7 +1151,7 @@ public machine compositor_request(
 
     machine handle_matrix(
         comp: @mutable CompositorState,
-        is_control: bool,
+        is_control: bool8,
         w: [u64; 6],
         dmg: @mutable |geometry|::DamageList
     ) -> RequestOutcome
@@ -1100,6 +1163,7 @@ public machine compositor_request(
             _ -> run_matrix(comp, w, dmg)
         }
     }
+
     machine run_matrix(
         comp: @mutable CompositorState,
         w: [u64; 6],
@@ -1124,9 +1188,10 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine set_ptr_style(
         comp: @mutable CompositorState,
-        hidden: bool,
+        hidden: bool8,
         dmg: @mutable |geometry|::DamageList
     ) -> RequestOutcome
         requires dmg.count <= |geometry|::MAX_DAMAGE_RECTS
@@ -1138,6 +1203,7 @@ public machine compositor_request(
         push_cursor_damage(@comp.pointers, before, dmg);
         RequestOutcome::Ok { words: ok_zero() }
     }
+
     machine move_ptr_abs(
         comp: @mutable CompositorState,
         x: u64,
@@ -1156,6 +1222,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::INVALID_ARGUMENT })
         }
     }
+
     machine do_move_abs(
         comp: @mutable CompositorState,
         dx: i64,
@@ -1170,10 +1237,11 @@ public machine compositor_request(
         push_cursor_damage(@comp.pointers, before, dmg);
         RequestOutcome::Ok { words: ok_zero() }
     }
+
     machine update_tile(
         comp: @mutable CompositorState,
         tile_index: u64,
-        is_cursor: bool,
+        is_cursor: bool8,
         x: u64,
         y: u64,
         rw: u64,
@@ -1184,17 +1252,19 @@ public machine compositor_request(
         requires dmg.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
-        transition {
+        let outcome: RequestOutcome = match {
             rw == 0u64 && rh == 0u64 -> stage_tile(comp, tile_index, is_cursor, |geometry|::rect_empty(), color, dmg),
             |display|::valid_rect(comp.width, comp.height, x, y, rw, rh) ->
                 stage_tile(comp, tile_index, is_cursor, |geometry|::Rect { x: x, y: y, w: rw, h: rh }, color, dmg),
             _ -> (RequestOutcome::Err { status: |user|::INVALID_ARGUMENT })
-        }
+        };
+        outcome
     }
+
     machine stage_tile(
         comp: @mutable CompositorState,
         tile_index: u64,
-        is_cursor: bool,
+        is_cursor: bool8,
         rect: |geometry|::Rect,
         color: u64,
         dmg: @mutable |geometry|::DamageList
@@ -1217,14 +1287,16 @@ public machine compositor_request(
             @mutable comp.image_tokens,
             u
         );
-        transition presentation_outcome {
+        let outcome: RequestOutcome = match presentation_outcome {
             |presentation|::StageOutcome::Staged -> (RequestOutcome::Ok { words: ok_zero() }),
             |presentation|::StageOutcome::Installed { damage } -> push_dmg_ok(dmg, damage),
             |presentation|::StageOutcome::Err { status } -> (RequestOutcome::Err { status: status })
-        }
+        };
+        outcome
     }
+
     machine pick_kind(
-        is_cursor: bool
+        is_cursor: bool8
     ) -> u64
         reaches none
     {
@@ -1233,6 +1305,7 @@ public machine compositor_request(
             _ -> (|presentation|::UPDATE_SOLID)
         }
     }
+
     machine push_dmg_ok(
         dmg: @mutable |geometry|::DamageList,
         damage_rect: |geometry|::Rect
@@ -1247,8 +1320,8 @@ public machine compositor_request(
     // Session (focus + hosting) requests.
     machine handle_session(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         w: [u64; 6],
@@ -1264,6 +1337,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine session_control(
         comp: @mutable CompositorState,
         w: [u64; 6],
@@ -1273,7 +1347,7 @@ public machine compositor_request(
         reaches none
     {
         let op: u64 = w[0u64];
-        transition {
+        let outcome: RequestOutcome = match {
             op == |sess|::FOCUS_GRANT && w[1u64] <= 2u64 && w[3u64] <= 1u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
                 wrap_token(|focus|::focus_root_grant(@mutable comp.focus, w[1u64], w[2u64], w[3u64] == 1u64, @comp.tree, @comp.clients)),
             op == |sess|::HOST_GRANT && w[1u64] <= 2u64 && w[2u64] <= 2u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
@@ -1282,8 +1356,10 @@ public machine compositor_request(
                 (RequestOutcome::Ok { words: |focus|::focus_state(@comp.focus) }),
             op == |sess|::SESSION_CONTROL && w[1u64] == 0u64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 -> take_action(comp),
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
-        }
+        };
+        outcome
     }
+
     machine do_host_grant(
         comp: @mutable CompositorState,
         host: u64,
@@ -1299,6 +1375,7 @@ public machine compositor_request(
             |hosting|::TokenOutcome::Ok { token } -> after_host_grant(comp, child, token, dmg)
         }
     }
+
     machine after_host_grant(
         comp: @mutable CompositorState,
         child: u64,
@@ -1312,6 +1389,7 @@ public machine compositor_request(
         compositor_layout_changed(comp, dmg);
         RequestOutcome::Ok { words: ok_token(token) }
     }
+
     machine take_action(
         comp: @mutable CompositorState
     ) -> RequestOutcome
@@ -1321,6 +1399,7 @@ public machine compositor_request(
         comp.action = 0u64;
         RequestOutcome::Ok { words: ok_token(act) }
     }
+
     machine session_source(
         comp: @mutable CompositorState,
         w: [u64; 6]
@@ -1336,6 +1415,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine feed_key(
         comp: @mutable CompositorState,
         code: u8,
@@ -1350,6 +1430,7 @@ public machine compositor_request(
             |key|::DecodeEventOutcome::Valid { event } -> apply_key(comp, event)
         }
     }
+
     machine apply_key(
         comp: @mutable CompositorState,
         ev: |key|::Event
@@ -1359,6 +1440,7 @@ public machine compositor_request(
         |focus|::focus_key(@mutable comp.focus, ev, @comp.tree, @comp.clients);
         RequestOutcome::Ok { words: ok_zero() }
     }
+
     machine set_action(
         comp: @mutable CompositorState,
         act: u64
@@ -1368,6 +1450,7 @@ public machine compositor_request(
         comp.action = act;
         RequestOutcome::Ok { words: ok_zero() }
     }
+
     machine session_app(
         comp: @mutable CompositorState,
         client_link: u64,
@@ -1384,6 +1467,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine check_live_app_sess(
         comp: @mutable CompositorState,
         c: u64,
@@ -1399,6 +1483,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine dispatch_app_sess(
         comp: @mutable CompositorState,
         c: u64,
@@ -1409,7 +1494,7 @@ public machine compositor_request(
         reaches none
     {
         let op: u64 = w[0u64];
-        transition {
+        let outcome: RequestOutcome = match {
             op == |sess|::FOCUS_DELEGATE && w[2u64] <= 2u64 && w[4u64] <= 1u64 && w[5u64] == 0u64 ->
                 wrap_token(|focus|::focus_delegate(@mutable comp.focus, c, w[1u64], w[2u64], w[3u64], w[4u64] == 1u64, @comp.tree, @comp.clients)),
             op == |sess|::FOCUS_SELECT && w[2u64] <= 2u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
@@ -1419,8 +1504,10 @@ public machine compositor_request(
             op == |sess|::HOST_PLACE -> do_host_place(comp, c, w[1u64], |geometry|::Rect { x: w[2u64], y: w[3u64], w: w[4u64], h: w[5u64] }, dmg),
             op == |sess|::HOST_REVOKE && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 -> do_host_revoke(comp, c, w[1u64], dmg),
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
-        }
+        };
+        outcome
     }
+
     machine do_host_place(
         comp: @mutable CompositorState,
         c: u64,
@@ -1437,6 +1524,7 @@ public machine compositor_request(
             |hosting|::IndexOutcome::Ok { index } -> layout_and_ok(comp, dmg)
         }
     }
+
     machine do_host_revoke(
         comp: @mutable CompositorState,
         c: u64,
@@ -1452,6 +1540,7 @@ public machine compositor_request(
             |hosting|::IndexOutcome::Ok { index } -> after_host_revoke(comp, index, dmg)
         }
     }
+
     machine after_host_revoke(
         comp: @mutable CompositorState,
         child: u64,
@@ -1465,6 +1554,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::INVALID_ARGUMENT })
         }
     }
+
     machine finish_host_revoke(
         comp: @mutable CompositorState,
         child: u64,
@@ -1479,6 +1569,7 @@ public machine compositor_request(
         revoke_desc_ptr(comp, child, 2u64);
         layout_and_ok(comp, dmg)
     }
+
     machine revoke_desc_ptr(
         comp: @mutable CompositorState,
         child: u64,
@@ -1487,11 +1578,12 @@ public machine compositor_request(
         requires child < 3u64 && target < 3u64
         reaches none
     {
-        transition |hosting|::tree_within(@comp.tree, child, target) {
+        match |hosting|::tree_within(@comp.tree, child, target) {
             true -> (|router|::router_scope_lost(@mutable comp.pointers, target, @comp.clients)),
             _ -> done()
-        }
+        };
     }
+
     machine layout_and_ok(
         comp: @mutable CompositorState,
         dmg: @mutable |geometry|::DamageList
@@ -1506,8 +1598,8 @@ public machine compositor_request(
     // Pointer requests.
     machine handle_pointer(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         w: [u64; 6],
@@ -1522,9 +1614,10 @@ public machine compositor_request(
         maybe_cursor_dmg(comp, op == |ptr|::DEVICE || op == |ptr|::DEVICE_BATCH || op == |ptr|::DRIVE || op == |ptr|::LEASE, before, dmg);
         request_outcome
     }
+
     machine maybe_cursor_dmg(
         comp: @CompositorState,
-        changed: bool,
+        changed: bool8,
         before: [|geometry|::Rect; 2],
         dmg: @mutable |geometry|::DamageList
     )
@@ -1536,10 +1629,11 @@ public machine compositor_request(
             _ -> done()
         }
     }
+
     machine dispatch_ptr(
         comp: @mutable CompositorState,
-        is_control: bool,
-        has_client: bool,
+        is_control: bool8,
+        has_client: bool8,
         client_link: u64,
         incarnation: u64,
         w: [u64; 6]
@@ -1553,6 +1647,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine ptr_control(
         comp: @mutable CompositorState,
         w: [u64; 6]
@@ -1560,7 +1655,7 @@ public machine compositor_request(
         reaches none
     {
         let op: u64 = w[0u64];
-        transition {
+        let outcome: RequestOutcome = match {
             op == |ptr|::LEASE && w[1u64] <= 2u64 && w[2u64] <= 1u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
                 wrap_token(|router|::router_lease(@mutable comp.pointers, w[1u64], w[2u64] == 1u64, @comp.clients)),
             op == |ptr|::WAKE && w[1u64] <= 2u64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 -> set_wake(comp, w[1u64]),
@@ -1569,8 +1664,10 @@ public machine compositor_request(
             op == |ptr|::STATE && w[1u64] <= 1u64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
                 (RequestOutcome::Ok { words: |router|::router_state(@comp.pointers, w[1u64]) }),
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
-        }
+        };
+        outcome
     }
+
     machine set_wake(
         comp: @mutable CompositorState,
         c: u64
@@ -1581,6 +1678,7 @@ public machine compositor_request(
         comp.wake[c] = true;
         RequestOutcome::Ok { words: ok_zero() }
     }
+
     machine ptr_source(
         comp: @mutable CompositorState,
         incarnation: u64,
@@ -1589,26 +1687,29 @@ public machine compositor_request(
         reaches none
     {
         let op: u64 = w[0u64];
-        transition {
+        let outcome: RequestOutcome = match {
             op == |ptr|::DEVICE && w[3u64] <= 7u64 && w[4u64] <= 1u64 && w[5u64] == 0u64 ->
                 single_dev(comp, incarnation, u64_to_i64_bits(w[1u64]), u64_to_i64_bits(w[2u64]), w[3u64] as u8, w[4u64] == 1u64),
             op == |ptr|::DEVICE_BATCH -> batch_dev(comp, incarnation, @w),
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
-        }
+        };
+        outcome
     }
+
     machine single_dev(
         comp: @mutable CompositorState,
         incarnation: u64,
         dx: i64,
         dy: i64,
         buttons: u8,
-        reset: bool
+        reset: bool8
     ) -> RequestOutcome
         reaches none
     {
         apply_device_report(comp, incarnation, dx, dy, buttons, reset);
         RequestOutcome::Ok { words: ok_zero() }
     }
+
     machine batch_dev(
         comp: @mutable CompositorState,
         incarnation: u64,
@@ -1622,6 +1723,7 @@ public machine compositor_request(
             |ptr|::BatchOutcome::Valid { batch } -> run_batch(comp, incarnation, batch)
         }
     }
+
     machine run_batch(
         comp: @mutable CompositorState,
         incarnation: u64,
@@ -1634,6 +1736,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::INVALID_ARGUMENT })
         }
     }
+
     machine loop_batch(
         comp: @mutable CompositorState,
         incarnation: u64,
@@ -1645,11 +1748,13 @@ public machine compositor_request(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(n)
     {
-        transition i < n {
+        let outcome: RequestOutcome = match i < n {
             true -> step_batch(comp, incarnation, batch, i, n),
             _ -> (RequestOutcome::Ok { words: ok_zero() })
-        }
+        };
+        outcome
     }
+
     machine step_batch(
         comp: @mutable CompositorState,
         incarnation: u64,
@@ -1665,6 +1770,7 @@ public machine compositor_request(
         apply_device_report(comp, incarnation, rep.dx as i64, rep.dy as i64, rep.buttons, rep.reset);
         loop_batch(comp, incarnation, batch, i + 1u64, n)
     }
+
     machine ptr_app(
         comp: @mutable CompositorState,
         client_link: u64,
@@ -1679,6 +1785,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine check_live_app_ptr(
         comp: @mutable CompositorState,
         c: u64,
@@ -1693,6 +1800,7 @@ public machine compositor_request(
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
         }
     }
+
     machine dispatch_app_ptr(
         comp: @mutable CompositorState,
         c: u64,
@@ -1702,15 +1810,17 @@ public machine compositor_request(
         reaches none
     {
         let op: u64 = w[0u64];
-        transition {
+        let outcome: RequestOutcome = match {
             op == |ptr|::NEXT && w[1u64] == 0u64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 -> next_ev(comp, c),
             op == |ptr|::CAPTURE && w[1u64] <= 1u64 && w[2u64] <= 1u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
                 wrap_status(|router|::router_capture(@mutable comp.pointers, c, w[1u64], w[2u64] == 1u64)),
             op == |ptr|::DRIVE && w[4u64] <= 7u64 && w[5u64] == 0u64 ->
                 wrap_status(|router|::router_drive(@mutable comp.pointers, c, w[1u64], w[2u64], w[3u64], w[4u64] as u8, @comp.clients)),
             _ -> (RequestOutcome::Err { status: |user|::DENIED })
-        }
+        };
+        outcome
     }
+
     machine next_ev(
         comp: @mutable CompositorState,
         c: u64
@@ -1733,14 +1843,16 @@ public machine compositor_request(
         reaches none
     {
         let op: u64 = w[0u64];
-        transition {
+        let outcome: RequestOutcome = match {
             op == |wire|::PLACE && w[1u64] < 3u64 -> do_place(comp, w[1u64], w[2u64], w[3u64], w[4u64], w[5u64], dmg),
             op == |wire|::PIXEL && w[1u64] < comp.width && w[2u64] < comp.height && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 ->
                 (RequestOutcome::Ok { words: ok_token(read_pixel_val as u64) }),
             op == |wire|::STATUS && w[1u64] < 3u64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 -> do_status(comp, w[1u64]),
             _ -> (RequestOutcome::Err { status: |user|::INVALID_ARGUMENT })
-        }
+        };
+        outcome
     }
+
     machine do_place(
         comp: @mutable CompositorState,
         c: u64,
@@ -1754,12 +1866,14 @@ public machine compositor_request(
         reaches none
     {
         let rect: |geometry|::Rect = |geometry|::Rect { x: x, y: y, w: rw, h: rh };
-        transition |geometry|::rect_valid(rect) && rw <= 256u64 && rh <= 256u64 && x <= comp.width && rw <= comp.width - x && y <= comp.height
-                && rh <= comp.height - y {
+        let condition: bool8 = |geometry|::rect_valid(rect) && rw <= 256u64 && rh <= 256u64 && x <= comp.width && rw <= comp.width - x && y <= comp.height
+            && rh <= comp.height - y;
+        transition condition {
             true -> apply_place(comp, c, rect, dmg),
             _ -> (RequestOutcome::Err { status: |user|::INVALID_ARGUMENT })
         }
     }
+
     machine apply_place(
         comp: @mutable CompositorState,
         c: u64,
@@ -1775,6 +1889,7 @@ public machine compositor_request(
             |scene|::StatusOutcome::Ok -> layout_and_ok(comp, dmg)
         }
     }
+
     machine do_status(
         comp: @CompositorState,
         c: u64
@@ -1794,8 +1909,9 @@ public machine compositor_request(
             ]
         }
     }
+
     machine bool_u64(
-        b: bool
+        b: bool8
     ) -> u64
         reaches none
     {
@@ -1804,26 +1920,31 @@ public machine compositor_request(
             _ -> (0u64)
         }
     }
+
     machine wrap_token(
         token_outcome: |hosting|::TokenOutcome
     ) -> RequestOutcome
         reaches none
     {
-        transition token_outcome {
+        let outcome: RequestOutcome = match token_outcome {
             |hosting|::TokenOutcome::Err { code } -> (RequestOutcome::Err { status: code }),
             |hosting|::TokenOutcome::Ok { token } -> (RequestOutcome::Ok { words: ok_token(token) })
-        }
+        };
+        outcome
     }
+
     machine wrap_status(
         scene_status_outcome: |scene|::StatusOutcome
     ) -> RequestOutcome
         reaches none
     {
-        transition scene_status_outcome {
+        let outcome: RequestOutcome = match scene_status_outcome {
             |scene|::StatusOutcome::Err { code } -> (RequestOutcome::Err { status: code }),
             |scene|::StatusOutcome::Ok -> (RequestOutcome::Ok { words: ok_zero() })
-        }
+        };
+        outcome
     }
+
     machine done()
         reaches none
     {

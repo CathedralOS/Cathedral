@@ -32,7 +32,7 @@ public data ExecutionResult [copy] {
     connection: |connection_buffer|::Snapshot;
     outcome: |execution_model|::ExecutionOutcome;
     value: |execution_model|::Slot;
-    has_value: bool;
+    has_value: bool8;
     operand: |execution_model|::Operand;
     steps: u64;
     fault_offset: u64;
@@ -40,6 +40,7 @@ public data ExecutionResult [copy] {
 }
 use frames/external_arguments.omg;
 use fields/connection_buffer.omg;
+
 public machine run_method(
     input: @[u8; 1024],
     length: u64,
@@ -85,7 +86,7 @@ public machine begin_method(
     // Reject an invalid call before staging caller-provided values in the store.
     let placeholders: [|execution_model|::Operand; 7];
     let frame: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, @placeholders, count, size, budget);
-    transition {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match {
         frame.outcome != |execution_model|::ExecutionOutcome::Success -> {
             runtime.frames[0].host_request = frame.frame.host_request;
             frame.outcome
@@ -101,13 +102,15 @@ public machine begin_method(
                 count,
                 size
             );
-            transition prepared.outcome == |execution_model|::ExecutionOutcome::Success {
+            match prepared.outcome == |execution_model|::ExecutionOutcome::Success {
                 false -> prepared.outcome,
                 true -> begin_operands(input, length, unit, space, definitions, method_path, @prepared.operands, count, size, budget, runtime)
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 // Suspend a zero-argument method at an outermost Return(NameString) ending its current block.
 // The caller must resolve the expression in the returned AML scope before
 // using its initializer. This result carries no value or hardware authority.
@@ -117,6 +120,7 @@ public data NamedReturn [copy] {
     name: |model|::Path;
     steps: u64;
 }
+
 public machine run_to_named_return(
     input: @[u8; 1024],
     length: u64,
@@ -129,7 +133,7 @@ public machine run_to_named_return(
 ) -> NamedReturn {
     mutable args: [|execution_model|::Operand; 7];
     let start: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method, @args, 0, size, budget);
-    transition start.outcome == |execution_model|::ExecutionOutcome::Success {
+    let dispatch_result: NamedReturn = match start.outcome == |execution_model|::ExecutionOutcome::Success {
         true -> {
             mutable runtime: |runtime_model|::Runtime;
             runtime.count = 1;
@@ -139,7 +143,7 @@ public machine run_to_named_return(
             let base: u64 = space.space.count;
             runtime.frames[0].namespace_base = base;
             let result: NamedReturn = scan(input, space, definitions, @mutable runtime, budget);
-            let temporary: bool = match result.outcome == |execution_model|::ExecutionOutcome::Success && space.space.count > base {
+            let temporary: bool8 = match result.outcome == |execution_model|::ExecutionOutcome::Success && space.space.count > base {
                 true -> {
                     let found: |model|::Lookup = |execution_names|::execution_lookup(@space.space, result.name, result.scope);
                     found.outcome == |model|::Outcome::Success && found.index >= base
@@ -153,7 +157,8 @@ public machine run_to_named_return(
             }
         },
         false -> failed(start.outcome, 0)
-    }
+    };
+    dispatch_result
 
     machine failed(
         outcome: |execution_model|::ExecutionOutcome,
@@ -166,6 +171,7 @@ public machine run_to_named_return(
             steps: steps
         }
     }
+
     machine scan(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -177,13 +183,13 @@ public machine run_to_named_return(
     {
         let pc: u64 = runtime.frames[0].pc;
         let end: u64 = runtime.frames[0].end;
-        transition {
+        let dispatch_result: NamedReturn = match {
             runtime.outcome != |execution_model|::ExecutionOutcome::Success -> failed(runtime.outcome, runtime.steps),
             runtime.finished -> failed(|execution_model|::ExecutionOutcome::UnsupportedValue, runtime.steps),
             remaining == 0 || runtime.steps >= 1024 -> failed(|execution_model|::ExecutionOutcome::WorkLimit, runtime.steps),
             runtime.count == 1 && !runtime.frames[0].returned && runtime.frames[0].operation_count == 0 && pc < end && end <= runtime.length && end <= 1024 && input[pc] == 0xa4 -> {
                 let path: |model|::PathResult = |names|::namestring(input, end, pc + 1);
-                transition path.outcome == |model|::Outcome::Success && path.value.count > 0 && path.next == end {
+                match path.outcome == |model|::Outcome::Success && path.value.count > 0 && path.next == end {
                     true ->
                         match runtime.locks.count == 0 {
                             false -> failed(|execution_model|::ExecutionOutcome::InvalidState, runtime.steps + 1),
@@ -202,9 +208,11 @@ public machine run_to_named_return(
                 _ = execution_run_turn(input, space, definitions, runtime, 0, 1);
                 scan(input, space, definitions, runtime, remaining - 1)
             }
-        }
+        };
+        dispatch_result
     }
 }
+
 machine execution_entry_frame(
     length: u64,
     unit: u64,
@@ -218,7 +226,7 @@ machine execution_entry_frame(
 ) -> |execution_model|::FrameResult {
     let entries: u64 = space.space.count;
     let objects: u64 = space.space.object_count;
-    transition budget <= 1024 && length <= 1024 && entries <= 32 && objects <= 64 {
+    let dispatch_result: |execution_model|::FrameResult = match budget <= 1024 && length <= 1024 && entries <= 32 && objects <= 64 {
         false -> |execution_model|::FrameResult {
                 outcome: |execution_model|::ExecutionOutcome::Capacity,
                 frame: |frames|::empty_frame()
@@ -235,7 +243,7 @@ machine execution_entry_frame(
                 }
             );
             let index: u64 = found.object;
-            transition found.outcome == |model|::Outcome::Success && index < objects && index < 64 {
+            match found.outcome == |model|::Outcome::Success && index < objects && index < 64 {
                 true -> |frames|::observed_frame(space.space.objects[index].value, index, definitions, arguments, count, size, unit, length),
                 false -> |execution_model|::FrameResult {
                         outcome: |execution_model|::ExecutionOutcome::MissingObject,
@@ -243,34 +251,38 @@ machine execution_entry_frame(
                     }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 // Scope comes from the retained declaration even when called through an alias.
 // Only the profile's protected root _OSI is a native interface query.
 machine native_query(
     space: @|model|::Namespace,
     scope: |model|::Path
-) -> bool {
-    transition space.read_only_count > 0 && scope.absolute && scope.count == 1 && scope.segments[0] == 0x49534f5f {
+) -> bool8 {
+    let dispatch_result: bool8 = match space.read_only_count > 0 && scope.absolute && scope.count == 1 && scope.segments[0] == 0x49534f5f {
         true -> {
             let target: |model|::Lookup = |namespace|::get_in(space, scope);
             target.outcome == |model|::Outcome::Success && target.object < space.read_only_count
         },
         false -> false
-    }
+    };
+    dispatch_result
 }
 
 machine accepts_argument_type(
     store: @|model|::ObjectStore,
     frame: @|execution_model|::Frame
-) -> bool {
-    transition native_query(@store.space, frame.scope) {
+) -> bool8 {
+    let dispatch_result: bool8 = match native_query(@store.space, frame.scope) {
         false -> true,
         true -> {
             let value: |execution_model|::ValueResult = |generic_values|::read_value(store, |generic_values|::binding_operand(frame.arguments[0]));
             value.outcome == |execution_model|::ExecutionOutcome::Success && value.value in |model|::Value::String
         }
-    }
+    };
+    dispatch_result
 }
 
 public machine run_operands(
@@ -301,6 +313,7 @@ public machine run_operands(
     );
     run_started(input, space, definitions, @mutable runtime, size, budget, started)
 }
+
 machine begin_operands(
     input: @[u8; 1024],
     length: u64,
@@ -315,7 +328,7 @@ machine begin_operands(
     runtime: @mutable |runtime_model|::Runtime
 ) -> |execution_model|::ExecutionOutcome {
     let frame: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, arguments, count, size, budget);
-    transition frame.outcome == |execution_model|::ExecutionOutcome::Success {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match frame.outcome == |execution_model|::ExecutionOutcome::Success {
         false -> {
             runtime.frames[0].host_request = frame.frame.host_request;
             frame.outcome
@@ -331,7 +344,7 @@ machine begin_operands(
                 count,
                 |execution_model|::ExecutionOutcome::Success
             );
-            transition {
+            match {
                 admitted != |execution_model|::ExecutionOutcome::Success -> admitted,
                 !accepts_argument_type(space, @frame.frame) -> |execution_model|::ExecutionOutcome::UnsupportedValue,
                 _ -> {
@@ -346,8 +359,10 @@ machine begin_operands(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine run_started(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
@@ -357,14 +372,16 @@ machine run_started(
     budget: u64,
     started: |execution_model|::ExecutionOutcome
 ) -> ExecutionResult {
-    transition started == |execution_model|::ExecutionOutcome::Success {
+    let outcome: ExecutionResult = match started == |execution_model|::ExecutionOutcome::Success {
         false -> admission_result(started, runtime),
         true -> {
             _ = execution_run_scan(input, space, definitions, runtime, 0, budget);
             finish_method_with_source(input, space, runtime, size)
         }
-    }
+    };
+    outcome
 }
+
 public machine admission_failure(
     reason: |execution_model|::ExecutionOutcome
 ) -> ExecutionResult {
@@ -372,6 +389,7 @@ public machine admission_failure(
     result.outcome = reason;
     result
 }
+
 public machine admission_result(
     reason: |execution_model|::ExecutionOutcome,
     runtime: @|runtime_model|::Runtime
@@ -385,29 +403,36 @@ public machine admission_result(
     };
     result
 }
+
 public data FieldFault [copy] {
     request: |field_request|::Request;
     connection: |connection_buffer|::Snapshot;
 }
+
 public machine pending_host(
     runtime: @|runtime_model|::Runtime
 ) -> |execution_model|::HostRequest {
     let count: u64 = runtime.count;
-    let pending: bool = runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedService || runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedSynchronization;
-    match pending && count > 0 && count <= 4 {
+    let pending: bool8 = runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedService || runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedSynchronization;
+    let dispatch_result: |execution_model|::HostRequest = match pending && count > 0 && count <= 4 {
         true -> runtime.frames[count - 1].host_request,
         false -> |execution_model|::HostRequest::None
-    }
+    };
+    dispatch_result
 }
+
 machine pending_field(
     runtime: @|runtime_model|::Runtime
 ) -> |execution_model|::FieldOperand {
     let count: u64 = runtime.count;
-    match runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && count > 0 && count <= 4 {
+    let dispatch_result: |execution_model|::FieldOperand = match runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && count > 0
+            && count <= 4 {
         true -> runtime.frames[count - 1].field_operand,
         false -> |execution_model|::FieldOperand::None
-    }
+    };
+    dispatch_result
 }
+
 public machine capture_field(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -419,6 +444,7 @@ public machine capture_field(
         connection: |connection_buffer|::capture(input, runtime.length, runtime.unit, store, pending)
     }
 }
+
 public machine finish_method_with_source(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -428,6 +454,7 @@ public machine finish_method_with_source(
     let fault: FieldFault = capture_field(input, store, runtime);
     finish(store, runtime, size, fault)
 }
+
 public machine finish_method(
     space: @mutable |model|::ObjectStore,
     runtime: @|runtime_model|::Runtime,
@@ -437,6 +464,7 @@ public machine finish_method(
     fault.request = |field_request|::snapshot(@space.space, pending_field(runtime));
     finish(space, runtime, size, fault)
 }
+
 machine finish(
     space: @mutable |model|::ObjectStore,
     runtime: @|runtime_model|::Runtime,
@@ -462,6 +490,7 @@ machine finish(
         connection: fault.connection
     }
 }
+
 public machine execution_run_scan(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
@@ -480,6 +509,7 @@ public machine execution_run_scan(
         _ -> (runtime.outcome)
     }
 }
+
 machine execution_run_turn(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
@@ -492,6 +522,7 @@ machine execution_run_turn(
         true -> active(input, space, definitions, runtime),
         _ -> (runtime.outcome)
     }
+
     machine active(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -507,6 +538,7 @@ machine execution_run_turn(
         result
     }
 }
+
 machine execution_turn(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
@@ -518,6 +550,7 @@ machine execution_turn(
         true -> index(input, space, definitions, runtime, count - 1),
         _ -> (|execution_model|::ExecutionOutcome::InvalidState)
     }
+
     machine index(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -530,6 +563,7 @@ machine execution_turn(
             _ -> (|execution_model|::ExecutionOutcome::InvalidState)
         }
     }
+
     machine frame(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -546,6 +580,7 @@ machine execution_turn(
             _ -> (|execution_model|::ExecutionOutcome::InvalidState)
         }
     }
+
     machine dispatch(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -566,6 +601,7 @@ machine execution_turn(
             _ -> term(input, space, definitions, runtime, index)
         }
     }
+
     machine block(
         runtime: @mutable |runtime_model|::Runtime,
         index: u64
@@ -575,6 +611,7 @@ machine execution_turn(
         let result: |execution_model|::ExecutionOutcome = |control|::finish_block(@mutable runtime.frames[index]);
         result
     }
+
     machine target(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -587,6 +624,7 @@ machine execution_turn(
         let result: |execution_model|::ExecutionOutcome = |decode_execution|::decode_target(input, space, @mutable runtime.frames[index]);
         result
     }
+
     machine term(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -603,6 +641,7 @@ machine execution_turn(
             false -> |decode_execution|::decode_stored_term(input, space, runtime.unit, @mutable runtime.frames[index])
         }
     }
+
     machine retire(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -614,7 +653,7 @@ machine execution_turn(
     {
         let operation: |execution_model|::Operation = |operands|::current_operation(@runtime.frames[index]);
         let popped: |execution_model|::ExecutionOutcome = |operands|::pop_operation(@mutable runtime.frames[index]);
-        transition operation.opcode == 0x10000 {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match operation.opcode == 0x10000 {
             true -> invoke_frame(runtime, definitions, index, operation, space),
             _ -> {
                 let outcome: |execution_model|::ExecutionOutcome = ordinary(input, space, definitions, runtime, index, operation);
@@ -630,8 +669,10 @@ machine execution_turn(
                 };
                 outcome
             }
-        }
+        };
+        dispatch_result
     }
+
     machine ordinary(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -642,7 +683,7 @@ machine execution_turn(
     ) -> |execution_model|::ExecutionOutcome
         requires index < 4
     {
-        transition {
+        let outcome: |execution_model|::ExecutionOutcome = match {
             operation.opcode == 0x5b23 || operation.opcode == 0x5b27 -> |mutex_operations|::retire(input, space, runtime, index, operation),
             runtime.catalog_service && operation.opcode == 0x5b1f -> {
                 mutable query: |table_requests|::Query;
@@ -664,7 +705,7 @@ machine execution_turn(
             },
             runtime.table_service && operation.opcode == 0x5b20 -> {
                 let block: |table_buffer|::DefinitionBlock = |table_requests|::definition(input, @runtime.frames[index], space, operation.operands[0]);
-                transition block {
+                match block {
                     |table_buffer|::DefinitionBlock::Valid { bytes, length } -> {
                         runtime.table_request = |runtime_model|::TableRequest::Buffer { bytes: bytes, length: length, target: operation.first_target };
                         |execution_model|::ExecutionOutcome::Success
@@ -674,9 +715,11 @@ machine execution_turn(
                 }
             },
             _ -> |retire|::retire_operation(input, space, @mutable runtime.frames[index], operation)
-        }
+        };
+        outcome
     }
 }
+
 machine invoke_frame(
     runtime: @mutable |runtime_model|::Runtime,
     definitions: @[|model|::MethodDefinition; 64],
@@ -688,6 +731,7 @@ machine invoke_frame(
         true -> arguments(runtime, definitions, caller, operation, store),
         _ -> (|execution_model|::ExecutionOutcome::Depth)
     }
+
     machine arguments(
         runtime: @mutable |runtime_model|::Runtime,
         definitions: @[|model|::MethodDefinition; 64],
@@ -716,7 +760,7 @@ machine invoke_frame(
         );
         let index: u64 = runtime.count;
         let namespace_count: u64 = store.space.count;
-        transition {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match {
             started.outcome == |execution_model|::ExecutionOutcome::Success && !accepts_argument_type(store, @started.frame) ->
                 |execution_model|::ExecutionOutcome::UnsupportedValue,
             started.outcome == |execution_model|::ExecutionOutcome::Success && index < 4 -> push(runtime, index, started.frame, namespace_count),
@@ -743,8 +787,10 @@ machine invoke_frame(
                 started.outcome
             },
             _ -> started.outcome
-        }
+        };
+        dispatch_result
     }
+
     machine push(
         runtime: @mutable |runtime_model|::Runtime,
         index: u64,
@@ -759,6 +805,7 @@ machine invoke_frame(
         |execution_model|::ExecutionOutcome::Success
     }
 }
+
 machine complete_frame(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
@@ -768,15 +815,15 @@ machine complete_frame(
     requires index < 4
 {
     let value: |execution_model|::Operand = runtime.frames[index].return_value;
-    let present: bool = runtime.frames[index].has_return_value;
-    let field_identity: bool = index == 0 && present && |field_operands|::identity(space, value);
+    let present: bool8 = runtime.frames[index].has_return_value;
+    let field_identity: bool8 = index == 0 && present && |field_operands|::identity(space, value);
     let released: |execution_model|::ExecutionOutcome = match runtime.frames[index].method_gate {
         |execution_model|::MethodGate::Held { object } -> |private_sync|::release(@mutable runtime.locks, object),
         _ -> |execution_model|::ExecutionOutcome::Success
     };
     |namespace|::retire_created(@mutable space.space, runtime.frames[index].namespace_base);
     runtime.count = index;
-    transition {
+    let outcome: |execution_model|::ExecutionOutcome = match {
         released != |execution_model|::ExecutionOutcome::Success -> released,
         index == 0 && runtime.locks.count != 0 -> |execution_model|::ExecutionOutcome::InvalidState,
         |private_sync|::holds_private(@runtime.locks, runtime.frames[index].private_synchronizers, 0) -> |execution_model|::ExecutionOutcome::InvalidState,
@@ -789,9 +836,9 @@ machine complete_frame(
         },
         _ -> {
             let caller: u64 = index - 1;
-            transition {
+            match {
                 present -> {
-                    let owned: bool = |package_transfer|::owns (@runtime.frames[index], value);
+                    let owned: bool8 = |package_transfer|::owns (@runtime.frames[index], value);
                     let status: |execution_model|::ExecutionOutcome = |field_operands|::contribute(input, space, @mutable runtime.frames[caller], value);
                     match owned && status == |execution_model|::ExecutionOutcome::Success {
                         true -> {
@@ -805,7 +852,8 @@ machine complete_frame(
                 _ -> |execution_model|::ExecutionOutcome::Uninitialized
             }
         }
-    }
+    };
+    outcome
 }
 
 machine execution_admit_arguments(
@@ -826,6 +874,7 @@ machine execution_admit_arguments(
         _ -> (prior)
     }
 }
+
 machine execution_admit_argument(
     input: @[u8; 1024],
     length: u64,
@@ -840,6 +889,7 @@ machine execution_admit_argument(
         true -> inspect(input, length, unit, store, arguments, index),
         _ -> (prior)
     }
+
     machine inspect(
         input: @[u8; 1024],
         length: u64,
@@ -863,11 +913,13 @@ public data ModuleTerm [copy] {
     offset: u64;
     steps: u64;
 }
+
 public machine module_opcode(
     opcode: u64
-) -> bool {
+) -> bool8 {
     opcode == 0xcc || opcode == 0x5b80 || opcode == 0x5b87 || opcode == 0x5b88 || |decode_execution|::name_token(opcode) || (opcode != 0xa4 && |operator_specs|::value_count(opcode) < 255)
 }
+
 public machine run_module_term(
     input: @[u8; 1024],
     length: u64,
@@ -895,7 +947,7 @@ public machine run_module_term(
         budget,
         @mutable runtime
     );
-    transition start != |execution_model|::ExecutionOutcome::Success {
+    let dispatch_result: ModuleTerm = match start != |execution_model|::ExecutionOutcome::Success {
         true -> ModuleTerm { outcome: start, next: at, offset: at, steps: 0 },
         false -> {
             let entries: u64 = space.space.count;
@@ -909,8 +961,10 @@ public machine run_module_term(
             };
             result
         }
-    }
+    };
+    dispatch_result
 }
+
 // Initialize the same statement frame for standalone execution and the table
 // loader. The latter resumes it after installing persistent declarations.
 public machine begin_module_term(
@@ -928,6 +982,7 @@ public machine begin_module_term(
 ) -> |execution_model|::ExecutionOutcome {
     begin_in_context(input, length, unit, space, scope, at, end, locals, size, budget, |execution_model|::DeclarationContext::StandaloneStatement, runtime)
 }
+
 public machine begin_in_context(
     input: @[u8; 1024],
     length: u64,
@@ -943,7 +998,7 @@ public machine begin_in_context(
     runtime: @mutable |runtime_model|::Runtime
 ) -> |execution_model|::ExecutionOutcome {
     let token: |model|::Read = |bytes|::opcode(input, end, at);
-    transition {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match {
         declarations in |execution_model|::DeclarationContext::Method -> |execution_model|::ExecutionOutcome::InvalidState,
         end > length || length > 1024 || at >= end || budget > 1024 || !scope.absolute || scope.parents != 0 || !|names|::path_valid(scope) || space.count > 32 || space.object_count > 64 ->
             |execution_model|::ExecutionOutcome::InvalidState,
@@ -962,8 +1017,10 @@ public machine begin_in_context(
             $runtime = fresh;
             |execution_model|::ExecutionOutcome::Success
         }
-    }
+    };
+    dispatch_result
 }
+
 public machine resume_module_term(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
@@ -972,13 +1029,13 @@ public machine resume_module_term(
     at: u64,
     end: u64,
     remaining: u64,
-    pause_for_loader: bool
+    pause_for_loader: bool8
 ) -> ModuleTerm
     terminates by remaining
 {
     let pc: u64 = runtime.frames[0].pc;
     let fault: u64 = runtime.fault_offset;
-    transition {
+    let dispatch_result: ModuleTerm = match {
         runtime.outcome != |execution_model|::ExecutionOutcome::Success ->
             ModuleTerm {
                 outcome: runtime.outcome,
@@ -1032,7 +1089,8 @@ public machine resume_module_term(
             let result: |execution_model|::ExecutionOutcome = execution_run_turn(input, space, definitions, runtime, 0, 1);
             resume_module_term(input, space, definitions, runtime, at, end, remaining - 1, pause_for_loader)
         }
-    }
+    };
+    dispatch_result
 }
 
 // Namespace declarations in an executed module block require persistent
@@ -1041,7 +1099,7 @@ machine block_statement(
     input: @[u8; 1024],
     end: u64,
     at: u64
-) -> bool {
+) -> bool8 {
     let token: |model|::Read = |bytes|::opcode(input, end, at);
     token.outcome == |model|::Outcome::Success && (module_opcode(token.value) || token.value == 0xa3 || token.value == 0xa5 || token.value == 0x9f)
 }
@@ -1051,9 +1109,9 @@ machine block_statement(
 public machine persistent_declaration(
     input: @[u8; 1024],
     runtime: @|runtime_model|::Runtime
-) -> bool {
+) -> bool8 {
     let frame: @|execution_model|::Frame = @runtime.frames[0];
-    transition runtime.count == 1 && frame.block_count > 0 && frame.operation_count == 0 && frame.pc < frame.end {
+    let dispatch_result: bool8 = match runtime.count == 1 && frame.block_count > 0 && frame.operation_count == 0 && frame.pc < frame.end {
         false -> false,
         true -> {
             let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
@@ -1061,5 +1119,6 @@ public machine persistent_declaration(
             token.outcome == |model|::Outcome::Success && (op == 0x06 || op == 0x08 || op == 0x10 || (op >= 0x5b82 && op <= 0x5b85) || op == 0x14
                 || op == 0x15 || op == 0x5b01 || op == 0x5b02 || op == 0x5b81 || op == 0x5b86)
         }
-    }
+    };
+    dispatch_result
 }

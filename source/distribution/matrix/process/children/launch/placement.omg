@@ -39,6 +39,7 @@ public machine place(
         _ -> failed(gate, context, slot, 9u64, ranged)
     }
 }
+
 machine located(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -52,7 +53,7 @@ machine located(
     blocks?
     terminates?
 {
-    let placed: bool = context.policies[slot].placed;
+    let placed: bool8 = context.policies[slot].placed;
     let rect: |geometry|::Rect = |geometry|::Rect {
         x: context.policies[slot].x,
         y: context.policies[slot].y,
@@ -65,6 +66,7 @@ machine located(
         _ -> blocks? presented(gate, context, requester, incarnation, slot, object)
     }
 }
+
 machine positioned(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -86,6 +88,7 @@ machine positioned(
         _ -> failed(gate, context, slot, 10u64, status)
     }
 }
+
 // Add workspace apps to the catalogue and switch to them; fail the launch if
 // the scene switch cannot start.
 machine presented(
@@ -103,12 +106,14 @@ machine presented(
 {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     blocks? settled_control(gate, context, slot, tick);
-    transition {
+    let outcome: |present_submission|::Submission = match {
         context.retire_after_present[slot] -> failed(gate, context, slot, 11u64, |kernel|::PEER_CLOSED),
         context.desktop && slot >= 1u64 && slot <= 3u64 -> staged(gate, context, slot, object),
         _ -> (|present_submission|::Submission::Answer { words: receipt(context, requester, incarnation, slot) })
-    }
+    };
+    outcome
 }
+
 machine staged(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -124,6 +129,7 @@ machine staged(
         _ -> failed(gate, context, slot, 11u64, status)
     }
 }
+
 machine switching(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -137,6 +143,7 @@ machine switching(
         true -> pending(context),
         _ -> failed(gate, context, slot, 11u64, status)
     }
+
     machine pending(
         context: @mutable |shared_state|::State
     ) -> |present_submission|::Submission {
@@ -144,6 +151,7 @@ machine switching(
         |present_submission|::Submission::Pending
     }
 }
+
 machine failed(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -157,6 +165,7 @@ machine failed(
     let words: [u64; 8] = unplaced(gate, context, slot, stage, status);
     |present_submission|::Submission::Answer { words: words }
 }
+
 // Finish launch after the scene update completes and releases its locks.
 public machine finish(
     gate: @|kernel|::Gate,
@@ -168,11 +177,13 @@ public machine finish(
     let requester: u64 = |bounds|::child_slot(context.launch.requester);
     let incarnation: u64 = context.launch.incarnation;
     let slot: u64 = |bounds|::child_slot(context.launch.slot);
-    transition status == 0u64 {
+    let outcome: [u64; 8] = match status == 0u64 {
         true -> (receipt(context, requester, incarnation, slot)),
         _ -> unplaced(gate, context, slot, 11u64, status)
-    }
+    };
+    outcome
 }
+
 machine unplaced(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -186,6 +197,7 @@ machine unplaced(
     |report|::launch_stage(gate, slot, stage, status);
     error(status)
 }
+
 machine settled_control(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -202,8 +214,10 @@ machine settled_control(
         |time|::Tick::Failed { code } -> done_now()
     }
 }
+
 machine done_now() {
 }
+
 // Record the child task and return a launch receipt to the requester.
 machine receipt(
     context: @mutable |shared_state|::State,
@@ -215,11 +229,13 @@ machine receipt(
 {
     let child: u64 = context.slots[slot].task;
     let recorded: |launches|::Recorded = |launches|::record(@mutable context.observations, requester, incarnation, child);
-    transition recorded {
+    let outcome: [u64; 8] = match recorded {
         |launches|::Recorded::Receipt { value } -> (launched(slot, value)),
         |launches|::Recorded::Refused { code } -> (error(code))
-    }
+    };
+    outcome
 }
+
 machine launched(
     slot: u64,
     receipt: u64
@@ -229,6 +245,7 @@ machine launched(
     words[2] = receipt;
     words
 }
+
 // Assign surface ranks by mode:
 // - Workspace desktop: try counts from preferred down to allotted at the lowest
 //   free base above the background (1) and below the launcher's top ranks.
@@ -250,7 +267,7 @@ machine range_for(
         explicit_profile: context.launch.plan.profiled,
         backed: allowance
     };
-    transition {
+    let outcome: u64 = match {
         context.desktop && allotted != 0u64 -> preferring(context, slot, allotted, |surfaces|::preferred(@demand), allowance),
         context.desktop -> (|kernel|::NO_MEMORY),
         context.login -> (|world_surfaces|::range(@mutable context.world, slot, 0u64, standing)),
@@ -258,7 +275,9 @@ machine range_for(
         slot == 1u64 && standing <= allowance -> (|world_surfaces|::range(@mutable context.world, slot, allowance - standing, standing)),
         slot == 1u64 -> (|kernel|::NO_MEMORY),
         _ -> (|kernel|::DENIED)
-    }
+    };
+    outcome
+
     machine preferring(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -273,6 +292,7 @@ machine range_for(
             |surfaces|::Preference::ExceedsCeiling -> (|kernel|::NO_MEMORY)
         }
     }
+
     machine descending(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -288,6 +308,7 @@ machine range_for(
             _ -> (|kernel|::NO_MEMORY)
         }
     }
+
     machine attempting(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -303,6 +324,7 @@ machine range_for(
             _ -> attempted(context, slot, minimum, count, allowance, status)
         }
     }
+
     machine attempted(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -320,6 +342,7 @@ machine range_for(
             _ -> (status)
         }
     }
+
     machine lowest(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -335,6 +358,7 @@ machine range_for(
             _ -> (|kernel|::NO_MEMORY)
         }
     }
+
     machine tried(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -352,8 +376,10 @@ machine range_for(
         }
     }
 }
+
 // Top surface ranks reserved for the workspace launcher.
 const LAUNCHER_RANKS: u64 = 8u64;
+
 machine error(
     code: u64
 ) -> [u64; 8] {

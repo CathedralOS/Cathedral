@@ -23,10 +23,10 @@ public machine execute(
     scope: @mutable |storage|::Scope,
     f: @mutable Files,
     cmd: |op|::Command,
-    read_only: bool
+    read_only: bool8
 ) -> |op|::Reply {
     mutable out: |application|::Work;
-    transition cmd in |op|::Command::BindStorage {
+    let outcome: |op|::Reply = match cmd in |op|::Command::BindStorage {
         true -> {
             let status: u64 = |binding|::bind(b, scope);
             |replies|::bound(@mutable out, status, scope.realm);
@@ -35,20 +35,22 @@ public machine execute(
         false -> {
             let request: |application|::Request = |application|::Request { command: cmd };
             mutable frame: [u64; 8] = |requests|::encode(@request);
-            transition frame[0] != 0 {
+            match frame[0] != 0 {
                 true -> exchange(b, scope, f, @request, @mutable frame, read_only),
                 false -> (|op|::Reply::Complete)
             }
         }
-    }
+    };
+    outcome
 }
+
 machine exchange(
     b: @mutable |bus|::Bus,
     scope: @|storage|::Scope,
     f: @mutable Files,
     request: @|application|::Request,
     frame: @mutable [u64; 8],
-    read_only: bool
+    read_only: bool8
 ) -> |op|::Reply {
     mutable payload: |loan|::Record;
     match request.command {
@@ -61,7 +63,7 @@ machine exchange(
     let response: [u64; 8] = match |binding|::receive(b, scope, frame, @mutable payload) {
         true -> {
             mutable answer: [u64; 8] = serve(f, frame, @mutable payload, read_only);
-            let sent: bool = match frame[0] == |code|::BULK && answer[0] == 0 {
+            let sent: bool8 = match frame[0] == |code|::BULK && answer[0] == 0 {
                 true -> |bus|::attached(b, @mutable answer, @mutable payload, true),
                 false -> |bus|::reply(b, @mutable answer)
             };
@@ -84,11 +86,11 @@ machine serve(
     f: @mutable Files,
     frame: @[u64; 8],
     payload: @mutable |loan|::Record,
-    read_only: bool
+    read_only: bool8
 ) -> [u64; 8] {
     let action: u64 = frame[0];
     let id: u64 = frame[1];
-    let writing: bool = action == |code|::PUBLISH || action == |code|::COPY;
+    let writing: bool8 = action == |code|::PUBLISH || action == |code|::COPY;
     let realm: u64 = match action == |code|::PUBLISH && id != 0 {
         true -> 0,
         false -> 1
@@ -103,6 +105,7 @@ machine serve(
         _ -> |binding|::failed()
     }
 }
+
 machine list(
     f: @Files,
     after: u64
@@ -123,6 +126,7 @@ machine list(
         after +| 6
     ]
 }
+
 machine existing(
     f: @mutable Files,
     frame: @[u64; 8],
@@ -134,7 +138,7 @@ machine existing(
     let action: u64 = frame[0];
     let current: u64 = f.revisions[i];
     let stored: |op|::Record = f.records[i];
-    transition {
+    let outcome: [u64; 8] = match {
         action == |code|::HEAD -> ([0, i + 1, current, stored.length, 0, 0, 0, 0]),
         current != frame[2] -> |binding|::failed(),
         action == |code|::COPY -> create(f, stored),
@@ -145,23 +149,27 @@ machine existing(
         },
         action == |code|::PUBLISH && current < 0xffffffffffffffffu64 -> save(f, |op|::Record { length: payload.length, bytes: payload.bytes }, i, current +| 1),
         _ -> |binding|::failed()
-    }
+    };
+    outcome
 }
+
 machine create(
     f: @mutable Files,
     record: |op|::Record
 ) -> [u64; 8] {
     let i: u64 = f.count;
-    transition i < 8 {
+    let outcome: [u64; 8] = match i < 8 {
         true -> {
             f.count = i + 1;
-            transition {
+            match {
                 _ -> save(f, record, i, 1)
             }
         },
         false -> |binding|::failed()
-    }
+    };
+    outcome
 }
+
 machine save(
     f: @mutable Files,
     record: |op|::Record,

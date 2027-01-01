@@ -30,7 +30,7 @@ machine capture(
     requires at <= 64
     terminates by 64 - at
 {
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         at >= end -> |model|::Outcome::Success,
         at >= 64 || end > store.space.object_count || store.space.object_count > 64 -> |model|::Outcome::InvalidState,
         _ -> {
@@ -45,12 +45,13 @@ machine capture(
                 },
                 _ -> |model|::Outcome::Success
             };
-            transition status {
+            match status {
                 |model|::Outcome::Success -> capture(input, length, unit, store, wide, at + 1, end),
                 _ -> status
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine capture_named(
@@ -65,15 +66,15 @@ machine capture_named(
     requires member < 64 && id < 64
 {
     let value: |model|::Value = store.space.objects[id].value;
-    let sized: bool = match value {
+    let sized: bool8 = match value {
         |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> bit_length > 32 && bit_length <= 64,
         _ -> false
     };
-    transition value in |model|::Value::BufferField || value in |model|::Value::VariableBufferField {
+    let outcome: |model|::Outcome = match value in |model|::Value::BufferField || value in |model|::Value::VariableBufferField {
         false -> |model|::Outcome::Success,
         true -> {
             let read: |fields|::FieldValueRead = |fields|::read(input, source_length, unit, store, id, |integers|::IntegerSize::FourBytes);
-            transition read {
+            match read {
                 |fields|::FieldValueRead::Failure { reason } -> failure(reason),
                 |fields|::FieldValueRead::Integer { number } -> {
                     store.space.objects[member].value = |model|::Value::Integer { number: number };
@@ -89,8 +90,10 @@ machine capture_named(
                     }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine set_buffer(
     store: @mutable |model|::ObjectStore,
     id: u64,
@@ -104,17 +107,19 @@ machine set_buffer(
         buffer_storage: |model|::BufferStorage::Owned { buffer_owner: id }
     };
 }
+
 machine failure(
     reason: |fields|::FieldReadFailure
 ) -> |model|::Outcome {
-    match reason {
+    let outcome: |model|::Outcome = match reason {
         |fields|::FieldReadFailure::Capacity -> |model|::Outcome::Capacity,
         |fields|::FieldReadFailure::WorkLimit -> |model|::Outcome::WorkLimit,
         |fields|::FieldReadFailure::ReferenceCycle -> |model|::Outcome::ReferenceCycle,
         |fields|::FieldReadFailure::UnsupportedValue -> |model|::Outcome::UnsupportedSyntax,
         |fields|::FieldReadFailure::InvalidState -> |model|::Outcome::InvalidState,
         _ -> |model|::Outcome::BadEncoding
-    }
+    };
+    outcome
 }
 
 // Keep a stable object for each representation. Switching DSDT width never
@@ -129,12 +134,12 @@ machine add_wide(
     requires member < 64
 {
     let i: u64 = wide.count;
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         i >= 64 || store.space.object_count > 62 -> |model|::Outcome::Capacity,
         _ -> {
             let integer: |model|::Read = |namespace|::allocate_mut(@mutable store.space, |model|::Value::Uninitialized);
             let buffer: |model|::Read = |namespace|::allocate_mut(@mutable store.space, |model|::Value::Uninitialized);
-            transition integer.outcome == |model|::Outcome::Success && buffer.outcome == |model|::Outcome::Success && buffer.value < 64 && integer.value < 64 {
+            match integer.outcome == |model|::Outcome::Success && buffer.outcome == |model|::Outcome::Success && buffer.value < 64 && integer.value < 64 {
                 false -> |model|::Outcome::Capacity,
                 true -> {
                     set_buffer(store, buffer.value, length, bytes);
@@ -150,8 +155,10 @@ machine add_wide(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine select(
     store: @mutable |model|::ObjectStore,
     wide: @WideMembers,
@@ -161,26 +168,28 @@ machine select(
     requires at <= 64
     terminates by 64 - at
 {
-    transition {
+    let outcome: |model|::Outcome = match {
         at >= wide.count -> |model|::Outcome::Success,
         at >= 64 || wide.count > 64 -> |model|::Outcome::InvalidState,
         _ -> {
             let item: WideMember = wide.entries[at];
             let status: |model|::Outcome = select_member(store, item, size);
-            transition status {
+            match status {
                 |model|::Outcome::Success -> select(store, wide, size, at + 1),
                 _ -> status
             }
         }
-    }
+    };
+    outcome
 }
+
 machine select_member(
     store: @mutable |model|::ObjectStore,
     item: WideMember,
     size: |integers|::IntegerSize
 ) -> |model|::Outcome {
     let n: u64 = store.space.object_count;
-    transition {
+    let outcome: |model|::Outcome = match {
         n > 64 || item.member >= n || item.integer >= n || item.buffer >= n || item.member >= 64 || item.integer >= 64 || item.buffer >= 64 ->
             |model|::Outcome::InvalidState,
         _ -> {
@@ -197,7 +206,7 @@ machine select_member(
                                 true -> refresh_integer(store, item.integer, item.buffer),
                                 false -> |model|::Outcome::Success
                             };
-                            transition status {
+                            match status {
                                 |model|::Outcome::Success -> {
                                     store.space.objects[item.member].value = |model|::Value::Reference { kind: kind, object_id: target };
                                     status
@@ -210,7 +219,8 @@ machine select_member(
                 _ -> |model|::Outcome::Success
             }
         }
-    }
+    };
+    outcome
 }
 
 machine refresh_integer(
@@ -221,12 +231,13 @@ machine refresh_integer(
     requires integer < 64 && buffer < 64
 {
     let block: |model|::ByteBlock = store.bytes.blocks[buffer];
-    transition block.initialized && block.length > 4 && block.length <= 8 {
+    let outcome: |model|::Outcome = match block.initialized && block.length > 4 && block.length <= 8 {
         true -> {
             let number: |integers|::IntegerResult = |buffer_fields|::field_to_integer(|integers|::IntegerSize::EightBytes, @block.bytes, block.length, 0, 64);
             store.space.objects[integer].value = |model|::Value::Integer { number: number.value };
             |model|::Outcome::Success
         },
         false -> |model|::Outcome::InvalidState
-    }
+    };
+    outcome
 }

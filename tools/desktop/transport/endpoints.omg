@@ -14,7 +14,7 @@ public data Connection {
 
 public machine ready(
     c: @Connection
-) -> bool {
+) -> bool8 {
     c.request_send != 0 && c.request_receive != 0 && c.reply_send != 0 && c.reply_receive != 0
 }
 
@@ -22,19 +22,19 @@ public machine offer(
     k: @mutable |session|::Session,
     c: @mutable Connection,
     provider: u64,
-    second: bool,
+    second: bool8,
     bytes: @[u8],
     tick: u64
-) -> bool {
+) -> bool8 {
     let reply: |session|::SyscallOutcome = |channel|::simple(k, provider, |user|::IPC_HANDLE, 1, 0, tick);
-    let fresh: bool = match second {
+    let fresh: bool8 = match second {
         true -> c.request_send != 0 && c.reply_send == 0 && c.reply_receive == 0,
         false -> c.request_send == 0 && c.request_receive == 0
     };
-    transition reply.ok && fresh {
+    let outcome: bool8 = match reply.ok && fresh {
         true -> {
             let pair: |session|::SyscallOutcome = |channel|::simple(k, provider, |user|::IPC_CREATE, 0, 0, tick);
-            transition pair.ok && pair.copyout_len == 16 {
+            match pair.ok && pair.copyout_len == 16 {
                 true -> {
                     let tx: u64 = |channel|::word(@pair.copyout, 0);
                     let rx: u64 = |channel|::word(@pair.copyout, 8);
@@ -42,7 +42,7 @@ public machine offer(
                         true -> rx,
                         false -> tx
                     };
-                    let out: |session|::SyscallOutcome = |channel|::invoke(k, provider, |user|::IPC_SEND_CAP, reply.value, 0, bytes, right, tick);
+                    let out: |session|::SyscallOutcome = |channel|::invoke (k, provider, |user|::IPC_SEND_CAP, reply.value, 0, bytes, right, tick);
                     match second {
                         true -> {
                             c.reply_send = tx;
@@ -57,7 +57,8 @@ public machine offer(
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
 
 public machine retire(
@@ -65,29 +66,31 @@ public machine retire(
     c: @mutable Connection,
     client: u64,
     tick: u64
-) -> bool {
+) -> bool8 {
     let provider: u64 = client +| 1;
-    let a: bool = close(k, client, c.request_send, tick);
-    let b: bool = close(k, client, c.reply_receive, tick);
-    let d: bool = close(k, provider, c.reply_send, tick);
-    let e: bool = close(k, provider, c.request_receive, tick);
+    let a: bool8 = close(k, client, c.request_send, tick);
+    let b: bool8 = close(k, client, c.reply_receive, tick);
+    let d: bool8 = close(k, provider, c.reply_send, tick);
+    let e: bool8 = close(k, provider, c.request_receive, tick);
     c.request_send = 0;
     c.request_receive = 0;
     c.reply_send = 0;
     c.reply_receive = 0;
     a && b && d && e
+
     machine close(
         k: @mutable |session|::Session,
         slot: u64,
         name: u64,
         tick: u64
-    ) -> bool {
-        transition name == 0 {
+    ) -> bool8 {
+        let outcome: bool8 = match name == 0 {
             true -> (true),
             false -> {
                 let out: |session|::SyscallOutcome = |channel|::simple(k, slot, |user|::IPC_CLOSE, name, 0, tick);
                 out.ok
             }
-        }
+        };
+        outcome
     }
 }

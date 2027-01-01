@@ -19,7 +19,7 @@ const MAX_U64: u64 = 0xffffffffffffffffu64;
 
 public data DeleteReply [copy] {
     case Packet;
-    case PreparedDelete(object: u64, revision: u64, old_parent: u64, crypto_erased: bool);
+    case PreparedDelete(object: u64, revision: u64, old_parent: u64, crypto_erased: bool8);
     case Fatal(error: |db_err|::StoreError);
 }
 
@@ -77,21 +77,24 @@ machine read_u64_key(
 {
     mutable value_bytes: [u8; 8];
     let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, key, @mutable value_bytes[..]);
-    transition record_read_outcome {
+    let outcome: |db_ops|::U64Outcome = match record_read_outcome {
         |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 0u64 }),
         |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> parse_u64(@value_bytes, len)
-    }
+    };
+    outcome
+
     machine parse_u64(
         value_bytes: @[u8; 8],
         record_byte_count: u64
     ) -> |db_ops|::U64Outcome
         reaches none
     {
-        transition record_byte_count == 8u64 {
+        let outcome: |db_ops|::U64Outcome = match record_byte_count == 8u64 {
             true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@value_bytes[..], 0u64) }),
             _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 }
 
@@ -112,22 +115,26 @@ machine lookup_delete_outcome(
     let deletion_outcome_key: [u8; 26] = |db_rec|::delete_outcome_key(root, scope0, scope1, request_id);
     mutable outcome_bytes: [u8; 72];
     let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @deletion_outcome_key[..], @mutable outcome_bytes[..]);
-    transition record_read_outcome {
+    let outcome: DeleteOutcomeLookup = match record_read_outcome {
         |eng|::GetOutcome::NotFound -> (DeleteOutcomeLookup::NotFound),
         |eng|::GetOutcome::Err { error } -> (DeleteOutcomeLookup::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> decode_found(@outcome_bytes, len)
-    }
+    };
+    outcome
+
     machine decode_found(
         outcome_bytes: @[u8; 72],
         record_byte_count: u64
     ) -> DeleteOutcomeLookup
         reaches none
     {
-        transition record_byte_count <= 72u64 {
+        let outcome: DeleteOutcomeLookup = match record_byte_count <= 72u64 {
             true -> wrap_dec(|db_rec|::decode_delete_outcome(@outcome_bytes[0..record_byte_count])),
             _ -> (DeleteOutcomeLookup::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
+
     machine wrap_dec(
         decode_outcome: |db_rec|::DeleteOutcomeDecode
     ) -> DeleteOutcomeLookup
@@ -155,22 +162,26 @@ machine lookup_audit_slot(
     let audit_record_key: [u8; 3] = |db_rec|::delete_audit_key(root, slot);
     mutable audit_record_bytes: [u8; 56];
     let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @audit_record_key[..], @mutable audit_record_bytes[..]);
-    transition record_read_outcome {
+    let outcome: AuditLookup = match record_read_outcome {
         |eng|::GetOutcome::NotFound -> (AuditLookup::NotFound),
         |eng|::GetOutcome::Err { error } -> (AuditLookup::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> decode_found(@audit_record_bytes, len)
-    }
+    };
+    outcome
+
     machine decode_found(
         audit_record_bytes: @[u8; 56],
         record_byte_count: u64
     ) -> AuditLookup
         reaches none
     {
-        transition record_byte_count <= 56u64 {
+        let outcome: AuditLookup = match record_byte_count <= 56u64 {
             true -> wrap_dec(|db_rec|::decode_delete_audit(@audit_record_bytes[0..record_byte_count])),
             _ -> (AuditLookup::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
+
     machine wrap_dec(
         decode_outcome: |db_rec|::DeleteAuditDecode
     ) -> AuditLookup
@@ -276,7 +287,7 @@ machine check_delete_scopes(
         scopes: @[u64; 2],
         target: u64,
         si: u64,
-        inside: bool
+        inside: bool8
     ) -> ScopeCheck
         requires si < 2u64
         reaches none
@@ -356,11 +367,12 @@ machine has_active_pin(
         let pin_record_key: [u8; 3] = |db_rec|::pin_key(root, slot);
         mutable pin_record_bytes: [u8; 64];
         let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @pin_record_key[..], @mutable pin_record_bytes[..]);
-        transition record_read_outcome {
+        let outcome: |db_ops|::BoolOutcome = match record_read_outcome {
             |eng|::GetOutcome::NotFound -> blocks? scan_pin(engine, gate, clock, vol, root, target_id, slot + 1u8),
             |eng|::GetOutcome::Err { error } -> (|db_ops|::BoolOutcome::Err { error: |db_ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> blocks? decode_slot(engine, gate, clock, vol, root, target_id, slot, @pin_record_bytes, len)
-        }
+        };
+        outcome
     }
 
     machine decode_slot(
@@ -379,10 +391,11 @@ machine has_active_pin(
         blocks?
         terminates?
     {
-        transition record_byte_count <= 64u64 {
+        let outcome: |db_ops|::BoolOutcome = match record_byte_count <= 64u64 {
             true -> blocks? inspect_pin(engine, gate, clock, vol, root, target_id, slot, |db_rec|::decode_pin(@pin_record_bytes[0..record_byte_count])),
             _ -> (|db_ops|::BoolOutcome::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 
     machine inspect_pin(
@@ -486,11 +499,12 @@ machine purge_object_events(
     {
         mutable found: |eng_page|::KeyBuf;
         let g: |eng|::GetOutcome = blocks? |eng|::engine_next_key_gte(engine, gate, clock, vol, @cur_key.bytes[0..cur_key.len], @mutable found);
-        transition g {
+        let outcome: |db_ops|::U64Outcome = match g {
             |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: removed }),
             |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> blocks? check_match(engine, gate, clock, vol, root, target_id, found, removed, charged)
-        }
+        };
+        outcome
     }
 
     machine check_match(
@@ -786,12 +800,13 @@ machine write_delete_outcome(
         let outcome_ring_key: [u8; 3] = |db_rec|::delete_ring_key(root, slot);
         mutable ring_record_bytes: [u8; 24];
         let ring_lookup_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @outcome_ring_key[..], @mutable ring_record_bytes[..]);
-        transition ring_lookup_outcome {
+        let outcome: |db_ops|::UnitOutcome = match ring_lookup_outcome {
             |eng|::GetOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: |db_ops|::map_engine_err(error) }),
             |eng|::GetOutcome::NotFound -> blocks? write_ring_seq_rec(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, charged),
             |eng|::GetOutcome::Found { len } ->
                 blocks? decode_old(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, @ring_record_bytes, len, charged)
-        }
+        };
+        outcome
     }
 
     machine decode_old(
@@ -812,7 +827,7 @@ machine write_delete_outcome(
         blocks?
         terminates?
     {
-        transition len <= 24u64 {
+        let outcome: |db_ops|::UnitOutcome = match len <= 24u64 {
             true ->
                 blocks? on_old(
                     engine,
@@ -828,7 +843,8 @@ machine write_delete_outcome(
                     charged
                 ),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 
     machine on_old(
@@ -970,7 +986,7 @@ public machine handle_delete(
 
     machine reply_delete_ok(
         out_pkt: @mutable [u8; 64],
-        legacy: bool,
+        legacy: bool8,
         request_id: u64,
         rec: @|db_rec|::DeleteOutcomeRecord
     ) -> DeleteReply
@@ -980,6 +996,7 @@ public machine handle_delete(
             true -> zero_ok(out_pkt),
             _ -> full_ok(out_pkt, request_id, rec)
         }
+
         machine zero_ok(
             out_pkt: @mutable [u8; 64]
         ) -> DeleteReply
@@ -988,6 +1005,7 @@ public machine handle_delete(
             |reply|::write_reply_words(out_pkt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
             DeleteReply::Packet
         }
+
         machine full_ok(
             out_pkt: @mutable [u8; 64],
             request_id: u64,
@@ -1087,11 +1105,12 @@ public machine handle_delete(
         blocks?
         terminates?
     {
-        transition {
+        let outcome: DeleteReply = match {
             !|del_wire|::is_known_policy(r.argument) -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
             !|del_wire|::is_supported_policy(r.argument) -> set_err(out_pkt, |del_wire|::UNSUPPORTED_POLICY),
             _ -> blocks? begin_tx(engine, gate, clock, vol, root, r, out_pkt)
-        }
+        };
+        outcome
     }
 
     machine abort_reply(
@@ -1120,10 +1139,11 @@ public machine handle_delete(
         terminates?
     {
         let begin_write_outcome: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition begin_write_outcome {
+        let outcome: DeleteReply = match begin_write_outcome {
             |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
             |eng|::TxOutcome::Ok -> blocks? check_head_tx(engine, gate, clock, vol, root, r, out_pkt)
-        }
+        };
+        outcome
     }
 
     machine check_head_tx(
@@ -1312,7 +1332,7 @@ public machine handle_delete(
         root: u8,
         r: @|wire|::Request,
         head: @|db_rec|::Head,
-        pinned: bool,
+        pinned: bool8,
         out_pkt: @mutable [u8; 64]
     ) -> DeleteReply
         reaches none
@@ -1604,7 +1624,7 @@ public machine handle_delete(
     ) -> DeleteReply
         reaches none
     {
-        let legacy: bool = r.argument == 0u64 && r.len == 0u64;
+        let legacy: bool8 = r.argument == 0u64 && r.len == 0u64;
         let ignored: DeleteReply = reply_delete_ok(out_pkt, legacy, r.len, rec);
         DeleteReply::PreparedDelete {
             object: rec.object,
@@ -1726,8 +1746,8 @@ public machine handle_delete_status(
     ) -> DeleteReply
         reaches none
     {
-        let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
-        let same_scope: bool = r.scopes[0u64] == rec.scope0 && r.scopes[1u64] == rec.scope1;
+        let unscoped: bool8 = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+        let same_scope: bool8 = r.scopes[0u64] == rec.scope0 && r.scopes[1u64] == rec.scope1;
         transition unscoped || same_scope {
             true -> emit_audit(out_pkt, rec),
             _ -> set_err(out_pkt, |wire|::MISSING)
@@ -1815,7 +1835,7 @@ public machine handle_delete_status(
     ) -> DeleteReply
         reaches none
     {
-        let mismatch: bool = r.object != 0u64 && (rec.object != r.object || rec.policy != r.argument);
+        let mismatch: bool8 = r.object != 0u64 && (rec.object != r.object || rec.policy != r.argument);
         transition mismatch {
             true -> emit_mismatch(out_pkt, rec),
             _ -> emit_committed(out_pkt, rec)

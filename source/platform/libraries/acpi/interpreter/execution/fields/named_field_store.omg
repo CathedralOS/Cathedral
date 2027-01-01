@@ -13,25 +13,29 @@ use targets/generic_values.omg;
 machine destination(
     store: @|model|::ObjectStore,
     target: |execution|::Target
-) -> bool {
-    match target {
+) -> bool8 {
+    let outcome: bool8 = match target {
         |execution|::Target::Named { object_id } ->
             match object_id < 64 && object_id < store.space.object_count && store.space.object_count <= 64 {
                 true -> is_field(store, object_id) || store.space.objects[object_id].value in |model|::Value::FieldUnit,
                 false -> false
             },
         _ -> false
-    }
+    };
+    outcome
 }
+
 public machine is_field(
     store: @|model|::ObjectStore,
     id: u64
-) -> bool {
-    match id < 64 && id < store.space.object_count && store.space.object_count <= 64 {
+) -> bool8 {
+    let outcome: bool8 = match id < 64 && id < store.space.object_count && store.space.object_count <= 64 {
         true -> store.space.objects[id].value in |model|::Value::BufferField || store.space.objects[id].value in |model|::Value::VariableBufferField,
         false -> false
-    }
+    };
+    outcome
 }
+
 public machine retire(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -40,7 +44,7 @@ public machine retire(
     source: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
     let src: |execution|::ValueResult = |generic_values|::read_value(store, source);
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         src.outcome != |execution|::ExecutionOutcome::Success -> src.outcome,
         src.value in |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
         _ -> {
@@ -48,11 +52,11 @@ public machine retire(
             // writers finish their bounds and encoding checks before committing.
             mutable next: |execution|::Frame = $frame;
             let pushed: |execution|::ExecutionOutcome = |operands|::contribute_operand(@mutable next, source);
-            transition pushed == |execution|::ExecutionOutcome::Success {
+            match pushed == |execution|::ExecutionOutcome::Success {
                 false -> pushed,
                 true -> {
                     let status: |execution|::ExecutionOutcome = write(input, store, frame, id, src);
-                    transition status == |execution|::ExecutionOutcome::Success {
+                    match status == |execution|::ExecutionOutcome::Success {
                         true -> {
                             $frame = next;
                             status
@@ -62,8 +66,10 @@ public machine retire(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine write(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -71,7 +77,7 @@ machine write(
     field: u64,
     src: |execution|::ValueResult
 ) -> |execution|::ExecutionOutcome {
-    transition src.has_object {
+    let dispatch_result: |execution|::ExecutionOutcome = match src.has_object {
         true -> {
             let result: |byte_storage|::ByteResult = |buffer_field_store|::store_value(
                 input,
@@ -100,5 +106,6 @@ machine write(
                 },
                 _ -> |execution|::ExecutionOutcome::UnsupportedValue
             }
-    }
+    };
+    dispatch_result
 }

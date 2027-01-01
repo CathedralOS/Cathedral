@@ -14,11 +14,12 @@ data Choice [copy] {
     case Failure(reason: |exec|::ExecutionOutcome);
     case Install(image: |table_catalog|::Image, target: |exec|::Target, placement: |table_placement|::Placement);
 }
+
 machine resolve(
     state: @|program|::Program,
     request: |runtime_model|::TableRequest
 ) -> Choice {
-    transition request {
+    let outcome: Choice = match request {
         |runtime_model|::TableRequest::Catalog { query } -> from_catalog(state, @query),
         |runtime_model|::TableRequest::Buffer { bytes, length, target } ->
             Choice::Install {
@@ -27,14 +28,16 @@ machine resolve(
                 placement: |table_placement|::at_root()
             },
         |runtime_model|::TableRequest::None -> Choice::Failure { reason: |exec|::ExecutionOutcome::InvalidState }
-    }
+    };
+    outcome
 }
+
 machine from_catalog(
     state: @|program|::Program,
     query: @|table_requests|::Query
 ) -> Choice {
     let found: |table_catalog|::Found = |table_catalog|::find(@state.catalog, query, 0);
-    transition found {
+    let outcome: Choice = match found {
         |table_catalog|::Found::Invalid -> Choice::Failure { reason: |exec|::ExecutionOutcome::InvalidState },
         |table_catalog|::Found::Missing -> Choice::Missing,
         |table_catalog|::Found::Match { index } ->
@@ -42,11 +45,11 @@ machine from_catalog(
                 false -> Choice::Failure { reason: |exec|::ExecutionOutcome::InvalidState },
                 true -> {
                     let image: |table_catalog|::Image = state.catalog.images[index];
-                    transition image.length >= 36 && image.length <= 256 {
+                    match image.length >= 36 && image.length <= 256 {
                         false -> Choice::Failure { reason: |exec|::ExecutionOutcome::InvalidState },
                         true -> {
                             let checked: |exec|::ExecutionOutcome = |table_catalog|::validate(@image.bytes[0..image.length]);
-                            transition checked == |exec|::ExecutionOutcome::Success {
+                            match checked == |exec|::ExecutionOutcome::Success {
                                 false -> Choice::Failure { reason: checked },
                                 true ->
                                     match |table_placement|::select(@state.store.space, query) {
@@ -64,8 +67,10 @@ machine from_catalog(
                     }
                 }
             }
-    }
+    };
+    outcome
 }
+
 machine can_install(
     state: @|program|::Program,
     runtime: @|runtime_model|::Runtime,
@@ -73,11 +78,12 @@ machine can_install(
     length: u64
 ) -> |exec|::ExecutionOutcome {
     let base: u64 = runtime.frames[0].namespace_base;
-    transition {
+    let outcome: |exec|::ExecutionOutcome = match {
         base > state.store.space.count || state.store.space.count > 32 || runtime.count == 0 || runtime.count > 4 || length < 36 || length > 256 ->
             |exec|::ExecutionOutcome::InvalidState,
         |table_sources|::loaded_image(@state.sources, @state.source, @bytes[..], length, 0) -> |exec|::ExecutionOutcome::InvalidTarget,
         state.sources.count >= 16 -> |exec|::ExecutionOutcome::Capacity,
         _ -> |exec|::ExecutionOutcome::Success
-    }
+    };
+    outcome
 }

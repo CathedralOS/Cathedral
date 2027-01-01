@@ -13,17 +13,19 @@ public machine retire(
     operation: |execution|::Operation
 ) -> |execution|::ExecutionOutcome {
     let left: |byte_result|::Prepared = |to_buffer_execution|::prepare(input, store, frame, operation.operands[0]);
-    transition left.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match left.outcome == |execution|::ExecutionOutcome::Success {
         true -> {
             let right: |byte_result|::Prepared = |to_buffer_execution|::prepare(input, store, frame, operation.operands[1]);
-            transition right.outcome == |execution|::ExecutionOutcome::Success {
+            match right.outcome == |execution|::ExecutionOutcome::Success {
                 true -> combined(input, store, frame, operation.first_target, @left, @right),
                 false -> right.outcome
             }
         },
         false -> left.outcome
-    }
+    };
+    dispatch_result
 }
+
 machine combined(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -35,12 +37,12 @@ machine combined(
     mutable first: [u8; 4096];
     mutable second: [u8; 4096];
     mutable output: [u8; 4096];
-    transition left.length <= 256 && right.length <= 256 {
+    let dispatch_result: |execution|::ExecutionOutcome = match left.length <= 256 && right.length <= 256 {
         true -> {
             copy(@left.bytes[..], @mutable first[..], left.length, 0);
             copy(@right.bytes[..], @mutable second[..], right.length, 0);
             let result: |concatenate|::Composition = |concatenate|::compose(@first, left.length, @second, right.length, 256, @mutable output);
-            transition result {
+            match result {
                 |concatenate|::Composition::Composed { length, unsupported } ->
                     match length <= 256 {
                         true -> {
@@ -61,8 +63,10 @@ machine combined(
             }
         },
         false -> |execution|::ExecutionOutcome::Capacity
-    }
+    };
+    dispatch_result
 }
+
 machine copy(
     source: @[u8],
     destination: @mutable [u8],
@@ -72,13 +76,13 @@ machine copy(
     requires count <= source.length && count <= destination.length && index <= count
     terminates by count - index
 {
-    transition index < count {
+    match index < count {
         true -> {
             destination[index] = source[index];
-            transition {
+            match {
                 _ -> copy(source, destination, count, index + 1)
             }
         },
         false -> {}
-    }
+    };
 }

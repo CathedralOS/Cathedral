@@ -48,7 +48,7 @@ public machine idle(
     gate: @|kernel|::Gate,
     clock: u64,
     ticks: u64
-) -> bool
+) -> bool8
     requires ticks <= 0x7FFF_FFFF_FFFF_FFFFu64
     reaches none
     blocks?
@@ -98,6 +98,7 @@ public machine pack_bytes_64(
     mutable out: [u64; 8];
     pack_loop(bytes, @mutable out, 0u64);
     out
+
     machine pack_loop(
         bytes: @[u8; 64],
         out: @mutable [u64; 8],
@@ -112,6 +113,7 @@ public machine pack_bytes_64(
             _ -> done()
         }
     }
+
     machine step(
         bytes: @[u8; 64],
         out: @mutable [u64; 8],
@@ -133,6 +135,7 @@ public machine pack_bytes_64(
         out[frame_word_index] = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64);
         pack_loop(bytes, out, frame_word_index + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -154,6 +157,7 @@ public machine connect_port(
         true -> blocks? open_control(gate, clock, launch, peer),
         _ -> (launch)
     }
+
     machine open_control(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -170,6 +174,7 @@ public machine connect_port(
             |task|::Control::Failed { code } -> (code)
         }
     }
+
     machine do_connect(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -200,6 +205,7 @@ public machine connect_link_pipeline(
         |ipc|::Opened::Ready { channel } -> blocks? do_connect(gate, clock, channel, pipe),
         |ipc|::Opened::Failed { code } -> (code)
     }
+
     machine do_connect(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -232,10 +238,11 @@ public machine try_exchange_timed(
 {
     let payload: [u64; 8] = words_to_payload(@words);
     let sent: u64 = blocks? |conn|::begin_bytes(gate, peer, @payload, 48u64);
-    transition sent == 0u64 {
+    let outcome: ExchangeResult = match sent == 0u64 {
         true -> blocks? finish_words(gate, clock, peer, |time|::after(read_now(gate, clock), timeout)),
         _ -> blocks? failed_retire(gate, peer, sent)
-    }
+    };
+    outcome
 }
 
 public machine try_exchange(
@@ -270,6 +277,7 @@ public machine finish_words(
         |conn|::Reply::Failed { code } -> blocks? failed_retire(gate, peer, code),
         |conn|::Reply::Pending -> blocks? wait_more(gate, clock, peer, deadline, now)
     }
+
     machine on_complete(
         gate: @|kernel|::Gate,
         peer: @mutable |conn|::Peer,
@@ -280,11 +288,13 @@ public machine finish_words(
         blocks?
         terminates?
     {
-        transition notification == 0u64 && frame.bytes == 48u64 {
+        let outcome: ExchangeResult = match notification == 0u64 && frame.bytes == 48u64 {
             true -> (ExchangeResult::Ok { words: payload_to_words(@frame.payload) }),
             _ -> blocks? bad_complete(gate, peer, notification)
-        }
+        };
+        outcome
     }
+
     machine bad_complete(
         gate: @|kernel|::Gate,
         peer: @mutable |conn|::Peer,
@@ -297,6 +307,7 @@ public machine finish_words(
         maybe_drop_n(gate, notification);
         blocks? failed_retire(gate, peer, |kernel|::IO_ERROR)
     }
+
     machine maybe_drop_n(
         gate: @|kernel|::Gate,
         notification: u64
@@ -308,6 +319,7 @@ public machine finish_words(
             _ -> noop()
         }
     }
+
     machine drop_n(
         gate: @|kernel|::Gate,
         notification: u64
@@ -316,10 +328,12 @@ public machine finish_words(
     {
         let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
     }
+
     machine noop()
         reaches none
     {
     }
+
     machine reject_object(
         gate: @|kernel|::Gate,
         peer: @mutable |conn|::Peer,
@@ -332,6 +346,7 @@ public machine finish_words(
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
         blocks? failed_retire(gate, peer, |kernel|::IO_ERROR)
     }
+
     machine reject_endpoint(
         gate: @|kernel|::Gate,
         peer: @mutable |conn|::Peer,
@@ -344,6 +359,7 @@ public machine finish_words(
         let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
         blocks? failed_retire(gate, peer, |kernel|::IO_ERROR)
     }
+
     machine wait_more(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -355,11 +371,13 @@ public machine finish_words(
         blocks?
         terminates?
     {
-        transition |time|::reached(now, deadline) {
+        let condition: bool8 = |time|::reached(now, deadline);
+        transition condition {
             true -> blocks? failed_retire(gate, peer, |kernel|::TIMED_OUT),
             _ -> blocks? do_wait(gate, clock, peer, deadline)
         }
     }
+
     machine do_wait(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -392,10 +410,12 @@ public machine try_call_bytes(
     terminates?
 {
     let sent: u64 = blocks? |conn|::begin_bytes(gate, peer, payload, bytes);
-    transition sent == 0u64 {
+    let outcome: |conn|::Reply = match sent == 0u64 {
         true -> blocks? finish_raw(gate, clock, peer, |time|::after(read_now(gate, clock), timeout)),
         _ -> blocks? raw_fail(gate, peer, sent)
-    }
+    };
+    outcome
+
     machine finish_raw(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -416,6 +436,7 @@ public machine try_call_bytes(
             |conn|::Reply::Object { frame, object } -> (|conn|::Reply::Object { frame: frame, object: object })
         }
     }
+
     machine wait_raw(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -427,11 +448,13 @@ public machine try_call_bytes(
         blocks?
         terminates?
     {
-        transition |time|::reached(now, deadline) {
+        let condition: bool8 = |time|::reached(now, deadline);
+        transition condition {
             true -> blocks? raw_fail(gate, peer, |kernel|::TIMED_OUT),
             _ -> blocks? park_raw(gate, clock, peer, deadline)
         }
     }
+
     machine park_raw(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -448,6 +471,7 @@ public machine try_call_bytes(
             _ -> blocks? raw_fail(gate, peer, w)
         }
     }
+
     machine raw_fail(
         gate: @|kernel|::Gate,
         peer: @mutable |conn|::Peer,
@@ -490,6 +514,7 @@ public machine submit_flood(
         pipe.flood_count >= 4u64 -> (|kernel|::BUSY),
         _ -> blocks? try_send(gate, pipe, words)
     }
+
     machine try_send(
         gate: @|kernel|::Gate,
         pipe: @mutable Pipeline4,
@@ -506,6 +531,7 @@ public machine submit_flood(
             _ -> (|kernel|::IO_ERROR)
         }
     }
+
     machine do_send(
         gate: @|kernel|::Gate,
         pipe: @mutable Pipeline4,
@@ -525,6 +551,7 @@ public machine submit_flood(
             _ -> blocks? on_err(gate, pipe, status)
         }
     }
+
     machine on_sent(
         gate: @|kernel|::Gate,
         pipe: @mutable Pipeline4,
@@ -543,6 +570,7 @@ public machine submit_flood(
             _ -> blocks? on_err(gate, pipe, sig)
         }
     }
+
     machine on_err(
         gate: @|kernel|::Gate,
         pipe: @mutable Pipeline4,
@@ -572,6 +600,7 @@ public machine wait_child_until(
         |task|::Completion::Pending -> blocks? check_time(gate, clock, child, deadline),
         _ -> (child_completion)
     }
+
     machine check_time(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -583,11 +612,13 @@ public machine wait_child_until(
         terminates?
     {
         let now: u64 = read_now(gate, clock);
-        transition |time|::reached(now, deadline) {
+        let condition: bool8 = |time|::reached(now, deadline);
+        transition condition {
             true -> (|task|::Completion::Failed { code: |kernel|::TIMED_OUT }),
             _ -> blocks? step_wait(gate, clock, child, deadline, now)
         }
     }
+
     machine step_wait(
         gate: @|kernel|::Gate,
         clock: u64,

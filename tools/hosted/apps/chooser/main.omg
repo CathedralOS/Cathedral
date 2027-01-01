@@ -1,7 +1,7 @@
 // Replay the installed picker's catalogue through the app command boundary.
 // Stop at the first surface request. Actual image transfer belongs to the guest.
 use {omega}/language/core/authority/process_authority.omg as auth;
-use {system}/console.omg;
+use {system}/console/console.omg;
 use {app}/main.omg as chooser;
 use {app}/operations.omg as op;
 use {app}/state.omg as local_state;
@@ -30,10 +30,10 @@ machine replay(
     crashes? Trap
     terminates?
 {
-    transition fault < |catalogue|::CASES {
+    match fault < |catalogue|::CASES {
         true -> {
             let error: @[u8] = run(fault);
-            transition error.length == 0 {
+            match error.length == 0 {
                 true -> replay(fault + 1),
                 false -> {
                     |console|::Console::write("FAIL: Chooser ");
@@ -45,7 +45,7 @@ machine replay(
             }
         },
         false -> {}
-    }
+    };
 }
 
 machine run(
@@ -54,8 +54,8 @@ machine run(
     mutable picker: |local_state|::State;
     mutable p: |op|::Exchange;
     p.argument = 1;
-    let valid: bool = fault == |catalogue|::VALID;
-    transition {
+    let valid: bool8 = fault == |catalogue|::VALID;
+    let outcome: @[u8] = match {
         !open(@mutable picker, @mutable p) -> "acquisition or storage bind",
         !list(@mutable picker, @mutable p, 0) -> "initial ENTRIES request",
         !deliver(@mutable p, fault) -> "unexpected directory validation result",
@@ -65,22 +65,23 @@ machine run(
         valid && !launch(@mutable picker, @mutable p) -> "User launch or receipt",
         !interaction(@mutable picker, @mutable p, |protocol|::SURFACE_CREATE) || p.frame[1] != 77 -> "expected first surface on display 77",
         _ -> ""
-    }
+    };
+    outcome
 }
 
 machine open(
     s: @mutable |local_state|::State,
     p: @mutable |op|::Exchange
-) -> bool {
-    let interaction_ok: bool = match |chooser|::advance(s, p) {
+) -> bool8 {
+    let interaction_ok: bool8 = match |chooser|::advance(s, p) {
         |op|::Command::AcquireInteraction -> p.frame[0] == 1 && p.frame[1] == 1,
         _ -> false
     };
-    let storage_ok: bool = interaction_ok && match |chooser|::advance(s, p) {
+    let storage_ok: bool8 = interaction_ok && match |chooser|::advance(s, p) {
         |op|::Command::AcquireStorage -> p.frame[0] == 1 && p.frame[1] == 1,
         _ -> false
     };
-    transition storage_ok {
+    let outcome: bool8 = match storage_ok {
         true ->
             match |chooser|::advance(s, p) {
                 |op|::Command::BindStorage -> {
@@ -90,19 +91,21 @@ machine open(
                 _ -> false
             },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine list(
     s: @mutable |local_state|::State,
     p: @mutable |op|::Exchange,
     cursor: u64
-) -> bool {
-    match |chooser|::advance(s, p) {
+) -> bool8 {
+    let outcome: bool8 = match |chooser|::advance(s, p) {
         |op|::Command::Storage ->
             p.frame[0] == |storage|::ENTRIES && p.frame[1] == REALM && p.frame[2] == 0 && p.frame[3] == cursor && p.receive_limit == 4080 && p.payload_bytes == 0,
         _ -> false
-    }
+    };
+    outcome
 }
 
 // Use the installed adapter's ENTRIES validator. A refused page must never
@@ -110,13 +113,13 @@ machine list(
 machine deliver(
     p: @mutable |op|::Exchange,
     fault: u64
-) -> bool {
+) -> bool8 {
     mutable words: [u64; 510];
     |catalogue|::fill(@mutable words, fault);
     let reply: [u64; 8] = |catalogue|::first_reply(fault);
-    let accepted: bool = |entries|::valid(@words, reply[1], p.frame[3], reply[2]);
+    let accepted: bool8 = |entries|::valid(@words, reply[1], p.frame[3], reply[2]);
     p.frame = reply;
-    transition accepted {
+    let outcome: bool8 = match accepted {
         true -> {
             p.payload = words;
             p.payload_bytes = 4080;
@@ -126,54 +129,58 @@ machine deliver(
             p.transport_status = |protocol|::IO_ERROR;
             fault != |catalogue|::VALID
         }
-    }
+    };
+    outcome
 }
 
 machine continuation(
     s: @mutable |local_state|::State,
     p: @mutable |op|::Exchange
-) -> bool {
-    transition list(s, p, 51) {
+) -> bool8 {
+    let outcome: bool8 = match list(s, p, 51) {
         true -> {
             |op|::message(p, 0, 0, 51, 0, 0, 0, 0, 0);
             true
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine clock(
     s: @mutable |local_state|::State,
     p: @mutable |op|::Exchange,
     tick: u64
-) -> bool {
-    match |chooser|::advance(s, p) {
+) -> bool8 {
+    let outcome: bool8 = match |chooser|::advance(s, p) {
         |op|::Command::Clock -> {
             p.transport_status = 0;
             |op|::message(p, tick, 0, 0, 0, 0, 0, 0, 0);
             true
         },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine interaction(
     s: @mutable |local_state|::State,
     p: @mutable |op|::Exchange,
     opcode: u64
-) -> bool {
-    match |chooser|::advance(s, p) {
+) -> bool8 {
+    let outcome: bool8 = match |chooser|::advance(s, p) {
         |op|::Command::Interaction -> p.frame[0] == opcode && p.payload_bytes == 0,
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine poll(
     s: @mutable |local_state|::State,
     p: @mutable |op|::Exchange,
-    enter: bool
-) -> bool {
-    transition interaction(s, p, |protocol|::MATRIX_POLL) {
+    enter: bool8
+) -> bool8 {
+    let outcome: bool8 = match interaction(s, p, |protocol|::MATRIX_POLL) {
         true -> {
             match enter {
                 true -> |op|::message(p, 0, 77, 640, 480, 0, |protocol|::KEY, |protocol|::ENTER, |protocol|::PRESS),
@@ -182,17 +189,18 @@ machine poll(
             true
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine launch(
     s: @mutable |local_state|::State,
     p: @mutable |op|::Exchange
-) -> bool {
-    transition interaction(s, p, LAUNCH) && p.frame[1] == 2 {
+) -> bool8 {
+    let outcome: bool8 = match interaction(s, p, LAUNCH) && p.frame[1] == 2 {
         true -> {
             |op|::message(p, 0, 0, 99, 0, 0, 0, 0, 0);
-            transition clock(s, p, 2) && interaction(s, p, |matrix|::LAUNCH_STATUS) && p.frame[1] == 99 {
+            match clock(s, p, 2) && interaction(s, p, |matrix|::LAUNCH_STATUS) && p.frame[1] == 99 {
                 true -> {
                     |op|::message(p, 0, 1, 0, 0, 0, 0, 0, 0);
                     poll(s, p, false)
@@ -201,5 +209,6 @@ machine launch(
             }
         },
         false -> false
-    }
+    };
+    outcome
 }

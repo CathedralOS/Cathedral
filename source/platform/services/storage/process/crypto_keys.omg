@@ -37,11 +37,12 @@ public machine lookup_ref_key(
     let kk: [u8; 10] = |db_rec|::ref_key_key(root, id);
     mutable kbuf: [u8; 80];
     let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @kk[..], @mutable kbuf[..]);
-    transition g {
+    let outcome: RefKeyLookup = match g {
         |eng|::GetOutcome::NotFound -> (RefKeyLookup::NotFound),
         |eng|::GetOutcome::Err { error } -> (RefKeyLookup::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> decode_found(@kbuf, len, root, id)
-    }
+    };
+    outcome
 
     machine decode_found(
         kbuf: @[u8; 80],
@@ -51,10 +52,11 @@ public machine lookup_ref_key(
     ) -> RefKeyLookup
         reaches none
     {
-        transition len == |db_rec|::REF_KEY_SIZE {
+        let outcome: RefKeyLookup = match len == |db_rec|::REF_KEY_SIZE {
             true -> wrap_dec(|db_rec|::decode_ref_key(@kbuf[0..80], root, id)),
             _ -> (RefKeyLookup::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 
     machine wrap_dec(
@@ -83,11 +85,12 @@ public machine peek_next_object_id(
     let next_object_id_key: [u8; 2] = |db_rec|::next_id_key(root);
     mutable next_object_id_bytes: [u8; 8];
     let lookup_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @next_object_id_key[..], @mutable next_object_id_bytes[..]);
-    transition lookup_outcome {
+    let outcome: |db_ops|::U64Outcome = match lookup_outcome {
         |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 1u64 }),
         |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> parse_next(@next_object_id_bytes, len)
-    }
+    };
+    outcome
 
     machine parse_next(
         next_object_id_bytes: @[u8; 8],
@@ -95,10 +98,11 @@ public machine peek_next_object_id(
     ) -> |db_ops|::U64Outcome
         reaches none
     {
-        transition len == 8u64 {
+        let outcome: |db_ops|::U64Outcome = match len == 8u64 {
             true -> nonzero_or_one(|db_ops|::get_u64_le_slice(@next_object_id_bytes[..], 0u64)),
             _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 
     machine nonzero_or_one(
@@ -127,11 +131,12 @@ public machine peek_next_key_gen(
     let key_sequence_key: [u8; 2] = |db_rec|::key_seq_key(root);
     mutable key_sequence_bytes: [u8; 8];
     let lookup_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @key_sequence_key[..], @mutable key_sequence_bytes[..]);
-    transition lookup_outcome {
+    let outcome: |db_ops|::U64Outcome = match lookup_outcome {
         |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 1u64 }),
         |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> parse_seq(@key_sequence_bytes, len)
-    }
+    };
+    outcome
 
     machine parse_seq(
         key_sequence_bytes: @[u8; 8],
@@ -139,10 +144,11 @@ public machine peek_next_key_gen(
     ) -> |db_ops|::U64Outcome
         reaches none
     {
-        transition len == 8u64 {
+        let outcome: |db_ops|::U64Outcome = match len == 8u64 {
             true -> bump(|db_ops|::get_u64_le_slice(@key_sequence_bytes[..], 0u64)),
             _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 
     machine bump(
@@ -228,11 +234,12 @@ public machine read_scrub_water(
     let zk: [u8; 2] = |db_rec|::scrub_water_key();
     mutable buf: [u8; 8];
     let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @zk[..], @mutable buf[..]);
-    transition g {
+    let outcome: |db_ops|::U64Outcome = match g {
         |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 2u64 }),
         |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> parse_w(@buf, len)
-    }
+    };
+    outcome
 
     machine parse_w(
         buf: @[u8; 8],
@@ -240,10 +247,11 @@ public machine read_scrub_water(
     ) -> |db_ops|::U64Outcome
         reaches none
     {
-        transition len == 8u64 {
+        let outcome: |db_ops|::U64Outcome = match len == 8u64 {
             true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@buf[..], 0u64) }),
             _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 }
 
@@ -328,11 +336,12 @@ public machine rekey_copy_manifest(
     let mk: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_MANIFEST, @src_head.manifest);
     mutable src_m: [u8; 16689];
     let gm: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @mk[..], @mutable src_m[..]);
-    transition gm {
+    let outcome: ManifestDigestOutcome = match gm {
         |eng|::GetOutcome::NotFound -> (ManifestDigestOutcome::Err { error: |db_err|::StoreError::Corrupt }),
         |eng|::GetOutcome::Err { error } -> (ManifestDigestOutcome::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> blocks? dispatch_kind(engine, gate, clock, vol, root, src_head, @src_ctx, @dst_ctx, @src_m, len, charged)
-    }
+    };
+    outcome
 
     machine dispatch_kind(
         engine: @mutable |eng|::Engine,
@@ -560,12 +569,13 @@ public machine rekey_copy_manifest(
         let src_d: [u8; 32] = read_digest(src_m, 17u64 + idx * 32u64);
         let ck: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_CHUNK, @src_d);
         let gc: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ck[..], @mutable chunk_buffer[..]);
-        transition gc {
+        let outcome: |db_ops|::UnitOutcome = match gc {
             |eng|::GetOutcome::NotFound -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: |db_ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } ->
                 blocks? verify_and_put(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, @src_d, len, chunk_buffer, scratch, charged)
-        }
+        };
+        outcome
     }
 
     machine verify_and_put(
@@ -639,7 +649,8 @@ public machine rekey_copy_manifest(
         terminates?
     {
         let got_d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @chunk_buffer[0..clen]);
-        transition |db_rec|::digest_equal(@got_d, src_d) {
+        let condition: bool8 = |db_rec|::digest_equal(@got_d, src_d);
+        transition condition {
             true -> blocks? crypt_and_store_chunk(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, clen, chunk_buffer, scratch, charged),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
         }
@@ -846,10 +857,11 @@ public machine read_tick_or_zero(
 ) -> u64
     reaches none
 {
-    transition |time|::read(gate, clock) {
+    let outcome: u64 = match |time|::read(gate, clock) {
         |time|::Tick::Read { value } -> (value),
         _ -> (0u64)
-    }
+    };
+    outcome
 }
 
 // Place a copied object inside an active write transaction. If the source

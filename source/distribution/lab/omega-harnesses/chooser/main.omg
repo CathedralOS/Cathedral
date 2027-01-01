@@ -17,7 +17,7 @@ use {support}/common.omg;
 const SUITE: u64 = 2u64;
 
 data State {
-    storage_server_active: bool;
+    storage_server_active: bool8;
     pages: u64;
     polls: u64;
     images: u64;
@@ -40,6 +40,7 @@ public ChooserProvider satisfies |entry|::Program {
             true -> blocks? round(gate, clock, 0u64),
             _ -> (1u64)
         }
+
         machine round(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -54,6 +55,7 @@ public ChooserProvider satisfies |entry|::Program {
                 _ -> finish(gate)
             }
         }
+
         machine run_one(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -67,12 +69,14 @@ public ChooserProvider satisfies |entry|::Program {
             let initial_budget: |common|::Budgets = |common|::snapshot_budgets(gate);
             let exercise_status: u64 = blocks? exercise(gate, clock, fault);
             let final_budget: |common|::Budgets = |common|::snapshot_budgets(gate);
-            transition {
+            let outcome: u64 = match {
                 exercise_status != 0u64 -> (|common|::fail_code(gate, SUITE, exercise_status, fault, exercise_status)),
                 !|common|::budgets_equal(@initial_budget, @final_budget) -> (|common|::fail_code(gate, SUITE, 2u64, fault, 2u64)),
                 _ -> blocks? round(gate, clock, fault + 1u64)
-            }
+            };
+            outcome
         }
+
         machine finish(
             gate: @|kernel|::Gate
         ) -> u64
@@ -130,13 +134,15 @@ machine loop_step(
         false,
         0u64
     );
-    transition server_event {
+    let outcome: u64 = match server_event {
         |common|::MuxEvent::Client0 { frame } -> blocks? handle_control_request(gate, clock, fault, owner, child, storage_server, scenario_state, frame),
         |common|::MuxEvent::Client1 { frame } -> blocks? handle_storage_request(gate, clock, fault, owner, child, storage_server, scenario_state, frame),
         |common|::MuxEvent::Failed1 { code } -> blocks? handle_storage_disconnect(gate, clock, fault, owner, child, storage_server, scenario_state, code),
         |common|::MuxEvent::Failed0 { code } -> (|common|::fail_code(gate, SUITE, 22u64, code, 22u64)),
         _ -> (23u64)
-    }
+    };
+    outcome
+
     machine handle_storage_disconnect(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -151,10 +157,12 @@ machine loop_step(
         blocks?
         terminates?
     {
-        transition fault != |catalogue|::VALID {
+        let outcome: u64 = match fault != |catalogue|::VALID {
             true -> blocks? drop_s1(gate, clock, fault, owner, child, storage_server, scenario_state),
             _ -> (|common|::fail_code(gate, SUITE, 24u64, code, 24u64))
-        }
+        };
+        outcome
+
         machine drop_s1(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -190,7 +198,7 @@ machine handle_control_request(
     terminates?
 {
     let words: [u64; 8] = frame.payload;
-    transition {
+    let outcome: u64 = match {
         frame.bytes != 64u64 -> (25u64),
         words[0u64] == |services|::ACQUIRE -> blocks? reply_acquire(gate, clock, fault, owner, child, storage_server, scenario_state, @words),
         words[0u64] == |matrix|::POLL -> blocks? handle_poll(gate, clock, fault, owner, child, storage_server, scenario_state),
@@ -220,7 +228,9 @@ machine handle_control_request(
         words[0u64] == |matrix|::PRESENT_RECTS || words[0u64] == |matrix|::PAINT ->
             blocks? reply_plain(gate, clock, fault, owner, child, storage_server, scenario_state, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
         _ -> (|common|::fail_code(gate, SUITE, 26u64, words[0u64], 26u64))
-    }
+    };
+    outcome
+
     machine reply_plain(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -241,6 +251,7 @@ machine handle_control_request(
             _ -> (27u64)
         }
     }
+
     machine reply_acquire(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -261,6 +272,7 @@ machine handle_control_request(
             _ -> (29u64)
         }
     }
+
     machine handle_poll(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -279,6 +291,7 @@ machine handle_control_request(
             true -> check_done(fault, scenario_state.launches, scenario_state.pages),
             _ -> blocks? send_poll(gate, clock, fault, owner, child, storage_server, scenario_state)
         }
+
         machine check_done(
             fault: u64,
             launches: u64,
@@ -291,14 +304,16 @@ machine handle_control_request(
                 _ -> (31u64)
             }
         }
+
         machine bool_u64(
-            b: bool
+            b: bool8
         ) -> u64 {
             transition b {
                 true -> (1u64),
                 _ -> (0u64)
             }
         }
+
         machine exp_pages_for(
             fault: u64
         ) -> u64 {
@@ -307,6 +322,7 @@ machine handle_control_request(
                 _ -> (1u64)
             }
         }
+
         machine send_poll(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -328,6 +344,7 @@ machine handle_control_request(
             }
         }
     }
+
     machine handle_launch(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -346,6 +363,7 @@ machine handle_control_request(
             true -> blocks? ok_launch(gate, clock, fault, owner, child, storage_server, scenario_state),
             _ -> (32u64)
         }
+
         machine ok_launch(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -363,6 +381,7 @@ machine handle_control_request(
             blocks? reply_plain(gate, clock, fault, owner, child, storage_server, scenario_state, [0u64, 0u64, 99u64, 0u64, 0u64, 0u64, 0u64, 0u64])
         }
     }
+
     machine handle_surface(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -380,6 +399,7 @@ machine handle_control_request(
         let sid: u64 = scenario_state.surfaces;
         blocks? reply_plain(gate, clock, fault, owner, child, storage_server, scenario_state, [0u64, sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
     }
+
     machine handle_image(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -402,6 +422,7 @@ machine handle_control_request(
             true -> blocks? check_img(gate, clock, fault, owner, child, storage_server, scenario_state, obj, w * h * 4u64),
             _ -> (33u64)
         }
+
         machine check_img(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -417,8 +438,8 @@ machine handle_control_request(
             blocks?
             terminates?
         {
-            let valid_bytes: bool = extent > 4080u64 && extent <= 65536u64 && (blocks? |common|::object_nonzero_then_zero(gate, obj, extent));
-            let loss_ok: bool = blocks? query_zero(gate, clock, owner, |matrix|::LOSS);
+            let valid_bytes: bool8 = extent > 4080u64 && extent <= 65536u64 && (blocks? |common|::object_nonzero_then_zero(gate, obj, extent));
+            let loss_ok: bool8 = blocks? query_zero(gate, clock, owner, |matrix|::LOSS);
             transition valid_bytes && loss_ok {
                 true -> blocks? reply_plain(gate, clock, fault, owner, child, storage_server, scenario_state, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
                 _ -> (34u64)
@@ -448,6 +469,7 @@ machine handle_storage_request(
         true -> blocks? dispatch(gate, clock, fault, owner, child, storage_server, scenario_state, @words),
         _ -> (35u64)
     }
+
     machine dispatch(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -467,6 +489,7 @@ machine handle_storage_request(
             _ -> blocks? check_entries(gate, clock, fault, owner, child, storage_server, scenario_state, words)
         }
     }
+
     machine reply_info(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -487,6 +510,7 @@ machine handle_storage_request(
             _ -> (36u64)
         }
     }
+
     machine check_entries(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -508,6 +532,7 @@ machine handle_storage_request(
             _ -> (37u64)
         }
     }
+
     machine serve_entries(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -528,6 +553,7 @@ machine handle_storage_request(
             _ -> blocks? second_page(gate, clock, fault, owner, child, storage_server, scenario_state, cursor)
         }
     }
+
     machine first_page(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -542,12 +568,13 @@ machine handle_storage_request(
         blocks?
         terminates?
     {
-        let q1: bool = blocks? query_zero(gate, clock, owner, |matrix|::LOSS);
-        let q2: bool = blocks? query_zero(gate, clock, owner, |matrix|::HEALTH);
+        let q1: bool8 = blocks? query_zero(gate, clock, owner, |matrix|::LOSS);
+        let q2: bool8 = blocks? query_zero(gate, clock, owner, |matrix|::HEALTH);
         transition cursor == 0u64 && q1 && q2 {
             true -> blocks? send_page(gate, clock, fault, owner, child, storage_server, scenario_state),
             _ -> (38u64)
         }
+
         machine send_page(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -567,6 +594,7 @@ machine handle_storage_request(
                 _ -> (39u64)
             }
         }
+
         machine reply_page(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -591,6 +619,7 @@ machine handle_storage_request(
             }
         }
     }
+
     machine second_page(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -609,6 +638,7 @@ machine handle_storage_request(
             true -> blocks? send_eof(gate, clock, fault, owner, child, storage_server, scenario_state),
             _ -> (41u64)
         }
+
         machine send_eof(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -637,7 +667,7 @@ machine query_zero(
     clock: u64,
     owner: @mutable |conn_main|::Peer,
     op: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -645,9 +675,10 @@ machine query_zero(
     let request_words: [u64; 8] = [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
     let zeros: [u64; 8];
     let call_reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @request_words, 0u64, 600u64);
-    transition call_reply {
+    let outcome: bool8 = match call_reply {
         |conn_call|::CallReply::Received { frame, notification } ->
             (notification == 0u64 && frame.bytes == 64u64 && |common|::words_equal(@frame.payload, @zeros)),
         _ -> (false)
-    }
+    };
+    outcome
 }

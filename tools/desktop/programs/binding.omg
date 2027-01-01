@@ -14,20 +14,21 @@ public machine bind(
     scope: @mutable |storage|::Scope
 ) -> u64 {
     mutable frame: [u64; 8] = |storage|::bind_request(b.tick);
-    transition |bus|::begin(b, @mutable frame, true) {
+    let outcome: u64 = match |bus|::begin(b, @mutable frame, true) {
         true -> {
             let provider: u64 = b.kernel.scheduler.current;
             frame = match frame[0] == |matrix|::STORAGE_INFO && !|time|::reached(b.tick, frame[7]) {
                 true -> [0, provider, 1, 0, 0, 0, 0, 0],
                 false -> denied()
             };
-            transition |bus|::reply(b, @mutable frame) {
+            match |bus|::reply(b, @mutable frame) {
                 true -> |storage|::bound(scope, frame),
                 false -> (|protocol|::IO_ERROR)
             }
         },
         false -> (|protocol|::IO_ERROR)
-    }
+    };
+    outcome
 }
 
 // On success control is with the provider, which must always reply.
@@ -37,9 +38,9 @@ public machine receive(
     scope: @|storage|::Scope,
     frame: @mutable [u64; 8],
     data_record: @mutable |loan|::Record
-) -> bool {
+) -> bool8 {
     let status: u64 = |storage|::request(scope, frame, b.tick);
-    let sent: bool = match {
+    let sent: bool8 = match {
         status != 0 -> false,
         data_record.length != 0 -> |bus|::attached(b, frame, data_record, false),
         _ -> |bus|::begin(b, frame, true)
@@ -52,11 +53,11 @@ public machine receive(
 public machine delivered(
     b: @|bus|::Bus,
     frame: @mutable [u64; 8],
-    sent: bool
-) -> bool {
-    transition sent {
+    sent: bool8
+) -> bool8 {
+    let outcome: bool8 = match sent {
         true -> {
-            let bound: bool = (frame[0] >> 16) == b.kernel.scheduler.current && (|wire|::decode(frame) in |operations|::Message::Storage);
+            let bound: bool8 = (frame[0] >> 16) == b.kernel.scheduler.current && (|wire|::decode(frame) in |operations|::Message::Storage);
             frame[0] = match bound && !|time|::reached(b.tick, frame[7]) {
                 true -> frame[0] & 255,
                 false -> 0
@@ -64,12 +65,15 @@ public machine delivered(
             true
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 public machine denied(
 ) -> [u64; 8] {
     [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0]
 }
+
 public machine failed(
 ) -> [u64; 8] {
     [|protocol|::IO_ERROR, 0, 0, 0, 0, 0, 0, 0]

@@ -10,6 +10,7 @@ public data Visit [copy] {
     case End;
     case Failure(reason: |model|::Outcome);
 }
+
 public machine begin(
     space: @|model|::Namespace
 ) -> Visit {
@@ -21,15 +22,16 @@ public machine begin(
         _ -> Visit::Level { index: found.index, path: root }
     }
 }
+
 public machine advance(
     space: @|model|::Namespace,
     previous: Visit,
-    descend: bool
+    descend: bool8
 ) -> Visit {
-    transition previous {
+    let dispatch_result: Visit = match previous {
         Visit::Level { index, path } -> {
             let found: |model|::Lookup = |namespace|::level($space, path);
-            transition {
+            match {
                 space.count > 32 || space.object_count > 64 || found.outcome != |model|::Outcome::Success || found.index != index ->
                     Visit::Failure { reason: |model|::Outcome::InvalidState },
                 !descend && path.count == 0 -> Visit::End,
@@ -37,28 +39,30 @@ public machine advance(
             }
         },
         _ -> previous
-    }
+    };
+    dispatch_result
 }
+
 machine scan(
     space: @|model|::Namespace,
     previous: |model|::Path,
-    descend: bool,
+    descend: bool8,
     at: u64,
     best: Visit
 ) -> Visit
     requires at <= 32
     terminates by 32 - at
 {
-    transition at < space.count && at < 32 {
+    let outcome: Visit = match at < space.count && at < 32 {
         false -> best,
         true -> {
             let entry: |model|::Entry = space.entries[at];
-            transition {
+            match {
                 !entry.has_level -> scan(space, previous, descend, at + 1, best),
                 !entry.path.absolute || !|names|::path_valid(entry.path) -> Visit::Failure { reason: |model|::Outcome::InvalidName },
                 _ -> {
                     let order: Order = compare(previous, entry.path, 0);
-                    let eligible: bool = order == Order::Before || (descend && order == Order::Parent);
+                    let eligible: bool8 = order == Order::Before || (descend && order == Order::Parent);
                     let next: Visit = match eligible {
                         true -> earlier(best, at, entry.path),
                         false -> best
@@ -67,24 +71,27 @@ machine scan(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine earlier(
     best: Visit,
     candidate_index: u64,
     candidate: |model|::Path
 ) -> Visit {
-    let take: bool = match best {
+    let take: bool8 = match best {
         Visit::Level { index, path } -> {
             let order: Order = compare(candidate, path, 0);
             order == Order::Before || order == Order::Parent
         },
         _ -> true
     };
-    match take {
+    let outcome: Visit = match take {
         true -> Visit::Level { index: candidate_index, path: candidate },
         false -> best
-    }
+    };
+    outcome
 }
 
 data Order [copy] {
@@ -93,6 +100,7 @@ data Order [copy] {
     case Equal;
     case After;
 }
+
 machine compare(
     a: |model|::Path,
     b: |model|::Path,
@@ -101,21 +109,23 @@ machine compare(
     requires at <= 16
     terminates by 16 - at
 {
-    transition {
+    let outcome: Order = match {
         at >= a.count && at < b.count -> Order::Parent,
         at >= a.count && at >= b.count -> Order::Equal,
         at >= b.count || at >= 16 -> Order::After,
         _ -> {
             let left: u32 = lexical(a.segments[at]);
             let right: u32 = lexical(b.segments[at]);
-            transition {
+            match {
                 left < right -> Order::Before,
                 left > right -> Order::After,
                 _ -> compare(a, b, at + 1)
             }
         }
-    }
+    };
+    outcome
 }
+
 // NameSeg is ordered by the four wire bytes, most significant comparison first.
 machine lexical(
     segment: u32

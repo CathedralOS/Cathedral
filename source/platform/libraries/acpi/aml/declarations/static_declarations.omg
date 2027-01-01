@@ -12,7 +12,7 @@ use encoding/opcodes.omg;
 data Level [copy] {
     scope: |model|::Path;
     end: u64;
-    externals_only: bool;
+    externals_only: bool8;
 }
 data Cursor [copy] {
     level: [Level; 16];
@@ -21,9 +21,9 @@ data Cursor [copy] {
     remaining: u64;
     alias_scope: |model|::Path;
     wanted: u64;
-    whole: bool;
-    seen: bool;
-    found: bool;
+    whole: bool8;
+    seen: bool8;
+    found: bool8;
     start: u64;
     end: u64;
 }
@@ -106,7 +106,7 @@ machine find(
     target: |model|::Path,
     fuel: u64,
     wanted: u64,
-    whole: bool
+    whole: bool8
 ) -> |model|::Envelope {
     let result: Located = locate(input, start, end, target, fuel, wanted, whole);
     result.span
@@ -118,6 +118,7 @@ public data Located [copy] {
     alias_scope: |model|::Path;
     remaining: u64;
 }
+
 public machine locate_binding(
     input: @[u8],
     start: u64,
@@ -127,6 +128,7 @@ public machine locate_binding(
 ) -> Located {
     locate(input, start, end, target, fuel, 0, true)
 }
+
 machine locate(
     input: @[u8],
     start: u64,
@@ -134,7 +136,7 @@ machine locate(
     target: |model|::Path,
     fuel: u64,
     wanted: u64,
-    whole: bool
+    whole: bool8
 ) -> Located {
     mutable cursor: Cursor;
     cursor.alias_scope = |names|::root();
@@ -168,7 +170,7 @@ machine walk(
 {
     cursor.remaining = fuel;
     let n: u64 = cursor.count;
-    transition {
+    let dispatch_result: |model|::Envelope = match {
         n == 0 && cursor.found -> |model|::Envelope {
                 outcome: |model|::Outcome::Success,
                 body: cursor.start,
@@ -181,12 +183,13 @@ machine walk(
         _ -> {
             let current: Level = cursor.level[n - 1];
             let status: |model|::Outcome = step(input, cursor, current, target);
-            transition status == |model|::Outcome::Success {
+            match status == |model|::Outcome::Success {
                 true -> walk(input, cursor, target, fuel - 1),
                 false -> failed(status, cursor.pc)
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine step(
@@ -195,7 +198,7 @@ machine step(
     current: Level,
     target: |model|::Path
 ) -> |model|::Outcome {
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         cursor.pc == current.end && cursor.count > 0 -> {
             cursor.count = cursor.count - 1;
             |model|::Outcome::Success
@@ -203,7 +206,7 @@ machine step(
         cursor.pc >= current.end -> |model|::Outcome::BadEncoding,
         _ -> {
             let op: |model|::Read = |bytes|::opcode_slice(input, current.end, cursor.pc);
-            transition {
+            match {
                 op.outcome != |model|::Outcome::Success -> op.outcome,
                 op.value == |opcodes|::OP_External as u64 -> external(input, cursor, current, op.next),
                 current.externals_only -> |model|::Outcome::UnsupportedSyntax,
@@ -221,7 +224,8 @@ machine step(
                 _ -> |model|::Outcome::UnsupportedSyntax
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 // The scanner needs the namespace binding and the end of the declaration.
@@ -234,7 +238,7 @@ machine buffer_field(
     target: |model|::Path
 ) -> |model|::Outcome {
     let source: |model|::ValueRead = |static_data|::field_source(input, current.end, op.next, 0, current.scope);
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         source.outcome != |model|::Outcome::Success -> source.outcome,
         _ -> {
             let index: |model|::Read = |static_data|::integer(input, current.end, source.next);
@@ -242,10 +246,10 @@ machine buffer_field(
                 true -> |static_data|::integer(input, current.end, index.next),
                 false -> index
             };
-            transition last.outcome {
+            match last.outcome {
                 |model|::Outcome::Success -> {
                     let field: |model|::PathResult = |names|::declared(input, current.end, last.next, current.scope);
-                    transition field.outcome {
+                    match field.outcome {
                         |model|::Outcome::Success -> remember(cursor, field.value, target, op.value, op.next, field.next),
                         _ -> field.outcome
                     }
@@ -253,7 +257,8 @@ machine buffer_field(
                 _ -> last.outcome
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 // iASL puts External metadata inside a module-level If (Zero). Walk only
@@ -279,13 +284,13 @@ machine external(
 ) -> |model|::Outcome {
     let name: |model|::PathResult = |names|::namestring_slice(input, current.end, at);
     let path: |model|::PathResult = |names|::resolve(name.value, current.scope);
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         name.outcome != |model|::Outcome::Success -> name.outcome,
         name.value.count == 0 -> |model|::Outcome::InvalidName,
         path.outcome != |model|::Outcome::Success -> path.outcome,
         _ -> {
             let fields: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 2);
-            transition {
+            match {
                 fields.outcome != |model|::Outcome::Success -> fields.outcome,
                 !|external_metadata|::valid(fields.value & 255, fields.value >> 8) -> |model|::Outcome::BadEncoding,
                 _ -> {
@@ -294,7 +299,8 @@ machine external(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine packaged(
@@ -305,12 +311,12 @@ machine packaged(
     target: |model|::Path
 ) -> |model|::Outcome {
     let pkg: |model|::Envelope = |bytes|::envelope_slice(input, current.end, op.next);
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         pkg.outcome != |model|::Outcome::Success -> pkg.outcome,
         op.value == |opcodes|::OP_Field as u64 || op.value == |opcodes|::OP_IndexField as u64 || op.value == |opcodes|::OP_BankField as u64 -> {
             let field_start: u64 = cursor.pc;
             let member: |model|::Outcome = |static_fields|::member(input, field_start, pkg.end, current.scope, target);
-            transition member {
+            match member {
                 |model|::Outcome::Success -> remember(cursor, target, target, op.value, field_start, pkg.end),
                 |model|::Outcome::MissingObject -> {
                     cursor.pc = pkg.end;
@@ -322,7 +328,7 @@ machine packaged(
         _ -> {
             let name: |model|::PathResult = |names|::namestring_slice(input, pkg.end, pkg.body);
             let scope: |model|::PathResult = |names|::resolve(name.value, current.scope);
-            transition {
+            match {
                 name.outcome != |model|::Outcome::Success -> name.outcome,
                 name.value.count == 0 && op.value != 0x10 -> |model|::Outcome::InvalidName,
                 scope.outcome != |model|::Outcome::Success -> scope.outcome,
@@ -337,7 +343,7 @@ machine packaged(
                         false -> 3
                     };
                     let prefix: |model|::Read = |bytes|::read_le_slice(input, pkg.end, name.next, size);
-                    transition prefix.outcome == |model|::Outcome::Success {
+                    match prefix.outcome == |model|::Outcome::Success {
                         true -> enter_named(cursor, scope.value, target, op.value, prefix.next, pkg.end),
                         false -> prefix.outcome
                     }
@@ -347,7 +353,8 @@ machine packaged(
                 _ -> enter(cursor, scope.value, name.next, pkg.end, false)
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 // Named containers introduce namespace entries. Reopening a Scope does not.
@@ -371,10 +378,10 @@ machine enter(
     scope: |model|::Path,
     at: u64,
     end: u64,
-    externals_only: bool
+    externals_only: bool8
 ) -> |model|::Outcome {
     let n: u64 = cursor.count;
-    transition {
+    let outcome: |model|::Outcome = match {
         n >= 16 -> |model|::Outcome::Depth,
         _ -> {
             cursor.level[n] = Level { scope: scope, end: end, externals_only: externals_only };
@@ -382,7 +389,8 @@ machine enter(
             cursor.pc = at;
             |model|::Outcome::Success
         }
-    }
+    };
+    outcome
 }
 
 machine remember(
@@ -395,7 +403,7 @@ machine remember(
 ) -> |model|::Outcome {
     let term: u64 = cursor.pc;
     cursor.pc = end;
-    transition {
+    let outcome: |model|::Outcome = match {
         !|names|::path_equal(path, target) -> |model|::Outcome::Success,
         cursor.seen -> |model|::Outcome::NameCollision,
         _ -> {
@@ -408,7 +416,8 @@ machine remember(
             cursor.end = end;
             |model|::Outcome::Success
         }
-    }
+    };
+    outcome
 }
 
 // The alias destination is declared relative to this scope. Its source is a
@@ -421,13 +430,13 @@ machine alias(
     target: |model|::Path
 ) -> |model|::Outcome {
     let source: |model|::PathResult = |names|::namestring_slice(input, current.end, op.next);
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         source.outcome != |model|::Outcome::Success -> source.outcome,
         source.value.count == 0 -> |model|::Outcome::InvalidName,
         _ -> {
             let dest: |model|::PathResult = |names|::namestring_slice(input, current.end, source.next);
             let path: |model|::PathResult = |names|::resolve(dest.value, current.scope);
-            transition {
+            match {
                 dest.outcome != |model|::Outcome::Success -> dest.outcome,
                 dest.value.count == 0 -> |model|::Outcome::InvalidName,
                 path.outcome != |model|::Outcome::Success -> path.outcome,
@@ -440,8 +449,10 @@ machine alias(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine named(
     input: @[u8],
     cursor: @mutable Cursor,
@@ -451,7 +462,7 @@ machine named(
 ) -> |model|::Outcome {
     let name: |model|::PathResult = |names|::namestring_slice(input, current.end, op.next);
     let path: |model|::PathResult = |names|::resolve(name.value, current.scope);
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         name.outcome != |model|::Outcome::Success -> name.outcome,
         name.value.count == 0 -> |model|::Outcome::InvalidName,
         path.outcome != |model|::Outcome::Success -> path.outcome,
@@ -461,22 +472,22 @@ machine named(
                 true -> |static_data|::span(input, current.end, name.next),
                 false -> table_identifiers(input, current.end, name.next, 3)
             };
-            transition {
+            match {
                 data.outcome != |model|::Outcome::Success -> data.outcome,
                 _ -> remember(cursor, path.value, target, op.value, name.next, data.next)
             }
         },
         _ -> {
             let flags: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 1);
-            transition {
+            match {
                 flags.outcome != |model|::Outcome::Success -> flags.outcome,
                 op.value == |opcodes|::OP_Mutex as u64 -> remember(cursor, path.value, target, op.value, name.next, flags.next),
                 _ -> {
                     let address_term: |model|::Read = |static_data|::integer(input, current.end, flags.next);
-                    transition address_term.outcome == |model|::Outcome::Success {
+                    match address_term.outcome == |model|::Outcome::Success {
                         true -> {
                             let size: |model|::Read = |static_data|::integer(input, current.end, address_term.next);
-                            transition size.outcome {
+                            match size.outcome {
                                 |model|::Outcome::Success -> remember(cursor, path.value, target, op.value, name.next, size.next),
                                 _ -> size.outcome
                             }
@@ -486,7 +497,8 @@ machine named(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 // DataTableRegion has three String TermArgs. Only literal boundaries can be
@@ -499,7 +511,7 @@ machine table_identifiers(
 ) -> |model|::Read
     terminates by remaining
 {
-    transition remaining == 0 {
+    let dispatch_result: |model|::Read = match remaining == 0 {
         true -> |model|::Read {
                 outcome: |model|::Outcome::Success,
                 value: 0,
@@ -508,7 +520,7 @@ machine table_identifiers(
             },
         false -> {
             let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
-            transition {
+            match {
                 tag.outcome != |model|::Outcome::Success -> tag,
                 tag.value != |opcodes|::OP_StringPrefix as u64 -> |model|::Read {
                         outcome: |model|::Outcome::UnsupportedSyntax,
@@ -518,14 +530,15 @@ machine table_identifiers(
                     },
                 _ -> {
                     let text: |model|::Read = |static_data|::span(input, end, at);
-                    transition text.outcome == |model|::Outcome::Success {
+                    match text.outcome == |model|::Outcome::Success {
                         true -> table_identifiers(input, end, text.next, remaining - 1),
                         false -> text
                     }
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine failed(

@@ -28,6 +28,7 @@ public const SOURCES: u64 = 2u64;
 public const UPSTREAM: u64 = 2u64;
 // Children may open storage long after startup, so allow a lifetime handshake window.
 public const OPENING_TICKS: u64 = 0x3fffffffffffffffu64;
+
 // Only pre-supplied provider links make this matrix the storage root.
 public machine discover(
     gate: @|kernel|::Gate,
@@ -41,6 +42,7 @@ public machine discover(
         true -> rooted(context, first, second),
         _ -> done()
     }
+
     machine rooted(
         context: @mutable |shared_state|::State,
         first: u64,
@@ -51,6 +53,7 @@ public machine discover(
         context.store.handles[1] = second;
     }
 }
+
 // Connect to the parent's storage endpoints acquired at startup.
 public machine connect_upstream(
     gate: @|kernel|::Gate,
@@ -68,6 +71,7 @@ public machine connect_upstream(
         true -> connected(gate, context),
         _ -> (status)
     }
+
     machine connected(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -83,9 +87,10 @@ public machine connect_upstream(
 
 public machine owner_word(
     op: u64
-) -> bool {
+) -> bool8 {
     op == |matrix|::STORAGE_GRANT || op == |matrix|::STORAGE_REVOKE || op == |matrix|::STORAGE_STATUS || op == |matrix|::STORAGE_BINDING
 }
+
 public machine owner(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -99,6 +104,7 @@ public machine owner(
     let reply: [u64; 8] = blocks? decide(gate, context, now, frame);
     blocks? |server_main|::reply(gate, @mutable context.owner, @reply)
 }
+
 // Only the root reports failed sources; nested matrices use only their parent.
 machine decide(
     gate: @|kernel|::Gate,
@@ -110,13 +116,15 @@ machine decide(
     blocks?
     terminates?
 {
-    let status: bool = frame.payload[0] == |matrix|::STORAGE_STATUS && |geometry|::zeros_from(@frame.payload, 1u64);
-    transition {
+    let status: bool8 = frame.payload[0] == |matrix|::STORAGE_STATUS && |geometry|::zeros_from(@frame.payload, 1u64);
+    let outcome: [u64; 8] = match {
         status && context.store.root -> (report_status(context)),
         status -> (error(|kernel|::DENIED)),
         frame.payload[1] < 5u64 -> blocks? slotted(gate, context, now, frame, frame.payload[1]),
         _ -> (error(|kernel|::DENIED))
-    }
+    };
+    outcome
+
     machine slotted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -129,15 +137,17 @@ machine decide(
         blocks?
         terminates?
     {
-        transition {
+        let outcome: [u64; 8] = match {
             frame.payload[0] == |matrix|::STORAGE_BINDING && |geometry|::zeros_from(@frame.payload, 2u64) -> (bound_reply(context, slot)),
             frame.payload[0] == |matrix|::STORAGE_GRANT && |geometry|::zeros_from(@frame.payload, 4u64) ->
                 blocks? granting(gate, context, now, slot, frame.payload[2], frame.payload[3]),
             frame.payload[0] == |matrix|::STORAGE_REVOKE && |geometry|::zeros_from(@frame.payload, 2u64) -> (revoking(context, slot)),
             _ -> (error(|kernel|::DENIED))
-        }
+        };
+        outcome
     }
 }
+
 machine report_status(
     context: @|shared_state|::State
 ) -> [u64; 8] {
@@ -145,6 +155,7 @@ machine report_status(
     words[1] = context.store.failed;
     words
 }
+
 machine bound_reply(
     context: @|shared_state|::State,
     slot: u64
@@ -152,11 +163,13 @@ machine bound_reply(
     requires slot <= 4u64
 {
     let bound: |scopes|::Bound = |scopes|::binding(@context.store.scopes, slot, context.store.listeners[slot].incarnation);
-    transition bound.status == 0u64 {
+    let outcome: [u64; 8] = match bound.status == 0u64 {
         true -> (binding_words(bound)),
         _ -> (error(|kernel|::DENIED))
-    }
+    };
+    outcome
 }
+
 machine binding_words(
     bound: |scopes|::Bound
 ) -> [u64; 8] {
@@ -165,6 +178,7 @@ machine binding_words(
     words[2] = bound.scope;
     words
 }
+
 machine granting(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -181,12 +195,13 @@ machine granting(
     let status: u64 = blocks? bind(gate, context, now, slot, source, subtree);
     remember_grant(context, slot, source, subtree, status == 0u64);
     error(status)
+
     machine remember_grant(
         context: @mutable |shared_state|::State,
         slot: u64,
         source: u64,
         subtree: u64,
-        ok: bool
+        ok: bool8
     )
         requires slot <= 4u64
     {
@@ -195,6 +210,7 @@ machine granting(
             _ -> done()
         }
     }
+
     machine saved(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -208,6 +224,7 @@ machine granting(
         context.saved_bound[slot] = true;
     }
 }
+
 // Bind a child's storage slot to a source and scope, reconnecting the source
 // link (for replaced providers) or re-querying the parent's binding first.
 public machine bind(
@@ -228,6 +245,7 @@ public machine bind(
         true -> blocks? refreshing(gate, context, now, slot, source, subtree, available),
         _ -> (|kernel|::DENIED)
     }
+
     machine refreshing(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -245,11 +263,13 @@ public machine bind(
         let index: u64 = |exchange|::link_of(context, source);
         blocks? |synchronous|::drain(gate, context, index);
         let status: u64 = blocks? refresh(gate, context, now, source);
-        transition status == 0u64 {
+        let outcome: u64 = match status == 0u64 {
             true -> (installing(context, slot, source, subtree, available)),
             _ -> (status)
-        }
+        };
+        outcome
     }
+
     machine installing(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -266,6 +286,7 @@ public machine bind(
             _ -> (status)
         }
     }
+
     machine healthy(
         context: @mutable |shared_state|::State,
         source: u64
@@ -276,6 +297,7 @@ public machine bind(
         0u64
     }
 }
+
 // Read a whole object from source 0 (for example, a launch image); `stamp`
 // scopes child launches to their realm.
 public machine read_object(
@@ -292,12 +314,14 @@ public machine read_object(
     mutable words: [u64; 8];
     words[0] = (|matrix|::STORAGE_BASE +% |operations|::BULK);
     words[1] = object;
-    let fits: bool = |scope|::stamp(@mutable words, stamp);
-    transition fits && (context.store.root || context.store.has_upstream) {
+    let fits: bool8 = |scope|::stamp(@mutable words, stamp);
+    let outcome: |storage|::Outcome = match fits && (context.store.root || context.store.has_upstream) {
         true -> blocks? |synchronous|::request(gate, context, now, 0u64, words, 0u64),
         _ -> (failed(|kernel|::DENIED))
-    }
+    };
+    outcome
 }
+
 // Send an unscoped matrix request over source 0 (such as listing the realm).
 public machine request(
     gate: @|kernel|::Gate,
@@ -310,11 +334,13 @@ public machine request(
     terminates?
 {
     let request: [u64; 8] = words;
-    transition context.store.root || context.store.has_upstream {
+    let outcome: |storage|::Outcome = match context.store.root || context.store.has_upstream {
         true -> blocks? |synchronous|::request(gate, context, now, 0u64, request, 0u64),
         _ -> (failed(|kernel|::DENIED))
-    }
+    };
+    outcome
 }
+
 // Ensure this matrix knows its storage binding (no-op at root; query parent once).
 public machine learn(
     gate: @|kernel|::Gate,
@@ -332,6 +358,7 @@ public machine learn(
         _ -> (|kernel|::PEER_CLOSED)
     }
 }
+
 // Number of bindable sources: 2 at root, 1 under a parent, 0 otherwise.
 machine available(
     context: @|shared_state|::State
@@ -342,6 +369,7 @@ machine available(
         _ -> (0u64)
     }
 }
+
 // Revoke locally; the stale scope immediately stops matching requests.
 machine revoking(
     context: @mutable |shared_state|::State,
@@ -355,6 +383,7 @@ machine revoking(
     context.saved_bound[slot] = false;
     ok()
 }
+
 // Reconnect the source link at root, or re-query our binding from the parent.
 machine refresh(
     gate: @|kernel|::Gate,
@@ -372,6 +401,7 @@ machine refresh(
         _ -> blocks? |synchronous|::inform(gate, context, now)
     }
 }
+
 // Start a child's storage listener using the endpoints from startup. Keeps only
 // the previous incarnation count so stale bindings or tickets cannot match.
 public machine listen(
@@ -391,6 +421,7 @@ public machine listen(
     context.store.listeners[slot].incarnation = incarnation;
     |server_main|::begin(@mutable context.store.listeners[slot], sender, receiver, |time|::after(now, OPENING_TICKS), true)
 }
+
 // Cancel pending work and close the listener and scope for a retiring child.
 public machine retire(
     gate: @|kernel|::Gate,
@@ -406,6 +437,7 @@ public machine retire(
     blocks? |server_main|::close(gate, @mutable context.store.listeners[slot]);
     let ignored: u64 = |scopes|::revoke(@mutable context.store.scopes, slot);
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -415,10 +447,12 @@ public machine step(
     blocks?
     terminates?
 {
-    transition storage_idle_on_wake(context) {
+    let condition: bool8 = storage_idle_on_wake(context);
+    transition condition {
         true -> (0u64),
         _ -> blocks? read_clock(gate, context)
     }
+
     machine read_clock(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -433,6 +467,7 @@ public machine step(
             |time|::Tick::Failed { code } -> (code)
         }
     }
+
     machine current(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -445,11 +480,13 @@ public machine step(
         // Accept into free slots first, then advance queued requests so new
         // arrivals cannot jump ahead of older waiters.
         blocks? |children|::receive(gate, context, now);
-        transition |host_probe|::HostProbe::holding_storage(context) {
+        let condition: bool8 = |host_probe|::HostProbe::holding_storage(context);
+        transition condition {
             true -> (0u64),
             _ -> blocks? advance_storage(gate, context, now)
         }
     }
+
     machine advance_storage(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -464,25 +501,28 @@ public machine step(
         0u64
     }
 }
+
 machine storage_idle_on_wake(
     context: @|shared_state|::State
-) -> bool {
+) -> bool8 {
     context.wake_handle != 0u64 && context.store.read.phase == 0u64 && context.store.exchanges[0].phase == 0u64 && context.store.exchanges[1].phase == 0u64
         && context.store.exchanges[2].phase == 0u64 && slot_storage_idle(context, 0u64) && slot_storage_idle(context, 1u64) && slot_storage_idle(context, 2u64)
         && slot_storage_idle(context, 3u64) && slot_storage_idle(context, 4u64)
+
     machine slot_storage_idle(
         context: @|shared_state|::State,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot <= 4u64
     {
-        let inactive: bool = context.store.listeners[slot].peer.receiver == 0u64 || context.store.listeners[slot].peer.fault != 0u64;
+        let inactive: bool8 = context.store.listeners[slot].peer.receiver == 0u64 || context.store.listeners[slot].peer.fault != 0u64;
         context.store.relays[slot].phase == 0u64 && (inactive || (context.store.listeners[slot].pending == 0u64 && |shared_state|::server_idle_on_wake(
             context,
             @context.store.listeners[slot]
         )))
     }
 }
+
 public machine watch(
     context: @|shared_state|::State,
     set: @mutable |waiting|::Set
@@ -493,6 +533,7 @@ public machine watch(
     |exchange|::watch(context, set, 1u64);
     |exchange|::watch(context, set, 2u64);
 }
+
 public machine close(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -515,6 +556,7 @@ public machine close(
     let second: u64 = blocks? |connection_main|::close(gate, @mutable context.store.links[1]);
     let parent: u64 = blocks? |connection_main|::close(gate, @mutable context.store.links[2]);
 }
+
 machine error(
     code: u64
 ) -> [u64; 8] {
@@ -522,11 +564,13 @@ machine error(
     words[0] = code;
     words
 }
+
 machine ok(
 ) -> [u64; 8] {
     let words: [u64; 8];
     words
 }
+
 machine done() {
 }
 

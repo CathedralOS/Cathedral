@@ -13,6 +13,7 @@ public data Admission [copy] {
     case Existing(slot: u64);
     case Failure(reason: |model|::Outcome);
 }
+
 machine first(
     unit: u64,
     length: u64
@@ -22,6 +23,7 @@ machine first(
     sources.ranges[0] = |model|::Span { unit: unit, start: 0, end: length };
     sources
 }
+
 machine admit(
     sources: @Sources,
     image: @[u8; 1024],
@@ -36,6 +38,7 @@ machine admit(
         _ -> scan(sources, image, length, unit, input, 0, 0, 16)
     }
 }
+
 machine scan(
     sources: @Sources,
     image: @[u8; 1024],
@@ -49,7 +52,7 @@ machine scan(
     requires at <= 16
     terminates by 16 - at
 {
-    transition {
+    let outcome: Admission = match {
         at == sources.count ->
             match {
                 start != length -> Admission::Failure { reason: |model|::Outcome::InvalidState },
@@ -61,7 +64,7 @@ machine scan(
         at >= 16 -> Admission::Failure { reason: |model|::Outcome::InvalidState },
         _ -> {
             let block: |model|::Span = sources.ranges[at];
-            transition {
+            match {
                 block.start != start || block.end < start || block.end > length || duplicate(sources, block.unit, 0, at) ->
                     Admission::Failure { reason: |model|::Outcome::InvalidState },
                 block.unit != unit -> scan(sources, image, length, unit, input, at + 1, block.end, found),
@@ -69,14 +72,16 @@ machine scan(
                 _ -> scan(sources, image, length, unit, input, at + 1, block.end, at)
             }
         }
-    }
+    };
+    outcome
 }
+
 machine duplicate(
     sources: @Sources,
     unit: u64,
     at: u64,
     end: u64
-) -> bool
+) -> bool8
     requires at <= end && end <= 16
     terminates by end - at
 {
@@ -86,12 +91,13 @@ machine duplicate(
         _ -> duplicate(sources, unit, at + 1, end)
     }
 }
+
 machine same(
     image: @[u8; 1024],
     input: @[u8],
     start: u64,
     at: u64
-) -> bool
+) -> bool8
     requires at <= input.length
     terminates by input.length - at
 {
@@ -109,6 +115,7 @@ public machine next_unit(
 ) -> u64 {
     free_unit(sources, 0)
 }
+
 machine free_unit(
     sources: @Sources,
     candidate: u64
@@ -116,39 +123,43 @@ machine free_unit(
     requires candidate <= 16
     terminates by 16 - candidate
 {
-    transition {
+    let outcome: u64 = match {
         candidate == 16 || sources.count > 16 -> candidate,
         duplicate(sources, candidate, 0, sources.count) -> free_unit(sources, candidate + 1),
         _ -> candidate
-    }
+    };
+    outcome
 }
+
 machine loaded_image(
     sources: @Sources,
     image: @[u8; 1024],
     bytes: @[u8],
     length: u64,
     at: u64
-) -> bool
+) -> bool8
     requires at <= 16
     terminates by 16 - at
 {
-    transition {
+    let outcome: bool8 = match {
         at >= sources.count || at == 16 || length < 36 || length > bytes.length || length > 1060 -> false,
         _ -> {
             let span: |model|::Span = sources.ranges[at];
-            transition {
+            match {
                 span.end >= span.start && span.end - span.start == length - 36 && same_header(@sources.headers[at], @bytes[0..36], 0) && same(image, @bytes[36..length], span.start, 0) ->
                     true,
                 _ -> loaded_image(sources, image, bytes, length, at + 1)
             }
         }
-    }
+    };
+    outcome
 }
+
 machine same_header(
     header: @[u8; 36],
     bytes: @[u8],
     at: u64
-) -> bool
+) -> bool8
     requires at <= 36 && bytes.length >= 36
     terminates by 36 - at
 {
@@ -158,6 +169,7 @@ machine same_header(
         _ -> same_header(header, bytes, at + 1)
     }
 }
+
 machine keep_header(
     header: @mutable [u8; 36],
     bytes: @[u8],
@@ -166,11 +178,11 @@ machine keep_header(
     requires at <= 36 && bytes.length >= 36
     terminates by 36 - at
 {
-    transition at < 36 {
+    match at < 36 {
         true -> {
             header[at] = bytes[at];
             keep_header(header, bytes, at + 1)
         },
         false -> {}
-    }
+    };
 }

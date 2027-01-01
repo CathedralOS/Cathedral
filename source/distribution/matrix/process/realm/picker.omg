@@ -38,6 +38,7 @@ public machine execute(
     transition command {
         _ -> blocks? done_with(gate, context, now, command)
     }
+
     machine done_with(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -52,6 +53,7 @@ public machine execute(
         |jobs|::Step::Done { completion: completion }
     }
 }
+
 machine run_command(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -62,7 +64,7 @@ machine run_command(
     blocks?
     terminates?
 {
-    transition command {
+    let outcome: |operations|::Completion = match command {
         |operations|::Command::PreparePicker -> (prepared(context)),
         |operations|::Command::ReadPicker -> blocks? reading(gate, context, now),
         |operations|::Command::ValidatePicker -> (validated(context)),
@@ -73,8 +75,10 @@ machine run_command(
         |operations|::Command::Notify -> (notifying(gate, context)),
         |operations|::Command::RecordPicker -> (recording(gate)),
         _ -> (|jobs|::completed(command, 0u64))
-    }
+    };
+    outcome
 }
+
 machine prepared(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
@@ -83,6 +87,7 @@ machine prepared(
         |startup_main|::PickerMode::Normal -> moded(context, NORMAL),
         |startup_main|::PickerMode::SelectionFailed -> moded(context, SELECTION_FAILED)
     }
+
     machine moded(
         context: @mutable |shared_state|::State,
         mode: u64
@@ -91,6 +96,7 @@ machine prepared(
         |jobs|::completed(|operations|::Command::PreparePicker, 0u64)
     }
 }
+
 machine reading(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -102,10 +108,12 @@ machine reading(
 {
     let object: u64 = context.picker_object;
     let outcome: |shared_storage|::Outcome = blocks? |storage|::read_object(gate, context, now, object, 0u64);
-    transition outcome.words[0] == 0u64 && outcome.attachment != 0u64 {
+    let dispatch_result: |operations|::Completion = match outcome.words[0] == 0u64 && outcome.attachment != 0u64 {
         true -> (loaded(context, outcome)),
         _ -> blocks? unread(gate, outcome)
-    }
+    };
+    dispatch_result
+
     machine loaded(
         context: @mutable |shared_state|::State,
         outcome: |shared_storage|::Outcome
@@ -114,6 +122,7 @@ machine reading(
         context.image_length = outcome.words[4];
         |jobs|::completed(|operations|::Command::ReadPicker, 0u64)
     }
+
     machine unread(
         gate: @|kernel|::Gate,
         outcome: |shared_storage|::Outcome
@@ -123,21 +132,25 @@ machine reading(
         terminates?
     {
         blocks? release(gate, outcome.attachment);
-        transition outcome.words[0] == 0u64 {
+        let dispatch_result: |operations|::Completion = match outcome.words[0] == 0u64 {
             true -> (|jobs|::completed(|operations|::Command::ReadPicker, |kernel|::IO_ERROR)),
             _ -> (|jobs|::completed(|operations|::Command::ReadPicker, outcome.words[0]))
-        }
+        };
+        dispatch_result
     }
 }
+
 // The picker offer needs the host's backing behind the allowance.
 machine validated(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
     let decision: |recipes|::OfferDecision = |recipes|::offer(|recipes|::Role::Picker { backed_surfaces: context.world.allowance });
-    transition decision {
+    let outcome: |operations|::Completion = match decision {
         |recipes|::OfferDecision::Offered { offer } -> kept(context, offer),
         |recipes|::OfferDecision::InsufficientBacking -> (|jobs|::completed(|operations|::Command::ValidatePicker, |kernel|::NO_MEMORY))
-    }
+    };
+    outcome
+
     machine kept(
         context: @mutable |shared_state|::State,
         offer: |recipes|::Offer
@@ -146,6 +159,7 @@ machine validated(
         |jobs|::completed(|operations|::Command::ValidatePicker, 0u64)
     }
 }
+
 machine admitting(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -183,6 +197,7 @@ machine admitting(
     blocks? release(gate, image);
     |jobs|::completed(|operations|::Command::AdmitPicker, status)
 }
+
 // The picker sees the users folder and nothing above it.
 machine binding(
     gate: @|kernel|::Gate,
@@ -195,10 +210,12 @@ machine binding(
 {
     let users: u64 = context.users_object;
     let status: u64 = blocks? |storage|::bind(gate, context, now, SLOT, 0u64, users);
-    transition status == 0u64 {
+    let outcome: |operations|::Completion = match status == 0u64 {
         true -> (bound(context, users)),
         _ -> (|jobs|::completed(|operations|::Command::BindPicker, status))
-    }
+    };
+    outcome
+
     machine bound(
         context: @mutable |shared_state|::State,
         users: u64
@@ -209,16 +226,19 @@ machine binding(
         |jobs|::completed(|operations|::Command::BindPicker, 0u64)
     }
 }
+
 // The top ranks of the allowance, over the whole view with its keys.
 machine placed(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
     let allowance: u64 = context.world.allowance;
     let count: u64 = context.picker_offer.surfaces;
-    transition count <= allowance && count <= 16u64 {
+    let outcome: |operations|::Completion = match count <= allowance && count <= 16u64 {
         true -> ranked(context, allowance - count, count),
         _ -> (|jobs|::completed(|operations|::Command::PlacePicker, |kernel|::NO_MEMORY))
-    }
+    };
+    outcome
+
     machine ranked(
         context: @mutable |shared_state|::State,
         base: u64,
@@ -232,21 +252,25 @@ machine placed(
             height: context.world.parent.height
         };
         let keys: u64 = context.world.parent.keys;
-        transition ranged == 0u64 {
+        let outcome: |operations|::Completion = match ranged == 0u64 {
             true -> (|jobs|::completed(|operations|::Command::PlacePicker, |level|::place(@mutable context.world, SLOT, whole, keys))),
             _ -> (|jobs|::completed(|operations|::Command::PlacePicker, ranged))
-        }
+        };
+        outcome
     }
 }
+
 // The slot the chosen user takes, with the stock user offer over the whole view.
 machine installed(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
     let decision: |recipes|::OfferDecision = |recipes|::offer(|recipes|::Role::User { backed_surfaces: context.world.allowance });
-    transition decision {
+    let outcome: |operations|::Completion = match decision {
         |recipes|::OfferDecision::Offered { offer } -> opened(context, offer),
         |recipes|::OfferDecision::InsufficientBacking -> (|jobs|::completed(|operations|::Command::InstallPicker, |kernel|::NO_MEMORY))
-    }
+    };
+    outcome
+
     machine opened(
         context: @mutable |shared_state|::State,
         offer: |recipes|::Offer
@@ -274,6 +298,7 @@ machine installed(
         |jobs|::completed(|operations|::Command::InstallPicker, 0u64)
     }
 }
+
 machine notifying(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -283,6 +308,7 @@ machine notifying(
     |child_signals|::notify(gate, context);
     |jobs|::completed(|operations|::Command::Notify, 0u64)
 }
+
 machine recording(
     gate: @|kernel|::Gate
 ) -> |operations|::Completion
@@ -291,6 +317,7 @@ machine recording(
     |report|::picker_placed(gate);
     |jobs|::completed(|operations|::Command::RecordPicker, 0u64)
 }
+
 machine release(
     gate: @|kernel|::Gate,
     handle: u64
@@ -303,6 +330,7 @@ machine release(
         true -> blocks? releasing(gate, handle),
         _ -> done()
     }
+
     machine releasing(
         gate: @|kernel|::Gate,
         handle: u64
@@ -314,5 +342,6 @@ machine release(
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
     }
 }
+
 machine done() {
 }

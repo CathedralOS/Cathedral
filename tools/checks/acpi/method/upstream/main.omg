@@ -31,9 +31,9 @@ use {pipeline}/tables/copied_platform.omg as copied;
 use {tables}/headers.omg;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
-use {system}/arguments.omg as args;
-use {system}/console.omg;
-use {system}/filesystem.omg as fs;
+use {system}/arguments/arguments.omg as args;
+use {system}/console/console.omg;
+use {system}/filesystem/filesystem.omg as fs;
 use report.omg;
 use debug_report.omg;
 use table_read.omg;
@@ -63,8 +63,8 @@ data InputMode [copy] {
 data Query [copy] {
     width: u64;
     path: |model|::Path;
-    named: bool;
-    initialize_devices: bool;
+    named: bool8;
+    initialize_devices: bool8;
     mode: InputMode;
     field_query: FieldQuery;
     physical_base: u64;
@@ -98,7 +98,7 @@ machine arguments(
     mutable query: Query;
     mutable arg: [u8; 256];
     let initial: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(1, @mutable arg[..]);
-    let debugger: bool = match initial {
+    let debugger: bool8 = match initial {
         |args|::ArgumentRead::Ok { length } -> argument_matches(@arg, length, "--debugger", 0),
         _ -> false
     };
@@ -126,8 +126,8 @@ machine arguments(
             },
         _ -> InputMode::Single
     };
-    let located: bool = query.mode == InputMode::Reserved || query.mode == InputMode::Nvs;
-    let address_ok: bool = match located {
+    let located: bool8 = query.mode == InputMode::Reserved || query.mode == InputMode::Nvs;
+    let address_ok: bool8 = match located {
         false -> true,
         true ->
             match |args|::ProcessArgumentReader::read_argument(start + 1, @mutable arg[..]) {
@@ -190,7 +190,7 @@ machine arguments(
             let path: |model|::PathResult = |name_text|::parse(@arg, length);
             let option: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(method_index + 1, @mutable arg[..]);
             query.field_query = field_option(option, @arg);
-            let indexed: bool = match query.field_query != FieldQuery::None {
+            let indexed: bool8 = match query.field_query != FieldQuery::None {
                 true -> |args|::ProcessArgumentReader::read_argument(method_index + 2, @mutable arg[..]) in |args|::ArgumentRead::End,
                 false -> |package_query|::arguments(@mutable query.indices, 0, method_index + 1)
             };
@@ -215,7 +215,7 @@ machine field_option(
     option: |args|::ArgumentRead,
     arg: @[u8; 256]
 ) -> FieldQuery {
-    transition option {
+    let outcome: FieldQuery = match option {
         |args|::ArgumentRead::Ok { length } ->
             match {
                 argument_matches(arg, length, "--pci-address", 0) -> FieldQuery::Address,
@@ -228,14 +228,16 @@ machine field_option(
                 _ -> FieldQuery::None
             },
         _ -> FieldQuery::None
-    }
+    };
+    outcome
 }
+
 machine argument_matches(
     arg: @[u8; 256],
     length: u64,
     expected: @[u8],
     at: u64
-) -> bool
+) -> bool8
     requires at <= expected.length
     terminates by expected.length - at
 {
@@ -264,7 +266,7 @@ machine read(
         InputMode::Native -> 1601,
         _ -> 5157
     };
-    transition at < limit && limit <= 5157 {
+    let outcome: i32 = match at < limit && limit <= 5157 {
         false ->
             match query.mode {
                 InputMode::Catalog -> fail("table catalog exceeds the input limit"),
@@ -283,7 +285,8 @@ machine read(
                     },
                 _ -> fail("could not read table")
             }
-    }
+    };
+    outcome
 }
 
 machine invalid_table(
@@ -292,13 +295,14 @@ machine invalid_table(
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
-    match {
+    let outcome: i32 = match {
         reason == |tables|::Error::MissingDsdt -> fail("a table set must begin with a DSDT"),
         reason == |tables|::Error::TooManyTables -> fail("more than 16 AML tables"),
         reason == |tables|::Error::TermsTooLong -> fail("table exceeds the 1024-byte TermList limit"),
         index != 0 -> fail("invalid secondary SSDT header, length, or checksum"),
         _ -> fail("invalid DSDT or SSDT header, length, or checksum")
-    }
+    };
+    outcome
 }
 
 machine native_tables(
@@ -308,11 +312,13 @@ machine native_tables(
     reaches |proc_auth|::StandardOutput
 {
     // A conflicting command-line width must fail before module execution.
-    transition {
+    let outcome: i32 = match {
         table.length < 36 -> fail("a table set must begin with a DSDT"),
         (table[8] < 2) != (query.width == 32) -> fail("width disagrees with the DSDT revision"),
         _ -> install(table, query, |integers|::from_revision(table[8]))
-    }
+    };
+    outcome
+
     machine install(
         table: @[u8],
         query: Query,
@@ -321,7 +327,7 @@ machine native_tables(
         reaches |proc_auth|::StandardOutput
     {
         let empty: @[u8] = "";
-        transition |copied|::from_tables(table, query.debugger) {
+        let dispatch_result: i32 = match |copied|::from_tables(table, query.debugger) {
             |copied|::Installation::Rejected { reason, index } -> invalid_table(reason, index),
             |copied|::Installation::Capacity -> fail("native profile exceeds source or work capacity"),
             |copied|::Installation::ProfileFailure { .. } -> fail("could not install native identity"),
@@ -342,7 +348,8 @@ machine native_tables(
                 mutable state: |program|::Program = image;
                 evaluate(@mutable state, query, size, empty)
             }
-        }
+        };
+        dispatch_result
     }
 }
 
@@ -357,20 +364,21 @@ machine run(
         InputMode::Installed -> |tables|::Mode::Installed,
         _ -> |tables|::Mode::WithData
     };
-    transition |tables|::parse(table, mode) {
+    let outcome: i32 = match |tables|::parse(table, mode) {
         |tables|::Result::Rejected { reason, index } -> invalid_table(reason, index),
         |tables|::Result::Ready { blocks } -> {
             let first: |tables|::Block = blocks.entries[0];
             let start: u64 = first.content_start;
             let end: u64 = first.end;
-            transition {
+            match {
                 first.header.signature.raw == |headers|::SIGNATURE_DSDT.raw && ((first.header.revision < 2) != (query.width == 32)) ->
                     fail("width disagrees with the DSDT revision"),
                 start <= end && end <= table.length -> execute(@table[start..end], @table[end..table.length], @blocks, query),
                 _ -> fail("invalid AML content extent")
             }
         }
-    }
+    };
+    outcome
 }
 
 machine execute(
@@ -387,7 +395,7 @@ machine execute(
         true -> |integers|::IntegerSize::FourBytes,
         false -> |integers|::IntegerSize::EightBytes
     };
-    let located: bool = query.mode == InputMode::Reserved || query.mode == InputMode::Nvs;
+    let located: bool8 = query.mode == InputMode::Reserved || query.mode == InputMode::Nvs;
     mutable locations: |table_locations|::Locations;
     let admitted: |execution|::ExecutionOutcome = match located {
         false -> |execution|::ExecutionOutcome::Success,
@@ -405,7 +413,7 @@ machine execute(
         },
         false -> 0
     };
-    transition {
+    let outcome: i32 = match {
         query.field_query == FieldQuery::TableMethod && !located -> fail("--evaluate-table-fields requires a located SDT"),
         query.field_query == FieldQuery::TableRead && !located -> fail("--table-field requires a located SDT"),
         catalog_status != 0 -> catalog_status,
@@ -424,8 +432,10 @@ machine execute(
             );
             finish(@mutable prepared, remaining_tables, blocks, query, size)
         }
-    }
+    };
+    outcome
 }
+
 machine finish(
     prepared: @mutable |module_initialization|::Initialized,
     remaining_tables: @[u8],
@@ -435,7 +445,7 @@ machine finish(
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
-    transition prepared.outcome {
+    let dispatch_result: i32 = match prepared.outcome {
         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
             module_error(query, size, reason, prepared.offset, prepared.field_fault, prepared.host_request, remaining_tables)
         },
@@ -448,7 +458,8 @@ machine finish(
                 InputMode::Installed -> append_tables(@mutable prepared.program, remaining_tables, blocks, query, size, 1),
                 _ -> evaluate(@mutable prepared.program, query, size, remaining_tables)
             }
-    }
+    };
+    dispatch_result
 }
 
 machine catalog_tables(
@@ -460,13 +471,13 @@ machine catalog_tables(
     reaches |proc_auth|::StandardOutput
     terminates by 16 - count
 {
-    transition {
+    let outcome: i32 = match {
         remaining.length == 0 -> 0,
         count == 16 -> fail("more than 16 OEM catalog tables"),
         remaining.length < 36 -> fail("truncated OEM table header"),
         _ -> {
             let length: u64 = |byte_observation|::load_u32_le(remaining, 4) as u64;
-            transition length >= 36 && length <= 256 && length <= remaining.length {
+            match length >= 36 && length <= 256 && length <= remaining.length {
                 false -> fail("invalid OEM table length"),
                 true -> {
                     let result: |execution|::ExecutionOutcome = |table_catalog|::add(catalog, @remaining[0..length]);
@@ -477,8 +488,10 @@ machine catalog_tables(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine append_tables(
     state: @mutable |program|::Program,
     remaining: @[u8],
@@ -491,16 +504,16 @@ machine append_tables(
     reaches |proc_auth|::StandardOutput
     terminates by 16 - count
 {
-    transition {
+    let dispatch_result: i32 = match {
         remaining.length == 0 && count == blocks.count -> evaluate(state, query, size, remaining),
         count >= 16 -> fail("more than 16 AML tables"),
         _ -> {
             let end: u64 = blocks.entries[count].header.length as u64;
-            transition count < blocks.count && end >= 36 && end <= remaining.length {
+            match count < blocks.count && end >= 36 && end <= remaining.length {
                 false -> fail("invalid secondary SSDT header, length, or checksum"),
                 true -> {
                     let installed: |module_initialization|::LoadResult = |secondary_tables|::install_checked(state, @remaining[0..end], 1024);
-                    transition installed.outcome {
+                    match installed.outcome {
                         |module_initialization|::InitializationOutcome::Loaded ->
                             append_tables(state, @remaining[end..remaining.length], blocks, query, size, count + 1),
                         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
@@ -514,8 +527,10 @@ machine append_tables(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine extent(
     query: Query,
     length: u64
@@ -526,6 +541,7 @@ machine extent(
     };
     |table_locations|::MemoryRange { base: query.physical_base, length: length, kind: kind }
 }
+
 machine evaluate(
     state: @mutable |program|::Program,
     query: Query,
@@ -534,7 +550,7 @@ machine evaluate(
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
-    transition query.initialize_devices {
+    let dispatch_result: i32 = match query.initialize_devices {
         false -> query_object(state, query, size, snapshot),
         true -> {
             let result: |devices|::Progress = match query.field_query == FieldQuery::TableMethod {
@@ -576,8 +592,10 @@ machine evaluate(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine query_object(
     state: @mutable |program|::Program,
     query: Query,
@@ -588,9 +606,9 @@ machine query_object(
 {
     let found: |model|::Lookup = |namespace|::locate(state.store.space, query.path);
     let id: u64 = found.object;
-    let named: bool = query.named && found.outcome == |model|::Outcome::Success && id < 64 && id < state.store.space.object_count && found.index < 32
+    let named: bool8 = query.named && found.outcome == |model|::Outcome::Success && id < 64 && id < state.store.space.object_count && found.index < 32
         && found.index < state.store.space.count && state.store.space.entries[found.index].has_object;
-    transition {
+    let dispatch_result: i32 = match {
         query.field_query != FieldQuery::None && !named -> {
             |report|::label(query.path, true);
             |console|::Console::write_line("MissingObject");
@@ -616,13 +634,16 @@ machine query_object(
                 },
                 false -> method(state, query, size, snapshot)
             }
-    }
+    };
+    dispatch_result
 }
+
 data FieldReport [copy] {
     case Geometry;
     case Read;
     case Store;
 }
+
 machine linear_field(
     state: @|program|::Program,
     path: |model|::Path,
@@ -633,13 +654,14 @@ machine linear_field(
     |report|::label(path, true);
     show_linear(|linear|::locate(state, id), FieldReport::Geometry)
 }
+
 machine show_linear(
     location: |linear|::Location,
     profile: FieldReport
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
-    transition location {
+    let outcome: i32 = match location {
         |linear|::Location::Located { region, first, last, geometry } -> {
             match {
                 profile != FieldReport::Geometry -> {},
@@ -670,8 +692,10 @@ machine show_linear(
         |linear|::Location::OutsideSpace -> fail_field("OutsideSpace"),
         |linear|::Location::UnsupportedWidth -> fail_field("UnsupportedWidth"),
         |linear|::Location::Unaligned -> fail_field("Unaligned")
-    }
+    };
+    outcome
 }
+
 machine fail_field(
     reason: @[u8]
 ) -> i32
@@ -680,6 +704,7 @@ machine fail_field(
     |console|::Console::write_line(reason);
     4
 }
+
 machine pci_field(
     state: @mutable |program|::Program,
     path: |model|::Path,
@@ -688,7 +713,7 @@ machine pci_field(
     reaches |proc_auth|::StandardOutput
 {
     let field: |pci_field_location|::Location = |pci_field_location|::locate(state, id, 1024);
-    transition field {
+    let outcome: i32 = match field {
         |pci_field_location|::Location::Located { base, geometry, address } -> {
             let code: i32 = show_address(path, address);
             |console|::Console::write("first configuration byte ");
@@ -714,15 +739,17 @@ machine pci_field(
             };
             4
         }
-    }
+    };
+    outcome
 }
+
 machine show_address(
     region: |model|::Path,
     result: |pci_region_address|::Observation
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
-    transition result.outcome {
+    let dispatch_result: i32 = match result.outcome {
         |pci_region_address|::Address::Declared { address, has_segment, has_bus, has_adr } -> {
             |report|::label(region, true);
             |console|::Console::write("declared PCI address ");
@@ -762,14 +789,17 @@ machine show_address(
             };
             4
         }
-    }
+    };
+    dispatch_result
 }
+
 machine display_value(
     value: |model|::Value
-) -> bool {
+) -> bool8 {
     value in |model|::Value::Integer || value in |model|::Value::String || value in |model|::Value::Buffer || value in |model|::Value::Device
         || value in |model|::Value::OperationRegion || value in |model|::Value::Package
 }
+
 machine show_selected(
     state: @|program|::Program,
     query: Query,
@@ -780,7 +810,7 @@ machine show_selected(
 {
     let selected: |model|::ReferenceState = |package_query|::select(@state.store.space, id, @query.indices, 0);
     let object: u64 = selected.object;
-    transition selected.outcome == |model|::Outcome::Success && object < state.store.space.object_count && object < 64 {
+    let dispatch_result: i32 = match selected.outcome == |model|::Outcome::Success && object < state.store.space.object_count && object < 64 {
         false -> {
             |console|::Console::write_line("package element unavailable");
             4
@@ -825,8 +855,10 @@ machine show_selected(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine method(
     state: @mutable |program|::Program,
     query: Query,
@@ -843,7 +875,7 @@ machine method(
         },
         false -> |program|::run_program(state, query.path, @args, 0, size, 1024)
     };
-    transition {
+    let dispatch_result: i32 = match {
         query.field_query == FieldQuery::TableRead -> {
             |report|::label(query.path, true);
             match result.outcome == |execution|::ExecutionOutcome::Success {
@@ -874,7 +906,8 @@ machine method(
                 false -> 1
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine field_fault(
@@ -885,7 +918,7 @@ machine field_fault(
     reaches |proc_auth|::StandardOutput
 {
     |report|::label(path, true);
-    transition result.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: i32 = match result.outcome == |execution|::ExecutionOutcome::Success {
         true -> {
             |console|::Console::write_line("method completed without a field request");
             4
@@ -896,7 +929,8 @@ machine field_fault(
             show_request(result.field_request, result.connection, size);
             4
         }
-    }
+    };
+    dispatch_result
 }
 
 machine service_fault(
@@ -906,7 +940,7 @@ machine service_fault(
     reaches |proc_auth|::StandardOutput
 {
     |report|::label(path, true);
-    transition result.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: i32 = match result.outcome == |execution|::ExecutionOutcome::Success {
         true -> {
             |console|::Console::write_line("method completed without a service request");
             4
@@ -917,10 +951,12 @@ machine service_fault(
             show_host(result.host_request);
             4
         }
-    }
+    };
+    dispatch_result
 }
+
 machine service_receiver(
-    named: bool,
+    named: bool8,
     path: |model|::Path
 )
     reaches |proc_auth|::StandardOutput
@@ -930,6 +966,7 @@ machine service_receiver(
         false -> |console|::Console::write("unnamed ")
     };
 }
+
 machine mutex_target(
     target: |execution|::MutexTarget
 )
@@ -945,6 +982,7 @@ machine mutex_target(
         }
     };
 }
+
 machine show_host(
     request: |execution|::HostRequest
 )
@@ -1028,8 +1066,9 @@ machine show_host(
             |report|::hex(argument);
         },
         _ -> {}
-    }
+    };
 }
+
 machine module_error(
     query: Query,
     size: |integers|::IntegerSize,
@@ -1051,6 +1090,7 @@ machine module_error(
     };
     3
 }
+
 machine show_request(
     request: |field_request|::Request,
     connection: |connection_buffer|::Snapshot,
@@ -1099,8 +1139,9 @@ machine show_request(
             show_register(data_register, size);
         },
         _ -> {}
-    }
+    };
 }
+
 machine show_connection(
     region: |regions|::Descriptor,
     field: @|field_model|::Field,
@@ -1108,7 +1149,7 @@ machine show_connection(
 )
     reaches |proc_auth|::StandardOutput
 {
-    transition region.space in |regions|::Space::SmBus {
+    match region.space in |regions|::Space::SmBus {
         true -> |serial_report|::smbus(region, field),
         false ->
             match connection {
@@ -1126,8 +1167,9 @@ machine show_connection(
                         false -> |console|::Console::write_line("Invalid connection length")
                     }
             }
-    }
+    };
 }
+
 machine access_value(
     access: |field_request|::Access
 )
@@ -1152,6 +1194,7 @@ machine access_value(
             }
     };
 }
+
 machine show_register(
     register: |field_request|::Register,
     size: |integers|::IntegerSize
@@ -1166,6 +1209,7 @@ machine show_register(
         false -> {}
     };
 }
+
 machine show_indices(
     request: @|field_request|::Request,
     size: |integers|::IntegerSize,
@@ -1213,6 +1257,7 @@ machine show_indices(
             }
     };
 }
+
 machine show_transfer(
     region: |regions|::Descriptor,
     field: @|field_model|::Field,
@@ -1234,6 +1279,7 @@ machine show_transfer(
         false -> {}
     };
 }
+
 machine named_result(
     state: @|program|::Program,
     query: Query,
@@ -1242,7 +1288,7 @@ machine named_result(
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
-    transition {
+    let outcome: i32 = match {
         !result.has_value -> {
             |report|::label(query.path, true);
             fail("returned no value")
@@ -1265,7 +1311,8 @@ machine named_result(
                     fail("returned an unsupported value")
                 }
             }
-    }
+    };
+    outcome
 }
 
 machine show_bytes(
@@ -1275,7 +1322,7 @@ machine show_bytes(
     reaches |proc_auth|::StandardOutput
 {
     let value: |byte_storage|::ByteRead = |byte_storage|::read_bytes(@state.source, state.length, state.unit, @state.store, object_id);
-    transition value.outcome == |byte_storage|::ByteOutcome::Success && value.length <= 256 {
+    let dispatch_result: i32 = match value.outcome == |byte_storage|::ByteOutcome::Success && value.length <= 256 {
         true -> {
             match value.kind {
                 |byte_storage|::ByteKind::String -> |console|::Console::write("String "),
@@ -1285,7 +1332,8 @@ machine show_bytes(
             0
         },
         false -> fail("returned an object outside the Integer/String/Buffer output profile")
-    }
+    };
+    dispatch_result
 }
 
 machine copy(
@@ -1296,13 +1344,13 @@ machine copy(
     requires i <= 1024
     terminates by 1024 - i
 {
-    transition i < 1024 && i < src.length {
+    match i < 1024 && i < src.length {
         true -> {
             dst[i] = src[i];
             copy(src, dst, i + 1)
         },
         false -> {}
-    }
+    };
 }
 
 machine fail(

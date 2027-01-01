@@ -21,7 +21,8 @@ public machine run_child(
     let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
     let rev_ep: u64 = env[1u64];
     let g_launch: u64 = |task|::launch(gate, 0u64);
-    transition env_rc == 0u64 && env[0u64] >= 1u64 && |c|::is_ok(rx) && |c|::is_ok(tx) && |c|::is_ok(g_launch) {
+    let condition: bool8 = env_rc == 0u64 && env[0u64] >= 1u64 && |c|::is_ok(rx) && |c|::is_ok(tx) && |c|::is_ok(g_launch);
+    transition condition {
         true -> blocks? accept_parent_cmd(gate, rx, tx, rev_ep, g_launch),
         _ -> fail_c(gate, "child fail: init\n", 10u64)
     }
@@ -33,7 +34,7 @@ public machine run_child(
     ) -> u64
         reaches none
     {
-        let _ok: bool = |c|::write_line(gate, msg);
+        let _ok: bool8 = |c|::write_line(gate, msg);
         code
     }
 
@@ -48,10 +49,11 @@ public machine run_child(
         blocks?
         terminates?
     {
-        transition blocks? |mem|::accept(gate, rx) {
+        let outcome: u64 = match blocks? |mem|::accept(gate, rx) {
             |mem|::Acceptance::Ready { reader } -> blocks? recv_init(gate, rx, tx, rev_ep, g_launch, reader),
             _ -> fail_c(gate, "child fail: accept p_cmd\n", 11u64)
-        }
+        };
+        outcome
     }
 
     machine recv_init(
@@ -108,10 +110,11 @@ public machine run_child(
         blocks?
         terminates?
     {
-        transition blocks? |mem|::allocate(gate, 1u64) {
+        let outcome: u64 = match blocks? |mem|::allocate(gate, 1u64) {
             |mem|::Allocation::Ready { writer } -> blocks? spawn_grandchild(gate, rx, tx, rev_ep, g_launch, p_cmd_r, c_park, c_ticket_hint, writer),
             _ -> fail_c(gate, "child fail: alloc\n", 13u64)
-        }
+        };
+        outcome
     }
 
     machine spawn_grandchild(
@@ -132,7 +135,8 @@ public machine run_child(
         let empty_ep: [u64; 5];
         let empty_loans: [u64; 14];
         let g_ticket: u64 = blocks? |task|::spawn(gate, g_launch, |c|::ROLE_GRANDCHILD, @empty_ep, 0u64, @empty_loans, 0u64);
-        transition |c|::is_ok(g_ticket) {
+        let condition: bool8 = |c|::is_ok(g_ticket);
+        transition condition {
             true -> blocks? connect_grandchild(gate, rx, tx, rev_ep, g_launch, g_ticket, p_cmd_r, c_park, c_ticket_hint, c_writer_in),
             _ -> fail_c(gate, "child fail: spawn g\n", 14u64)
         }
@@ -154,11 +158,12 @@ public machine run_child(
         blocks?
         terminates?
     {
-        transition |task|::control(gate, g_launch) {
+        let outcome: u64 = match |task|::control(gate, g_launch) {
             |task|::Control::Ready { channel } ->
                 blocks? wire_grandchild(gate, rx, tx, rev_ep, g_ticket, channel.sender, channel.receiver, p_cmd_r, c_park, c_ticket_hint, c_writer_in),
             _ -> fail_c(gate, "child fail: connect g\n", 15u64)
-        }
+        };
+        outcome
     }
 
     machine wire_grandchild(
@@ -179,8 +184,8 @@ public machine run_child(
         terminates?
     {
         // Forward parent's command page reader + c_ticket_hint to G.
-        let s1: bool = blocks? |c|::delegate_shared_retry(gate, p_cmd_r.handle, g_tx);
-        let s3: bool = blocks? |c|::send_cmd4(gate, g_tx, c_ticket_hint, 0u64, 0u64, 0u64);
+        let s1: bool8 = blocks? |c|::delegate_shared_retry(gate, p_cmd_r.handle, g_tx);
+        let s3: bool8 = blocks? |c|::send_cmd4(gate, g_tx, c_ticket_hint, 0u64, 0u64, 0u64);
         transition s1 && s3 {
             true -> blocks? relay_pages_to_parent(gate, rx, tx, rev_ep, g_ticket, g_tx, g_rx, p_cmd_r, c_park, c_writer_in),
             _ -> fail_c(gate, "child fail: wire g\n", 16u64)
@@ -204,7 +209,8 @@ public machine run_child(
         terminates?
     {
         let g_wake_sig: u64 = blocks? |c|::recv_notif(gate, g_rx);
-        transition |c|::is_ok(g_wake_sig) {
+        let condition: bool8 = |c|::is_ok(g_wake_sig);
+        transition condition {
             true -> blocks? accept_g_status(gate, rx, tx, rev_ep, g_ticket, g_tx, g_rx, p_cmd_r, c_park, g_wake_sig, c_writer_in),
             _ -> fail_c(gate, "child fail: recv g_sig\n", 17u64)
         }
@@ -227,11 +233,12 @@ public machine run_child(
         blocks?
         terminates?
     {
-        transition blocks? |mem|::accept(gate, g_rx) {
+        let outcome: u64 = match blocks? |mem|::accept(gate, g_rx) {
             |mem|::Acceptance::Ready { reader } ->
                 blocks? finish_setup(gate, rx, tx, rev_ep, g_ticket, g_tx, g_rx, p_cmd_r, c_park, g_wake_sig, c_writer_in, reader),
             _ -> fail_c(gate, "child fail: accept g_st\n", 17u64)
-        }
+        };
+        outcome
     }
 
     machine finish_setup(
@@ -254,10 +261,10 @@ public machine run_child(
     {
         mutable c_writer: |mem|::Writer = c_writer_in;
         mutable g_status_r: |mem|::Reader = g_status_r_in;
-        let d0: bool = blocks? |c|::send_notif_retry(gate, tx, c_park.signal);
-        let d1: bool = blocks? |c|::send_notif_retry(gate, tx, g_wake_sig);
-        let d2: bool = blocks? |c|::delegate_shared_retry(gate, c_writer.handle, tx);
-        let d3: bool = blocks? |c|::delegate_shared_retry(gate, g_status_r.handle, tx);
+        let d0: bool8 = blocks? |c|::send_notif_retry(gate, tx, c_park.signal);
+        let d1: bool8 = blocks? |c|::send_notif_retry(gate, tx, g_wake_sig);
+        let d2: bool8 = blocks? |c|::delegate_shared_retry(gate, c_writer.handle, tx);
+        let d3: bool8 = blocks? |c|::delegate_shared_retry(gate, g_status_r.handle, tx);
         let _drop_g_sig: u64 = |kernel|::Kernel::notify_drop(gate, g_wake_sig);
         let _rel_g: u64 = blocks? |mem|::release_reader(gate, @mutable g_status_r);
         let _c_gtx: u64 = |kernel|::Kernel::close(gate, g_tx);
@@ -296,7 +303,7 @@ public machine run_child(
         st[3u64] = cpu_direct;
         st[4u64] = ipc_ok;
         st[5u64] = rev_status;
-        let _w: bool = blocks? |c|::write_words(gate, c_writer, @st);
+        let _w: bool8 = blocks? |c|::write_words(gate, c_writer, @st);
         let cmd: [u64; 8] = blocks? |c|::read_words(gate, p_cmd_r);
         let c_cmd: u64 = cmd[0u64];
         let c_seq: u64 = cmd[1u64];
@@ -384,7 +391,7 @@ public machine run_child(
         blocks?
         terminates?
     {
-        transition {
+        let outcome: u64 = match {
             c_cmd == |c|::C_CMD_STOP -> (0u64),
             c_cmd == |c|::C_CMD_SUSPEND_G ->
                 blocks? child_loop(
@@ -441,7 +448,8 @@ public machine run_child(
                     rev_status
                 ),
             _ -> blocks? child_loop(gate, rx, tx, rev_ep, g_ticket, p_cmd_r, c_park_wait, c_writer, ticks, c_seq, last_status, cpu_direct, ipc_ok, rev_status)
-        }
+        };
+        outcome
     }
 
     machine do_park(
@@ -471,7 +479,7 @@ public machine run_child(
         st[3u64] = cpu_direct;
         st[4u64] = ipc_ok;
         st[5u64] = rev_status;
-        let _w: bool = blocks? |c|::write_words(gate, c_writer, @st);
+        let _w: bool8 = blocks? |c|::write_words(gate, c_writer, @st);
         let w_rc: u64 = blocks? |kernel|::Kernel::notify_wait(gate, c_park_wait, 0u64, 0u64);
         blocks? child_loop(gate, rx, tx, rev_ep, g_ticket, p_cmd_r, c_park_wait, c_writer, ticks, c_seq, w_rc, cpu_direct, ipc_ok, rev_status)
     }
@@ -494,7 +502,7 @@ public machine run_child(
         terminates?
     {
         let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
-        let echoed: bool = m.ok && blocks? |c|::send_cmd4(gate, tx, m.w0 ^ 0x55aau64, 0u64, 0u64, 0u64);
+        let echoed: bool8 = m.ok && blocks? |c|::send_cmd4(gate, tx, m.w0 ^ 0x55aau64, 0u64, 0u64, 0u64);
         mutable probe_words: [u64; 8];
         let rev_rc: u64 = |kernel|::Kernel::send(gate, rev_ep, @probe_words, 64u64);
         let ok_flag: u64 = bool_u64(echoed);
@@ -502,7 +510,7 @@ public machine run_child(
     }
 
     machine bool_u64(
-        v: bool
+        v: bool8
     ) -> u64
         reaches none
     {
@@ -524,7 +532,8 @@ public machine run_grandchild(
 {
     let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition |c|::is_ok(rx) && |c|::is_ok(tx) {
+    let condition: bool8 = |c|::is_ok(rx) && |c|::is_ok(tx);
+    transition condition {
         true -> blocks? setup(gate, rx, tx),
         _ -> fail_g(gate, "grandchild fail: init\n", 20u64)
     }
@@ -536,7 +545,7 @@ public machine run_grandchild(
     ) -> u64
         reaches none
     {
-        let _ok: bool = |c|::write_line(gate, msg);
+        let _ok: bool8 = |c|::write_line(gate, msg);
         code
     }
 
@@ -549,10 +558,11 @@ public machine run_grandchild(
         blocks?
         terminates?
     {
-        transition blocks? |mem|::accept(gate, rx) {
+        let outcome: u64 = match blocks? |mem|::accept(gate, rx) {
             |mem|::Acceptance::Ready { reader } -> blocks? recv_rest(gate, rx, tx, reader),
             _ -> fail_g(gate, "grandchild fail: accept p_cmd\n", 21u64)
-        }
+        };
+        outcome
     }
 
     machine recv_rest(
@@ -601,10 +611,11 @@ public machine run_grandchild(
         blocks?
         terminates?
     {
-        transition blocks? |mem|::allocate(gate, 1u64) {
+        let outcome: u64 = match blocks? |mem|::allocate(gate, 1u64) {
             |mem|::Allocation::Ready { writer } -> blocks? start_g(gate, tx, p_cmd_r, g_wake, c_ticket_hint, writer),
             _ -> fail_g(gate, "grandchild fail: alloc\n", 23u64)
-        }
+        };
+        outcome
     }
 
     machine start_g(
@@ -622,8 +633,8 @@ public machine run_grandchild(
         // Grandchild attempts unauthorized suspend/resume on C's ticket value.
         let unauth_s: u64 = |task|::suspend_subtree(gate, c_ticket_hint);
         let unauth_r: u64 = |task|::resume_subtree(gate, c_ticket_hint);
-        let s_sig: bool = blocks? |c|::send_notif_retry(gate, tx, g_wake.signal);
-        let sent: bool = blocks? |c|::delegate_shared_retry(gate, g_writer.handle, tx);
+        let s_sig: bool8 = blocks? |c|::send_notif_retry(gate, tx, g_wake.signal);
+        let sent: bool8 = blocks? |c|::delegate_shared_retry(gate, g_writer.handle, tx);
         transition s_sig && sent {
             true -> blocks? g_loop(gate, @p_cmd_r, g_wake.wait, @g_writer, 0u64, 0u64, 0u64, unauth_s, unauth_r),
             _ -> fail_g(gate, "grandchild fail: start_g\n", 24u64)
@@ -652,7 +663,7 @@ public machine run_grandchild(
         st[2u64] = wakes;
         st[3u64] = unauth_s;
         st[4u64] = unauth_r;
-        let _w: bool = blocks? |c|::write_words(gate, g_writer, @st);
+        let _w: bool8 = blocks? |c|::write_words(gate, g_writer, @st);
         let cmd: [u64; 8] = blocks? |c|::read_words(gate, p_cmd_r);
         let g_cmd: u64 = cmd[2u64];
         let g_seq: u64 = cmd[3u64];
@@ -725,7 +736,7 @@ public machine run_grandchild(
         st[2u64] = wakes;
         st[3u64] = unauth_s;
         st[4u64] = unauth_r;
-        let _w: bool = blocks? |c|::write_words(gate, g_writer, @st);
+        let _w: bool8 = blocks? |c|::write_words(gate, g_writer, @st);
         let _rc: u64 = blocks? |kernel|::Kernel::notify_wait(gate, g_wake_wait, 0u64, 0u64);
         blocks? g_loop(gate, p_cmd_r, g_wake_wait, g_writer, ticks, g_seq, wakes +% 1u64, unauth_s, unauth_r)
     }
@@ -742,7 +753,8 @@ public machine run_service(
 {
     let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition |c|::is_ok(rx) && |c|::is_ok(tx) {
+    let condition: bool8 = |c|::is_ok(rx) && |c|::is_ok(tx);
+    transition condition {
         true -> blocks? serve(gate, rx, tx, 0u64),
         _ -> (30u64)
     }
@@ -780,7 +792,7 @@ public machine run_service(
         // Sibling service also verifies unauthorized suspend/resume fails.
         let us: u64 = |task|::suspend_subtree(gate, c_ticket_hint);
         let ur: u64 = |task|::resume_subtree(gate, c_ticket_hint);
-        let ok: bool = blocks? |c|::send_cmd4(gate, tx, next_done, us, ur, 0u64);
+        let ok: bool8 = blocks? |c|::send_cmd4(gate, tx, next_done, us, ur, 0u64);
         transition ok {
             true -> blocks? serve(gate, rx, tx, next_done),
             _ -> (33u64)
@@ -798,7 +810,8 @@ public machine run_reuse_child(
 {
     let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition |c|::is_ok(rx) && |c|::is_ok(tx) && blocks? |c|::send_cmd4(gate, tx, 0x7777u64, 0u64, 0u64, 0u64) {
+    let condition: bool8 = |c|::is_ok(rx) && |c|::is_ok(tx) && blocks? |c|::send_cmd4(gate, tx, 0x7777u64, 0u64, 0u64, 0u64);
+    transition condition {
         true -> (0u64),
         _ -> (40u64)
     }

@@ -28,21 +28,22 @@ public machine check(
     let first_slot_view: [u64; 8] = blocks? |parent|::view(gate, p, 0u64);
     let second_slot_view: [u64; 8] = blocks? |parent|::view(gate, p, 1u64);
     let third_slot_view: [u64; 8] = blocks? |parent|::view(gate, p, 2u64);
-    transition {
+    let outcome: u64 = match {
         p.failed || !view_ok(@first_slot_view, p.compact) || !view_ok(@second_slot_view, p.compact) || !view_ok(@third_slot_view, p.compact) ->
             (|util|::fail(gate, 8001u64)),
         p.compact -> blocks? check_compact(gate, p, third_slot_view[1]),
         _ -> blocks? check_routing(gate, p, first_slot_view[1], second_slot_view[1], third_slot_view[1])
-    }
+    };
+    outcome
 }
 
 public machine view_ok(
     words: @[u64; 8],
-    compact: bool
-) -> bool
+    compact: bool8
+) -> bool8
     reaches none
 {
-    let valid: bool = words[0] == 0u64 && words[1] != 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64;
+    let valid: bool8 = words[0] == 0u64 && words[1] != 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64;
     transition compact {
         true -> (valid && words[2] == 120u64 && words[3] == 110u64 && words[4] == 0u64),
         _ -> (valid && words[2] == 240u64 && words[3] == 150u64 && words[4] == 16u64)
@@ -69,13 +70,15 @@ machine check_compact(
     let down: [u64; 8] = |world_main|::source_command(@mutable p.world, @press);
     let up: [u64; 8] = |world_main|::source_command(@mutable p.world, @release);
     let after: [u64; 8] = blocks? |parent|::next(gate, p, 2u64, epoch);
-    let focused: bool = |util|::eq8(@routed, @ok) && pointer_event[0] == 0u64 && pointer_event[2] == |main|::POINTER && pointer_event[3] == 20u64
+    let focused: bool8 = |util|::eq8(@routed, @ok) && pointer_event[0] == 0u64 && pointer_event[2] == |main|::POINTER && pointer_event[3] == 20u64
         && pointer_event[4] == 30u64 && pointer_event[5] == 1u64;
-    let filtered: bool = |util|::eq8(@down, @ok) && |util|::eq8(@up, @ok) && after[0] == 0u64 && after[2] == |main|::NONE;
-    transition !p.failed && focused && filtered {
+    let filtered: bool8 = |util|::eq8(@down, @ok) && |util|::eq8(@up, @ok) && after[0] == 0u64 && after[2] == |main|::NONE;
+    let outcome: u64 = match !p.failed && focused && filtered {
         true -> blocks? check_limit(gate, p),
         _ -> (|util|::fail(gate, 8008u64))
-    }
+    };
+    outcome
+
     machine check_limit(
         gate: @|kernel|::Gate,
         p: @mutable |parent|::Parent
@@ -88,10 +91,11 @@ machine check_compact(
         let ok: [u64; 8] = |util|::ok_pkt();
         let too_many: [u64; 8] = blocks? |parent|::call_owner(gate, p, |util|::pkt(|matrix|::SURFACE_LIMIT, 2u64, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64));
         let allowed: [u64; 8] = blocks? |parent|::call_owner(gate, p, |util|::pkt(|matrix|::SURFACE_LIMIT, 2u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
-        transition !p.failed && |util|::eq8(@too_many, @denied) && |util|::eq8(@allowed, @ok) {
+        let outcome: u64 = match !p.failed && |util|::eq8(@too_many, @denied) && |util|::eq8(@allowed, @ok) {
             true -> (0u64),
             _ -> (|util|::fail(gate, 8009u64))
-        }
+        };
+        outcome
     }
 }
 
@@ -128,18 +132,19 @@ machine check_routing(
     let b1: [u64; 8] = blocks? |parent|::call_slot(gate, p, 2u64, |util|::pkt(|main|::KEY_SOURCE, 5u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
     let b2: [u64; 8] = blocks? |parent|::call_slot(gate, p, 2u64, |util|::pkt(|matrix|::REVOKE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
     let b3: [u64; 8] = blocks? |parent|::call_owner(gate, p, |util|::pkt(|matrix|::PLACE, 0u64, 0u64, 0u64, 240u64, 150u64, 31u64, 0u64));
-    let ok1: bool = !p.failed && |util|::eq8(@pointer_source_reply, @ok_p) && third_slot_pointer_event[2] == |main|::POINTER && third_slot_pointer_event[3] == 20u64
+    let ok1: bool8 = !p.failed && |util|::eq8(@pointer_source_reply, @ok_p) && third_slot_pointer_event[2] == |main|::POINTER && third_slot_pointer_event[3] == 20u64
         && third_slot_pointer_event[4] == 30u64 && third_slot_pointer_event[5] == 1u64 && first_slot_pointer_event[2] == |main|::NONE && second_slot_pointer_event[2] == |main|::NONE
         && |util|::eq8(@enter_press_reply, @ok_p) && |util|::eq8(@enter_release_reply, @ok_p) && enter_press_event[2] == |main|::KEY && enter_press_event[3] == |main|::ENTER
         && enter_press_event[4] == |main|::PRESS && enter_release_event[2] == |main|::KEY && enter_release_event[3] == |main|::ENTER && enter_release_event[4] == |main|::RELEASE;
-    let ok2: bool = |util|::eq8(@ku_p, @ok_p) && |util|::eq8(@ku_r, @ok_p) && nu[2] == |main|::NONE && |util|::eq8(@b0, @e_denied) && |util|::eq8(
+    let ok2: bool8 = |util|::eq8(@ku_p, @ok_p) && |util|::eq8(@ku_r, @ok_p) && nu[2] == |main|::NONE && |util|::eq8(@b0, @e_denied) && |util|::eq8(
         @b1,
         @e_denied
     ) && |util|::eq8(@b2, @e_denied) && |util|::eq8(@b3, @e_denied);
-    transition ok1 && ok2 {
+    let outcome: u64 = match ok1 && ok2 {
         true -> blocks? check_surfaces_and_demand(gate, p, third_slot_epoch),
         _ -> (|util|::fail(gate, 8002u64))
-    }
+    };
+    outcome
 }
 
 machine check_surfaces_and_demand(
@@ -167,21 +172,24 @@ machine check_surfaces_and_demand(
     let pl1: [u64; 8] = blocks? |parent|::call_slot(gate, p, 2u64, poll_req);
     let exp_i0: [u64; 8] = |util|::pkt(0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let exp_c0: [u64; 8] = |util|::pkt(0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-    transition !p.failed && |util|::eq8(@sl_bad, @e_nomem) && |util|::eq8(@sl_ok, @ok_p) && |util|::eq8(@i0, @exp_i0) && |util|::eq8(@c0, @exp_c0)
+    let outcome: u64 = match !p.failed && |util|::eq8(@sl_bad, @e_nomem) && |util|::eq8(@sl_ok, @ok_p) && |util|::eq8(@i0, @exp_i0) && |util|::eq8(@c0, @exp_c0)
             && |util|::eq8(@pt0, @ok_p) && replay_matches(rep) && (pl0[4] & |main|::NO_FRAMES) != 0u64 && (pl1[4] & |main|::NO_FRAMES) == 0u64 {
         true -> blocks? check_upstream_stream(gate, p, ep2),
         _ -> (|util|::fail(gate, 8003u64))
-    }
+    };
+    outcome
+
     machine replay_matches(
         r: |surfaces|::Retained
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let exp: [u64; 8] = |util|::pkt(|main|::MATRIX_PAINT, 1u64, 100u64, 110u64, 400u64, 50u64, 130u64, 0xabcdefu64);
-        transition r {
+        let outcome: bool8 = match r {
             |surfaces|::Retained::Packet { words } -> (|util|::eq8(@words, @exp)),
             _ -> (false)
-        }
+        };
+        outcome
     }
 }
 
@@ -195,10 +203,12 @@ machine check_upstream_stream(
     terminates?
 {
     let g_reg: |registration|::Registered = |registration|::register_group(@mutable p.world);
-    transition g_reg {
+    let outcome: u64 = match g_reg {
         |registration|::Registered::Created { value } -> blocks? with_group(gate, p, ep2, value),
         _ -> (|util|::fail(gate, 8004u64))
-    }
+    };
+    outcome
+
     machine with_group(
         gate: @|kernel|::Gate,
         p: @mutable |parent|::Parent,
@@ -210,11 +220,13 @@ machine check_upstream_stream(
         terminates?
     {
         let c_reg: |registration|::Registered = |registration|::register_stream(@mutable p.world, group);
-        transition c_reg {
+        let outcome: u64 = match c_reg {
             |registration|::Registered::Created { value } -> blocks? with_channel(gate, p, ep2, group, value),
             _ -> (|util|::fail(gate, 8005u64))
-        }
+        };
+        outcome
     }
+
     machine with_channel(
         gate: @|kernel|::Gate,
         p: @mutable |parent|::Parent,
@@ -236,22 +248,24 @@ machine check_upstream_stream(
         let ret: [u64; 8] = blocks? |parent|::next(gate, p, 2u64, ep2);
         let rel_st: u64 = |registration|::release_group(@mutable p.world, group);
         let end: [u64; 8] = blocks? |parent|::next(gate, p, 2u64, ep2);
-        let rdy: bool = |registration|::ready(@mutable p.world);
+        let rdy: bool8 = |registration|::ready(@mutable p.world);
         let rv2: [u64; 8] = blocks? |parent|::call_owner(gate, p, |util|::pkt(|matrix|::REVOKE, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
         let i_gone: [u64; 8] = blocks? |parent|::call_slot(gate, p, 2u64, |util|::pkt(|main|::SURFACE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
         let rep_none: |surfaces|::Retained = |surfaces|::replay(@mutable p.world, 0u64, 0u64);
-        let ok1: bool = !p.failed && d_st == 0u64 && p_st == 0u64 && ann[2] == |main|::DESCRIBED && ann[3] == TABLET_W0 && ann[4] == TABLET_W1
+        let ok1: bool8 = !p.failed && d_st == 0u64 && p_st == 0u64 && ann[2] == |main|::DESCRIBED && ann[3] == TABLET_W0 && ann[4] == TABLET_W1
             && ann[5] == TABLET_W2 && mot[2] == |main|::POINTER && mot[3] == 20u64 && mot[4] == 30u64 && mot[5] == 0u64 && mot[6] == ann[6] && mot[7] == ann[7];
-        let ok2: bool = ret_st == 0u64 && ret[2] == |main|::RETIRED && ret[6] == mot[6] && rel_st == 0u64 && end[2] == |main|::GROUP_RETIRED && end[7] == mot[7]
-            && rdy && |util|::eq8(@rv2, @ok_p) && |util|::eq8(@i_gone, @e_denied) && is_nothing(rep_none);
-        transition ok1 && ok2 {
+        let ok2: bool8 = ret_st == 0u64 && ret[2] == |main|::RETIRED && ret[6] == mot[6] && rel_st == 0u64 && end[2] == |main|::GROUP_RETIRED
+            && end[7] == mot[7] && rdy && |util|::eq8(@rv2, @ok_p) && |util|::eq8(@i_gone, @e_denied) && is_nothing(rep_none);
+        let outcome: u64 = match ok1 && ok2 {
             true -> blocks? check_resize_and_revoke(gate, p, ep2),
             _ -> (|util|::fail(gate, 8006u64))
-        }
+        };
+        outcome
     }
+
     machine is_nothing(
         r: |surfaces|::Retained
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition r {
@@ -272,7 +286,7 @@ machine check_resize_and_revoke(
 {
     let ok_p: [u64; 8] = |util|::ok_pkt();
     let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
-    let p_sm: bool = |parent|::place(p, 120u64, 330u64, 0u64);
+    let p_sm: bool8 = |parent|::place(p, 120u64, 330u64, 0u64);
     let v2_d0: [u64; 8] = blocks? |parent|::view(gate, p, 2u64);
     let pl_sm: [u64; 8] = blocks? |parent|::call_owner(gate, p, |util|::pkt(|matrix|::PLACE, 2u64, 0u64, 300u64, 240u64, 150u64, 0u64, 0u64));
     let small: [u64; 8] = blocks? |parent|::view(gate, p, 2u64);
@@ -284,7 +298,7 @@ machine check_resize_and_revoke(
     let r0: [u64; 8] = blocks? |parent|::view(gate, p, 0u64);
     let r1: [u64; 8] = blocks? |parent|::view(gate, p, 1u64);
     let r2: [u64; 8] = blocks? |parent|::view(gate, p, 2u64);
-    let p_rs: bool = |parent|::place(p, 240u64, 450u64, 16u64);
+    let p_rs: bool8 = |parent|::place(p, 240u64, 450u64, 16u64);
     let s0: [u64; 8] = blocks? |parent|::view(gate, p, 0u64);
     let s1: [u64; 8] = blocks? |parent|::view(gate, p, 1u64);
     let s2: [u64; 8] = blocks? |parent|::view(gate, p, 2u64);
@@ -293,16 +307,17 @@ machine check_resize_and_revoke(
     let n_old1: [u64; 8] = blocks? |parent|::next(gate, p, 2u64, ep2);
     let n_fr: [u64; 8] = blocks? |parent|::next(gate, p, 2u64, fresh[1]);
     let v0_end: [u64; 8] = blocks? |parent|::view(gate, p, 0u64);
-    let ok1: bool = !p.failed && p_sm && |util|::eq8(@v2_d0, @e_denied) && |util|::eq8(@pl_sm, @ok_p) && small[2] == 120u64 && small[3] == 30u64
+    let ok1: bool8 = !p.failed && p_sm && |util|::eq8(@v2_d0, @e_denied) && |util|::eq8(@pl_sm, @ok_p) && small[2] == 120u64 && small[3] == 30u64
         && small[4] == 0u64 && small[1] != ep2 && |util|::eq8(@n_old0, @e_denied) && |util|::eq8(@ps_q, @ok_p) && |util|::eq8(@rv, @ok_p) && |util|::eq8(
         @r0,
         @e_denied
     ) && |util|::eq8(@r1, @e_denied) && |util|::eq8(@r2, @e_denied);
-    let ok2: bool = p_rs && |util|::eq8(@s0, @e_denied) && |util|::eq8(@s1, @e_denied) && |util|::eq8(@s2, @e_denied) && |util|::eq8(@pl_rs, @ok_p)
+    let ok2: bool8 = p_rs && |util|::eq8(@s0, @e_denied) && |util|::eq8(@s1, @e_denied) && |util|::eq8(@s2, @e_denied) && |util|::eq8(@pl_rs, @ok_p)
         && fresh[2] == 240u64 && fresh[3] == 150u64 && fresh[4] == 16u64 && fresh[1] != ep2 && |util|::eq8(@n_old1, @e_denied) && n_fr[2] == |main|::NONE
         && |util|::eq8(@v0_end, @e_denied);
-    transition ok1 && ok2 {
+    let outcome: u64 = match ok1 && ok2 {
         true -> (0u64),
         _ -> (|util|::fail(gate, 8007u64))
-    }
+    };
+    outcome
 }

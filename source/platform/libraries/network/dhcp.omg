@@ -17,7 +17,7 @@ public machine solicit(
     mac: u64,
     xid: u32,
     offer: @Lease
-) -> bool {
+) -> bool8 {
     let src: |udp|::Endpoint = |udp|::Endpoint { mac: mac, ip: 0, port: 68 };
     let dst: |udp|::Endpoint = |udp|::Endpoint { mac: 0xffffffffffff, ip: 0xffffffff, port: 67 };
     mutable p: |eth|::Frame;
@@ -28,7 +28,7 @@ public machine solicit(
     |eth|::set_mac(@mutable p, 28, mac);
     |eth|::set_ipv4(@mutable p, 236, 0x63825363);
     |eth|::put(@mutable p, 240, 0x3501);
-    transition {
+    let outcome: bool8 = match {
         offer.kind == 0 -> {
             p.bytes[242] = 1;
             p.bytes[243] = 255;
@@ -44,7 +44,8 @@ public machine solicit(
             |udp|::encode(f, src, dst, @p.bytes[0..300])
         },
         _ -> false
-    }
+    };
+    outcome
 }
 
 public machine reply(
@@ -53,13 +54,13 @@ public machine reply(
     xid: u32,
     offer: @Lease,
     out: @mutable Lease
-) -> bool {
+) -> bool8 {
     let src: |udp|::Endpoint = |udp|::Endpoint { mac: |eth|::mac(f, 6), ip: |eth|::ipv4(f, 26), port: 67 };
     let dst: |udp|::Endpoint = |udp|::Endpoint { mac: |eth|::mac(f, 0), ip: |eth|::ipv4(f, 30), port: 68 };
     let end: u64 = 34 + (|eth|::word(f, 38) as u64);
     mutable parsed: Lease;
     parsed.address = |eth|::ipv4(f, 58);
-    transition {
+    let outcome: bool8 = match {
         end <= 282 || end > 1514 || !|udp|::decode(f, src, dst) -> false,
         dst.mac != mac && dst.mac != 0xffffffffffff -> false,
         dst.ip != 0xffffffff && dst.ip != parsed.address -> false,
@@ -76,7 +77,8 @@ public machine reply(
             out.kind = parsed.kind;
             true
         }
-    }
+    };
+    outcome
 }
 
 machine options(
@@ -84,11 +86,11 @@ machine options(
     i: u64,
     end: u64,
     p: @mutable Lease
-) -> bool
+) -> bool8
     requires end <= 1514
     terminates by (i, 1514u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    let outcome: bool8 = match {
         i >= end -> false,
         f.bytes[i] == 255 -> p.address != 0 && p.server != 0 && p.seconds != 0 && p.kind != 0,
         f.bytes[i] == 0 -> options(f, i + 1, end, p),
@@ -97,10 +99,10 @@ machine options(
             let len: u64 = f.bytes[i + 1] as u64;
             let tag: u8 = f.bytes[i];
             let next: u64 = i + 2 + len;
-            transition {
+            match {
                 next > end || tag == 52 -> false,
                 tag == 53 -> {
-                    transition {
+                    match {
                         len != 1 || p.kind != 0 || i > 1511 || (f.bytes[i + 2] != 2 && f.bytes[i + 2] != 5) -> false,
                         _ -> {
                             p.kind = f.bytes[i + 2];
@@ -109,11 +111,11 @@ machine options(
                     }
                 },
                 tag == 54 || tag == 51 || tag == 3 -> {
-                    transition {
+                    match {
                         i > 1508 || len < 4 || (len != 4 && (tag != 3 || len % 4 != 0)) -> false,
                         _ -> {
                             let v: u32 = |eth|::ipv4(f, i + 2);
-                            transition {
+                            match {
                                 v == 0 -> false,
                                 tag == 54 && p.server == 0 -> {
                                     p.server = v;
@@ -135,5 +137,6 @@ machine options(
                 _ -> options(f, next, end, p)
             }
         }
-    }
+    };
+    outcome
 }

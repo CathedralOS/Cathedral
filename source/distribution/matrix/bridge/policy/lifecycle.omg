@@ -8,11 +8,14 @@ const RECORD_ANSWER: u64 = 5u64;
 const FINISH_SURVEY: u64 = 6u64;
 const DECIDE_CLOSE: u64 = 7u64;
 const WAIT_FOR_CLOSE: u64 = 8u64;
-public machine lifecycle_decision(packet: @mutable [u64; 128]) -> u64 {
+
+public machine lifecycle_decision(
+    packet: @mutable [u64; 128]
+) -> u64 {
     mutable survey: |main|::LossSurvey;
     survey.pending_children = packet[16];
     survey.loss_possible = packet[17] != 0u64;
-    transition {
+    let outcome: u64 = match {
         packet[0] == BEGIN_SURVEY -> begin(packet, @mutable survey),
         packet[0] == RECORD_QUERY -> queried(packet, @mutable survey),
         packet[0] == RECORD_ANSWER -> answered(packet, @mutable survey),
@@ -20,42 +23,59 @@ public machine lifecycle_decision(packet: @mutable [u64; 128]) -> u64 {
         packet[0] == DECIDE_CLOSE -> close_result(|main|::decide_close(packet[1] != 0u64, child_answer(packet))),
         packet[0] == WAIT_FOR_CLOSE -> |wire_word|::boolean(|main|::should_wait_for_close(packet[1] != 0u64, packet[2] != 0u64)),
         _ -> (0u64)
-    }
-    machine begin(packet: @mutable [u64; 128], survey: @mutable |main|::LossSurvey) -> u64 {
-        let accepted: bool = |main|::begin_survey(packet[1] != 0u64, survey);
+    };
+    outcome
+
+    machine begin(
+        packet: @mutable [u64; 128],
+        survey: @mutable |main|::LossSurvey
+    ) -> u64 {
+        let accepted: bool8 = |main|::begin_survey(packet[1] != 0u64, survey);
         publish_survey(packet, survey, accepted)
     }
-    machine queried(packet: @mutable [u64; 128], survey: @mutable |main|::LossSurvey) -> u64 {
-        let accepted: bool = |main|::record_query(survey, packet[1], packet[2] == 1u64);
+
+    machine queried(
+        packet: @mutable [u64; 128],
+        survey: @mutable |main|::LossSurvey
+    ) -> u64 {
+        let accepted: bool8 = |main|::record_query(survey, packet[1], packet[2] == 1u64);
         publish_survey(packet, survey, accepted)
     }
-    machine answered(packet: @mutable [u64; 128], survey: @mutable |main|::LossSurvey) -> u64 {
+
+    machine answered(
+        packet: @mutable [u64; 128],
+        survey: @mutable |main|::LossSurvey
+    ) -> u64 {
         let answer: |main|::LossAnswer = child_answer(packet);
-        let accepted: bool = |main|::record_answer(survey, packet[1], answer);
+        let accepted: bool8 = |main|::record_answer(survey, packet[1], answer);
         publish_survey(packet, survey, accepted)
     }
 }
 
-machine child_answer(packet: @[u64; 128]) -> |main|::LossAnswer {
+machine child_answer(
+    packet: @[u64; 128]
+) -> |main|::LossAnswer {
     // Require transport success and the complete canonical empty-loss reply.
-    transition packet[2] == 1u64
-    && packet[24] == 0u64 && packet[25] == 0u64
-    && packet[26] == 0u64 && packet[27] == 0u64
-    && packet[28] == 0u64 && packet[29] == 0u64
-    && packet[30] == 0u64 && packet[31] == 0u64 {
+    transition packet[2] == 1u64 && packet[24] == 0u64 && packet[25] == 0u64 && packet[26] == 0u64 && packet[27] == 0u64 && packet[28] == 0u64
+            && packet[29] == 0u64 && packet[30] == 0u64 && packet[31] == 0u64 {
         true -> (|main|::LossAnswer::NothingToLose),
         _ -> (|main|::LossAnswer::Uncertain)
     }
 }
 
-machine publish_survey(packet: @mutable [u64; 128], survey: @|main|::LossSurvey, accepted: bool) -> u64 {
+machine publish_survey(
+    packet: @mutable [u64; 128],
+    survey: @|main|::LossSurvey,
+    accepted: bool8
+) -> u64 {
     packet[16] = survey.pending_children;
     packet[17] = |wire_word|::boolean(survey.loss_possible);
     |wire_word|::boolean(accepted)
 }
 
-
-machine conclusion(value: |main|::SurveyConclusion) -> u64 {
+machine conclusion(
+    value: |main|::SurveyConclusion
+) -> u64 {
     transition value {
         |main|::SurveyConclusion::Waiting -> (0u64),
         |main|::SurveyConclusion::NothingToLose -> (1u64),
@@ -63,7 +83,9 @@ machine conclusion(value: |main|::SurveyConclusion) -> u64 {
     }
 }
 
-machine close_result(value: |main|::CloseDecision) -> u64 {
+machine close_result(
+    value: |main|::CloseDecision
+) -> u64 {
     transition value {
         |main|::CloseDecision::Stop -> (2u64),
         |main|::CloseDecision::AlreadyStopped -> (3u64),

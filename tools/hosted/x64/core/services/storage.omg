@@ -18,17 +18,17 @@ public const SIGNAL: u64 = 24;
 public const READY: u64 = 15;
 
 public data Peer {
-    enabled: bool;
+    enabled: bool8;
     parts: u64;
     step: u64;
     sequence: u64;
-    bell: bool;
+    bell: bool8;
     scope: |volume|::Scope;
 }
 
 public machine queued(
     p: @Peer
-) -> bool {
+) -> bool8 {
     let step: u64 = p.step;
     step == 4 || step == 6 || step == 9 || step == 11 || step == 14 || p.scope.grant != 0
 }
@@ -36,17 +36,17 @@ public machine queued(
 public machine opening(
     m: @mutable |cpu|::Cpu,
     step: @mutable u64
-) -> bool {
+) -> bool8 {
     let op: u64 = m.regs[0];
     let a: u64 = m.regs[7];
     let b: u64 = m.regs[6];
     let c: u64 = m.regs[2];
-    transition {
+    let outcome: bool8 = match {
         $step == 0 && op == |user|::MEMORY_ALLOCATE && a == 1 && b == 0 && c == 0 -> |owner|::advance(m, step, WRITER),
         $step == 1 && op == |user|::MEMORY_SHARE_MUTABLE && a == WRITER && b == 0 && c == 0 -> |owner|::advance(m, step, 0),
         $step == 2 && op == |user|::NOTIFY_CREATE && b == 0 && c == 0 -> {
             let rights: [u64; 3] = [WAIT, SEND, CONTROL];
-            transition {
+            match {
                 _ -> |owner|::emit(m, step, a, @rights[..], 24, 0)
             }
         },
@@ -54,7 +54,7 @@ public machine opening(
             |owner|::advance(m, step, 19),
         ($step == 4 || $step == 6 || $step == 14) && op == |user|::IPC_RECEIVE && a == RX && c >= 15 -> {
             let ack: [u64; 2] = [|owner|::ACK, |owner|::V4];
-            transition {
+            match {
                 _ -> |owner|::emit(m, step, b, @ack[..], 15, 15)
             }
         },
@@ -63,7 +63,7 @@ public machine opening(
         $step == 8 && op == |user|::NOTIFY_DROP && a == SEND && b == 0 && c == 0 -> |owner|::advance(m, step, 0),
         $step == 9 && op == |user|::IPC_RECEIVE_SHARED && a == RX && c == 0 -> {
             let reader: [u64; 2] = [0, READER];
-            transition {
+            match {
                 _ -> |owner|::emit(m, step, b, @reader[..], 16, 0)
             }
         },
@@ -71,7 +71,7 @@ public machine opening(
             |owner|::advance(m, step, 15),
         $step == 11 && op == |user|::NOTIFY_RECEIVE && a == RX && c == 0 -> {
             let signal: [u64; 2] = [0, SIGNAL];
-            transition {
+            match {
                 _ -> |owner|::emit(m, step, b, @signal[..], 16, 0)
             }
         },
@@ -79,25 +79,27 @@ public machine opening(
         $step == 13 && op == |user|::IPC_SEND && a == TX && c == 16 && |cpu|::input(m, b, 8) == 0x632e646572616873 && |cpu|::input(m, b +| 8, 8) == 0x34762e74696d6d6f ->
             |owner|::advance(m, step, 16),
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 // The storage association ends permanently on either endpoint close.
 // A later connection cannot inherit the old mapping or an unclaimed grant.
 public machine service(
     m: @mutable |cpu|::Cpu,
     p: @mutable Peer
-) -> bool {
+) -> bool8 {
     let op: u64 = m.regs[0];
     let a: u64 = m.regs[7];
     let b: u64 = m.regs[6];
     let c: u64 = m.regs[2];
-    transition {
+    let outcome: bool8 = match {
         p.parts != 3 -> (false),
         p.step < READY -> opening(m, @mutable p.step),
         op == |user|::IPC_CLOSE && (a == TX || a == RX) -> {
             p.step = READY +| 1;
             m.active = m.active & 15;
-            transition {
+            match {
                 _ -> |execute|::reply(m, 0)
             }
         },
@@ -111,14 +113,14 @@ public machine service(
                 false -> |user|::NOTIFY_TIMED_OUT
             };
             p.bell = false;
-            transition {
+            match {
                 _ -> |execute|::reply(m, value)
             }
         },
         a == RX && p.scope.grant != 0 && (op == |user|::NOTIFY_RECEIVE || op == |user|::IPC_RECEIVE_CAP) -> |execute|::reply(m, |user|::TOO_SMALL),
         op == |user|::IPC_RECEIVE_MEMORY && a == RX && p.scope.grant != 0 && c == 0 -> {
             let packet: [u64; 3] = [8, p.scope.serial, p.scope.grant];
-            transition |gate|::output(m, b, @packet[..], 24, 8) && m.regs[0] == 8 {
+            match |gate|::output(m, b, @packet[..], 24, 8) && m.regs[0] == 8 {
                 true -> {
                     p.scope.grant = 0;
                     true
@@ -128,28 +130,31 @@ public machine service(
         },
         p.scope.live && p.scope.grant == 0 && a == p.scope.serial && b == 0 && c == 0 -> supplied(m, @mutable p.scope, op),
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 machine supplied(
     m: @mutable |cpu|::Cpu,
     scope: @mutable |volume|::Scope,
     op: u64
-) -> bool {
-    transition op {
+) -> bool8 {
+    let outcome: bool8 = match op {
         |user|::MEMORY_PAGES -> |execute|::reply(m, 1),
         |user|::MEMORY_MAP_OBJECT -> {
             m.active = m.active | 512;
-            transition {
+            match {
                 _ -> |execute|::reply(m, |cpu|::page_address(9))
             }
         },
         |user|::MEMORY_RELEASE -> {
             m.active = m.active & 0xfffffffffffffdff;
             scope.live = false;
-            transition {
+            match {
                 _ -> |execute|::reply(m, 0)
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
 }

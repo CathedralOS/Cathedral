@@ -24,11 +24,11 @@ machine run_aml_test(
 ) -> Test {
     mutable host: |init|::Initialized = |native|::from_revision(revision, |model|::DebugOutput::NoDebugger);
     let state: @mutable |program|::Program = @mutable host.program;
-    transition host.outcome in |init|::InitializationOutcome::Loaded {
+    let dispatch_result: Test = match host.outcome in |init|::InitializationOutcome::Loaded {
         false -> Test::Failed,
         true -> {
             let load: |init|::LoadResult = |tables|::load_table(state, terms, 1024);
-            transition load.outcome in |init|::InitializationOutcome::Loaded {
+            match load.outcome in |init|::InitializationOutcome::Loaded {
                 false -> Test::Failed,
                 true -> {
                     let size: |integers|::IntegerSize = state.initial_size;
@@ -41,7 +41,8 @@ machine run_aml_test(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine evaluate(
@@ -57,8 +58,8 @@ machine number(
     state: @|program|::Program,
     value: |eval|::Evaluation,
     expected: u64
-) -> bool {
-    transition value {
+) -> bool8 {
+    let outcome: bool8 = match value {
         |eval|::Evaluation::Method { result } -> |methods|::number(result, expected),
         |eval|::Evaluation::Object { object_id } ->
             match |namespace|::object_at(state.store.space, object_id).value {
@@ -66,75 +67,22 @@ machine number(
                 _ -> false
             },
         _ -> false
-    }
+    };
+    outcome
 }
 
 // iASL -oa. MAIN increments CNTR, READ returns it, MASK returns Ones.
 // BUMP is a second module consisting of External(CNTR, IntObj) and Increment(CNTR).
 const RAW: [u8; 41] = [
-    0x08,
-    0x43,
-    0x4e,
-    0x54,
-    0x52,
-    0x00,
-    0x14,
-    0x0d,
-    0x4d,
-    0x41,
-    0x49,
-    0x4e,
-    0x00,
-    0x75,
-    0x43,
-    0x4e,
-    0x54,
-    0x52,
-    0xa4,
-    0x00,
-    0x14,
-    0x0b,
-    0x52,
-    0x45,
-    0x41,
-    0x44,
-    0x00,
-    0xa4,
-    0x43,
-    0x4e,
-    0x54,
-    0x52,
-    0x14,
-    0x08,
-    0x4d,
-    0x41,
-    0x53,
-    0x4b,
-    0x00,
-    0xa4,
-    0xff
+    0x08, 0x43, 0x4e, 0x54, 0x52, 0x00, 0x14, 0x0d, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x75, 0x43, 0x4e, 0x54, 0x52, 0xa4, 0x00, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44,
+    0x00, 0xa4, 0x43, 0x4e, 0x54, 0x52, 0x14, 0x08, 0x4d, 0x41, 0x53, 0x4b, 0x00, 0xa4, 0xff
 ];
 const BUMP: [u8; 16] = [
-    0xa0,
-    0x0a,
-    0x00,
-    0x15,
-    0x5c,
-    0x43,
-    0x4e,
-    0x54,
-    0x52,
-    0x01,
-    0x00,
-    0x75,
-    0x43,
-    0x4e,
-    0x54,
-    0x52
+    0xa0, 0x0a, 0x00, 0x15, 0x5c, 0x43, 0x4e, 0x54, 0x52, 0x01, 0x00, 0x75, 0x43, 0x4e, 0x54, 0x52
 ];
 
 public machine check(
-) -> bool {
+) -> bool8 {
     let zero: [u8; 6] = [0x08, 0x4d, 0x41, 0x49, 0x4e, 0];
     let text: [u8; 8] = [0x08, 0x4d, 0x41, 0x49, 0x4e, 0x0d, 0x30, 0];
     mutable nonzero: [u8; 41] = RAW;
@@ -146,26 +94,27 @@ public machine check(
 machine width(
     revision: u8,
     mask: u64
-) -> bool {
-    transition run_aml_test(@RAW[..], revision) {
+) -> bool8 {
+    let outcome: bool8 = match run_aml_test(@RAW[..], revision) {
         Test::Passed { state } -> {
             mutable current: |program|::Program = state;
             lifecycle(@mutable current, mask)
         },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine lifecycle(
     state: @mutable |program|::Program,
     mask: u64
-) -> bool {
+) -> bool8 {
     let size: |integers|::IntegerSize = state.initial_size;
     let counter: |eval|::Evaluation = evaluate(state, |methods|::path(0x52544e43));
     let ones: |eval|::Evaluation = evaluate(state, |methods|::path(0x4b53414d));
-    let main: bool = state.sources.count == 2 && number(state, counter, 1) && number(state, ones, mask);
+    let main: bool8 = state.sources.count == 2 && number(state, counter, 1) && number(state, ones, mask);
     let short: |init|::LoadResult = |tables|::load_table(state, @BUMP[..], 0);
-    let unchanged: bool = !(short.outcome in |init|::InitializationOutcome::Loaded) && state.sources.count == 2 && number(state, counter, 1);
+    let unchanged: bool8 = !(short.outcome in |init|::InitializationOutcome::Loaded) && state.sources.count == 2 && number(state, counter, 1);
     let first: |init|::LoadResult = |tables|::load_table(state, @BUMP[..], 128);
     let read: |eval|::Evaluation = evaluate(state, |methods|::path(0x44414552));
     let second: |init|::LoadResult = |tables|::load_table(state, @BUMP[..], 128);
@@ -173,8 +122,9 @@ machine lifecycle(
     let late: |init|::LoadResult = |tables|::load_table(state, @BUMP[..], 128);
     let final_value: |eval|::Evaluation = evaluate(state, |methods|::path(0x44414552));
     main && unchanged && first.outcome in |init|::InitializationOutcome::Loaded && number(state, read, 2) && second.outcome in |init|::InitializationOutcome::Loaded
-        &&
-    state.sources.count == 4 && state.sources.ranges[2].unit != state.sources.ranges[3].unit && walk.outcome in |devices|::Outcome::Complete && number(state, final_value, 3) && match late.outcome {
-        |init|::InitializationOutcome::NamespaceFailure { reason } -> reason == |model|::Outcome::InvalidState, _ -> false
+        && state.sources.count == 4 && state.sources.ranges[2].unit != state.sources.ranges[3].unit && walk.outcome in |devices|::Outcome::Complete
+        && number(state, final_value, 3) && match late.outcome {
+        |init|::InitializationOutcome::NamespaceFailure { reason } -> reason == |model|::Outcome::InvalidState,
+        _ -> false
     }
 }

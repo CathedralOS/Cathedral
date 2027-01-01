@@ -56,6 +56,7 @@ public machine execute(
         |operations|::Command::StartBackground -> (|jobs|::Step::Nested { job: |jobs|::BACKGROUND }),
         _ -> blocks? done_with(gate, context, now, command)
     }
+
     machine done_with(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -70,6 +71,7 @@ public machine execute(
         |jobs|::Step::Done { completion: completion }
     }
 }
+
 machine run_command(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -80,7 +82,7 @@ machine run_command(
     blocks?
     terminates?
 {
-    transition command {
+    let outcome: |operations|::Completion = match command {
         |operations|::Command::Refresh -> blocks? refreshed(gate, context, now),
         |operations|::Command::ReadConfiguration -> blocks? reading(gate, context, now),
         |operations|::Command::ValidateConfiguration -> (validated(context)),
@@ -98,8 +100,10 @@ machine run_command(
         |operations|::Command::ClearWorkspace -> (clearing(context)),
         |operations|::Command::ResetSurfaces -> (resetting(context)),
         _ -> (|jobs|::completed(command, 0u64))
-    }
+    };
+    outcome
 }
+
 machine refreshed(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -109,16 +113,18 @@ machine refreshed(
     blocks?
     terminates?
 {
-    let fault: bool = |probe|::has(context.probe.flags, |probe|::FLAG_STARTUP_FAULT) && all_slots_empty(context);
+    let fault: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_STARTUP_FAULT) && all_slots_empty(context);
     transition fault {
         true -> startup_faulted(gate, context),
         _ -> blocks? normal_refresh(gate, context, now)
     }
+
     machine all_slots_empty(
         context: @|shared_state|::State
-    ) -> bool {
+    ) -> bool8 {
         !context.slots[0].live && !context.slots[1].live && !context.slots[2].live && !context.slots[3].live && !context.slots[4].live
     }
+
     machine startup_faulted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -130,6 +136,7 @@ machine refreshed(
         context.launch.failure = 255u64;
         |jobs|::completed(|operations|::Command::Refresh, |kernel|::IO_ERROR)
     }
+
     machine normal_refresh(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -143,6 +150,7 @@ machine refreshed(
         |jobs|::completed(|operations|::Command::Refresh, status)
     }
 }
+
 machine upstream_refresh(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -157,6 +165,7 @@ machine upstream_refresh(
         _ -> (0u64)
     }
 }
+
 // The saved record: the object discovery found, or the one named Matrix in
 // the realm; then the launcher it names and the Background beside it, and
 // the launcher's image.
@@ -176,6 +185,7 @@ machine reading(
         true -> blocks? decoding(gate, context, now, known),
         _ -> blocks? searching(gate, context, now, parent, matrix_name)
     }
+
     machine searching(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -189,11 +199,13 @@ machine reading(
     {
         let name: [u64; 4] = matrix_name;
         let object: u64 = blocks? |listing|::find(gate, context, now, parent, @name);
-        transition object != 0u64 {
+        let outcome: |operations|::Completion = match object != 0u64 {
             true -> blocks? decoding(gate, context, now, object),
             _ -> (|jobs|::completed(|operations|::Command::ReadConfiguration, |listing|::MISSING))
-        }
+        };
+        outcome
     }
+
     machine decoding(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -211,6 +223,7 @@ machine reading(
             _ -> blocks? unread(gate, outcome, |operations|::Command::ReadConfiguration)
         }
     }
+
     machine decoded(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -224,11 +237,13 @@ machine reading(
         mutable bytes: [u8; 104];
         let status: u64 = blocks? fill(gate, record, @mutable bytes);
         blocks? release(gate, record);
-        transition status == 0u64 && |encoding|::valid(@bytes) {
+        let outcome: |operations|::Completion = match status == 0u64 && |encoding|::valid(@bytes) {
             true -> (blocks? parsed(gate, context, now, @bytes)),
             _ -> (|jobs|::completed(|operations|::Command::ReadConfiguration, |kernel|::INVALID_ARGUMENT))
-        }
+        };
+        outcome
     }
+
     machine parsed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -259,6 +274,7 @@ machine reading(
             _ -> blocks? naming(gate, context, now, launcher_name)
         }
     }
+
     machine naming(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -276,11 +292,13 @@ machine reading(
         let found: u64 = blocks? |listing|::find(gate, context, now, parent, @background_name);
         context.launcher_object = launcher;
         context.background_object = found;
-        transition launcher != 0u64 {
+        let outcome: |operations|::Completion = match launcher != 0u64 {
             true -> blocks? loading(gate, context, now, launcher),
             _ -> (|jobs|::completed(|operations|::Command::ReadConfiguration, |listing|::MISSING))
-        }
+        };
+        outcome
     }
+
     machine loading(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -292,11 +310,13 @@ machine reading(
         terminates?
     {
         let outcome: |shared_storage|::Outcome = blocks? |storage|::read_object(gate, context, now, launcher, 0u64);
-        transition outcome.words[0] == 0u64 && outcome.attachment != 0u64 {
+        let dispatch_result: |operations|::Completion = match outcome.words[0] == 0u64 && outcome.attachment != 0u64 {
             true -> (loaded(context, outcome)),
             _ -> blocks? unread(gate, outcome, |operations|::Command::ReadConfiguration)
-        }
+        };
+        dispatch_result
     }
+
     machine loaded(
         context: @mutable |shared_state|::State,
         outcome: |shared_storage|::Outcome
@@ -306,6 +326,7 @@ machine reading(
         |jobs|::completed(|operations|::Command::ReadConfiguration, 0u64)
     }
 }
+
 // The record's thirteen words, read eight and then five at a time.
 machine fill(
     gate: @|kernel|::Gate,
@@ -328,6 +349,7 @@ machine fill(
         _ -> (|kernel|::IO_ERROR)
     }
 }
+
 machine place(
     words: @[u64; 8],
     bytes: @mutable [u8; 104],
@@ -342,6 +364,7 @@ machine place(
         true -> byte(words, bytes, at, index, count),
         _ -> done()
     }
+
     machine byte(
         words: @[u64; 8],
         bytes: @mutable [u8; 104],
@@ -358,6 +381,7 @@ machine place(
         }
     }
 }
+
 machine unread(
     gate: @|kernel|::Gate,
     outcome: |shared_storage|::Outcome,
@@ -368,18 +392,20 @@ machine unread(
     terminates?
 {
     blocks? release(gate, outcome.attachment);
-    transition outcome.words[0] == 0u64 {
+    let dispatch_result: |operations|::Completion = match outcome.words[0] == 0u64 {
         true -> (|jobs|::completed(command, |kernel|::IO_ERROR)),
         _ -> (|jobs|::completed(command, outcome.words[0]))
-    }
+    };
+    dispatch_result
 }
+
 // The saved keys may only narrow this matrix's view; the bar and workspace
 // come from the saved geometry over that view's extent.
 machine validated(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
     let saved: |shared_state|::Saved = context.saved;
-    let keys_fit: bool = (saved.keys & ~context.world.parent.keys) == 0u64;
+    let keys_fit: bool8 = (saved.keys & ~context.world.parent.keys) == 0u64;
     let geometry: |placement|::Geometry = |placement|::Geometry {
         margin: saved.margin,
         bar_height: saved.launcher_height,
@@ -390,13 +416,15 @@ machine validated(
         height: context.world.parent.height
     };
     let plan: |placement|::Placement = |placement|::place(@geometry, @extent);
-    transition plan {
+    let outcome: |operations|::Completion = match plan {
         |placement|::Placement::Placed { chrome, workspace } -> rects(context, keys_fit, chrome, workspace),
         |placement|::Placement::Invalid -> (|jobs|::completed(|operations|::Command::ValidateConfiguration, |kernel|::INVALID_ARGUMENT))
-    }
+    };
+    outcome
+
     machine rects(
         context: @mutable |shared_state|::State,
-        keys_fit: bool,
+        keys_fit: bool8,
         chrome: |placement|::Rectangle,
         workspace: |placement|::Rectangle
     ) -> |operations|::Completion {
@@ -412,12 +440,14 @@ machine validated(
             width: workspace.width,
             height: workspace.height
         };
-        transition keys_fit {
+        let outcome: |operations|::Completion = match keys_fit {
             true -> (|jobs|::completed(|operations|::Command::ValidateConfiguration, 0u64)),
             _ -> (|jobs|::completed(|operations|::Command::ValidateConfiguration, |kernel|::DENIED))
-        }
+        };
+        outcome
     }
 }
+
 // The launcher from its retained image under the stock launcher offer; one
 // that cannot take storage is refused, and the policy takes it down.
 machine admitting(
@@ -430,10 +460,12 @@ machine admitting(
     terminates?
 {
     let decision: |recipes|::OfferDecision = |recipes|::offer(|recipes|::Role::Launcher { private_pages: context.saved.launcher_pages });
-    transition decision {
+    let outcome: |operations|::Completion = match decision {
         |recipes|::OfferDecision::Offered { offer } -> blocks? offered(gate, context, now, offer),
         |recipes|::OfferDecision::InsufficientBacking -> (|jobs|::completed(|operations|::Command::AdmitLauncher, |kernel|::NO_MEMORY))
-    }
+    };
+    outcome
+
     machine offered(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -466,14 +498,16 @@ machine admitting(
             false,
             false
         );
-        let stored_too: bool = (context.last_granted & |services|::STORAGE) != 0u64;
-        transition {
+        let stored_too: bool8 = (context.last_granted & |services|::STORAGE) != 0u64;
+        let outcome: |operations|::Completion = match {
             status != 0u64 -> (|jobs|::completed(|operations|::Command::AdmitLauncher, status)),
             stored_too -> (|jobs|::completed(|operations|::Command::AdmitLauncher, 0u64)),
             _ -> (|jobs|::completed(|operations|::Command::AdmitLauncher, |kernel|::DENIED))
-        }
+        };
+        outcome
     }
 }
+
 machine releasing(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -488,6 +522,7 @@ machine releasing(
     blocks? release(gate, image);
     |jobs|::completed(|operations|::Command::ReleaseImage, 0u64)
 }
+
 // The launcher sees the whole realm.
 machine binding(
     gate: @|kernel|::Gate,
@@ -499,10 +534,12 @@ machine binding(
     terminates?
 {
     let status: u64 = blocks? |storage|::bind(gate, context, now, LAUNCHER_SLOT, 0u64, 0u64);
-    transition status == 0u64 {
+    let outcome: |operations|::Completion = match status == 0u64 {
         true -> (bound(context)),
         _ -> (|jobs|::completed(|operations|::Command::BindLauncher, status))
-    }
+    };
+    outcome
+
     machine bound(
         context: @mutable |shared_state|::State
     ) -> |operations|::Completion {
@@ -512,6 +549,7 @@ machine binding(
         |jobs|::completed(|operations|::Command::BindLauncher, 0u64)
     }
 }
+
 // The app slots take the workspace offer and placement as their standing policy.
 machine installed(
     context: @mutable |shared_state|::State
@@ -522,10 +560,12 @@ machine installed(
         reader_pages: saved.app_readers,
         surfaces: saved.app_surfaces
     });
-    transition decision {
+    let outcome: |operations|::Completion = match decision {
         |recipes|::OfferDecision::Offered { offer } -> install(context, saved, offer, FIRST_APP),
         |recipes|::OfferDecision::InsufficientBacking -> (|jobs|::completed(|operations|::Command::InstallWorkspace, |kernel|::NO_MEMORY))
-    }
+    };
+    outcome
+
     machine install(
         context: @mutable |shared_state|::State,
         saved: |shared_state|::Saved,
@@ -540,6 +580,7 @@ machine installed(
             _ -> workspace(context)
         }
     }
+
     machine standing(
         context: @mutable |shared_state|::State,
         saved: |shared_state|::Saved,
@@ -573,15 +614,18 @@ machine installed(
             _ -> install(context, saved, offer, slot + 1u64)
         }
     }
+
     machine offered_imports(
         flags: u64,
         base: u64
     ) -> u64 {
-        transition |probe|::has(flags, |probe|::FLAG_INPUT_PRODUCER) {
+        let condition: bool8 = |probe|::has(flags, |probe|::FLAG_INPUT_PRODUCER);
+        transition condition {
             true -> (base | 4u64),
             _ -> (base)
         }
     }
+
     machine workspace(
         context: @mutable |shared_state|::State
     ) -> |operations|::Completion {
@@ -590,26 +634,31 @@ machine installed(
         |jobs|::completed(|operations|::Command::InstallWorkspace, 0u64)
     }
 }
+
 // The launcher's ranks are the top of the allowance; it stands as the bottom bar.
 machine placed(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
     let allowance: u64 = context.world.allowance;
     let decision: |recipes|::OfferDecision = |recipes|::offer(|recipes|::Role::Launcher { private_pages: context.saved.launcher_pages });
-    transition decision {
+    let outcome: |operations|::Completion = match decision {
         |recipes|::OfferDecision::Offered { offer } -> ranked(context, allowance, offer.surfaces),
         |recipes|::OfferDecision::InsufficientBacking -> (|jobs|::completed(|operations|::Command::PlaceLauncher, |kernel|::NO_MEMORY))
-    }
+    };
+    outcome
+
     machine ranked(
         context: @mutable |shared_state|::State,
         allowance: u64,
         count: u64
     ) -> |operations|::Completion {
-        transition count <= allowance && count <= 16u64 {
+        let outcome: |operations|::Completion = match count <= allowance && count <= 16u64 {
             true -> positioned(context, allowance - count, count),
             _ -> (|jobs|::completed(|operations|::Command::PlaceLauncher, |kernel|::NO_MEMORY))
-        }
+        };
+        outcome
     }
+
     machine positioned(
         context: @mutable |shared_state|::State,
         base: u64,
@@ -618,18 +667,21 @@ machine placed(
         let ranged: u64 = |surfaces|::range(@mutable context.world, LAUNCHER_SLOT, base, count);
         let chrome: |geometry|::Rect = context.saved.chrome;
         let keys: u64 = context.saved.keys;
-        transition ranged == 0u64 {
+        let outcome: |operations|::Completion = match ranged == 0u64 {
             true -> (|jobs|::completed(|operations|::Command::PlaceLauncher, |level|::place(@mutable context.world, LAUNCHER_SLOT, chrome, keys))),
             _ -> (|jobs|::completed(|operations|::Command::PlaceLauncher, ranged))
-        }
+        };
+        outcome
     }
 }
+
 machine background_refused(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
     |startup_main|::background_failed(@mutable context.startup);
     |jobs|::completed(|operations|::Command::BackgroundFailed, 0u64)
 }
+
 machine flushing(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -641,6 +693,7 @@ machine flushing(
     let status: u64 = blocks? |present_replay|::flush(gate, context);
     |jobs|::completed(|operations|::Command::Flush, status)
 }
+
 machine notifying(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -650,6 +703,7 @@ machine notifying(
     |child_signals|::notify(gate, context);
     |jobs|::completed(|operations|::Command::Notify, 0u64)
 }
+
 // The launcher may rearrange the workspace and manage the active app, and
 // holds the recovery authority the owner may later confirm.
 machine granting(
@@ -660,11 +714,13 @@ machine granting(
     let managed: u64 = |management|::grant(@mutable context.managers, LAUNCHER_SLOT, incarnation, FIRST_APP, 5u64);
     |children_management|::save_grant_slot(context, LAUNCHER_SLOT, incarnation);
     |children_recovery|::configure_launcher(context);
-    transition controlled == 0u64 && managed == 0u64 {
+    let outcome: |operations|::Completion = match controlled == 0u64 && managed == 0u64 {
         true -> (|jobs|::completed(|operations|::Command::GrantChrome, 0u64)),
         _ -> (|jobs|::completed(|operations|::Command::GrantChrome, |kernel|::DENIED))
-    }
+    };
+    outcome
 }
+
 machine recording(
     gate: @|kernel|::Gate
 ) -> |operations|::Completion
@@ -674,6 +730,7 @@ machine recording(
     |report|::budget(gate);
     |jobs|::completed(|operations|::Command::RecordLauncher, 0u64)
 }
+
 machine stopping(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -685,6 +742,7 @@ machine stopping(
     blocks? |child_retirement|::reclaim(gate, context, LAUNCHER_SLOT);
     |jobs|::completed(|operations|::Command::StopLauncher, 0u64)
 }
+
 machine clearing(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
@@ -697,11 +755,13 @@ machine clearing(
     context.policies[3].placed = false;
     |jobs|::completed(|operations|::Command::ClearWorkspace, 0u64)
 }
+
 machine resetting(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
     |jobs|::completed(|operations|::Command::ResetSurfaces, |surfaces|::limit(@mutable context.world, FIRST_APP, 0u64))
 }
+
 machine release(
     gate: @|kernel|::Gate,
     handle: u64
@@ -714,6 +774,7 @@ machine release(
         true -> blocks? releasing_handle(gate, handle),
         _ -> done()
     }
+
     machine releasing_handle(
         gate: @|kernel|::Gate,
         handle: u64
@@ -725,5 +786,6 @@ machine release(
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
     }
 }
+
 machine done() {
 }

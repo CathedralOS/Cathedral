@@ -11,7 +11,7 @@ public data Stream {
     writer: |memory|::Writer;
     id: u64;
     published: u64;
-    exclusive_requested: bool;
+    exclusive_requested: bool8;
 }
 
 public machine open(
@@ -24,10 +24,12 @@ public machine open(
     blocks?
     terminates?
 {
-    transition blocks? |memory|::allocate(gate, |ring|::DEFAULT_RING_PAGES) {
+    let outcome: u64 = match blocks? |memory|::allocate(gate, |ring|::DEFAULT_RING_PAGES) {
         |memory|::Allocation::Ready { writer } -> blocks? prepare(gate, service, clock, stream, writer),
         |memory|::Allocation::Failed { code } -> (code)
-    }
+    };
+    outcome
+
     machine prepare(
         gate: @|kernel|::Gate,
         service: @mutable |services|::Services,
@@ -46,6 +48,7 @@ public machine open(
             _ -> (status)
         }
     }
+
     machine initialize(
         gate: @|kernel|::Gate,
         service: @mutable |services|::Services,
@@ -63,6 +66,7 @@ public machine open(
             _ -> (status)
         }
     }
+
     machine attach(
         gate: @|kernel|::Gate,
         service: @mutable |services|::Services,
@@ -84,13 +88,15 @@ public machine open(
             0u64
         ];
         let result: |call|::CallReply = blocks? |call|::exchange_shared(gate, @mutable service.broker, clock, @packet, stream.writer.handle);
-        transition result {
+        let outcome: u64 = match result {
             |call|::CallReply::Received { frame, notification } -> plain(stream, blocks? |services|::received(gate, service, frame, notification)),
             |call|::CallReply::Object { frame, object } -> plain(stream, blocks? |services|::unexpected_object(gate, service, object)),
             |call|::CallReply::Endpoint { frame, endpoint } -> plain(stream, blocks? |services|::unexpected_endpoint(gate, service, endpoint)),
             |call|::CallReply::Failed { code } -> (code)
-        }
+        };
+        outcome
     }
+
     machine plain(
         stream: @mutable Stream,
         reply: |services|::Reply
@@ -102,6 +108,7 @@ public machine open(
             |services|::Reply::Failed { code } -> (code)
         }
     }
+
     machine opened(
         stream: @mutable Stream,
         words: [u64; 8]
@@ -114,6 +121,7 @@ public machine open(
             _ -> installed(stream, words)
         }
     }
+
     machine installed(
         stream: @mutable Stream,
         words: [u64; 8]
@@ -141,10 +149,11 @@ public machine toggle_exclusive(
     terminates?
 {
     let request: [u64; 8] = |protocol|::exclusive(stream.id, !stream.exclusive_requested);
-    transition blocks? |services|::exchange(gate, service, clock, @request) {
+    let outcome: u64 = match blocks? |services|::exchange(gate, service, clock, @request) {
         |services|::Reply::Failed { code } -> (code),
         |services|::Reply::Received { words } -> (0u64)
-    }
+    };
+    outcome
 }
 
 public machine replenish(
@@ -167,10 +176,12 @@ public machine replenish(
         0u64,
         0u64
     ];
-    transition blocks? |services|::exchange(gate, service, clock, @packet) {
+    let outcome: u64 = match blocks? |services|::exchange(gate, service, clock, @packet) {
         |services|::Reply::Failed { code } -> (code),
         |services|::Reply::Received { words } -> blocks? refill(gate, stream, words)
-    }
+    };
+    outcome
+
     machine refill(
         gate: @|kernel|::Gate,
         stream: @mutable Stream,
@@ -187,6 +198,7 @@ public machine replenish(
             _ -> blocks? advance(gate, stream, read)
         }
     }
+
     machine advance(
         gate: @|kernel|::Gate,
         stream: @mutable Stream,
@@ -203,6 +215,7 @@ public machine replenish(
             _ -> blocks? publish(gate, stream, next)
         }
     }
+
     machine publish(
         gate: @|kernel|::Gate,
         stream: @mutable Stream,
@@ -231,6 +244,7 @@ public machine close(
         true -> blocks? detach(gate, service, clock, stream),
         _ -> blocks? release(gate, stream)
     }
+
     machine detach(
         gate: @|kernel|::Gate,
         service: @mutable |services|::Services,
@@ -255,6 +269,7 @@ public machine close(
         stream.id = 0u64;
         blocks? release(gate, stream)
     }
+
     machine release(
         gate: @|kernel|::Gate,
         stream: @mutable Stream
@@ -262,11 +277,11 @@ public machine close(
         reaches none
         blocks?
     {
-        transition stream.writer.handle != 0u64 {
+        match stream.writer.handle != 0u64 {
             true -> {
                 _ = blocks? |memory|::release_writer(gate, @mutable stream.writer);
             },
             _ -> {}
-        }
+        };
     }
 }

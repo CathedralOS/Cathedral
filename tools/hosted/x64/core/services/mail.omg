@@ -41,7 +41,7 @@ public data View {
     surfaces: u64;
     issued: u64;
     names: [u64; 8];
-    painted: bool;
+    painted: bool8;
     ticket: u64;
     frames: u64;
     images: u64;
@@ -50,15 +50,15 @@ public data View {
     staged: [|objects|::Layer; 8];
     color: u64;
     polls: u64;
-    refused: bool;
+    refused: bool8;
 }
 
 public machine dispatch(
     m: @mutable |cpu|::Cpu,
     s: @mutable |bridge|::Session,
     view: @mutable View
-) -> bool {
-    let disk: bool = m.regs[7] == |storage|::SIGNAL && s.storage.step == |storage|::READY;
+) -> bool8 {
+    let disk: bool8 = m.regs[7] == |storage|::SIGNAL && s.storage.step == |storage|::READY;
     let slot: u64 = match disk {
         true -> 6,
         false -> 2
@@ -77,7 +77,7 @@ public machine dispatch(
     };
     let sequence: u64 = |cpu|::word(m, slot, 0);
     let id: u64 = |cpu|::word(m, slot, 3);
-    transition !s.closing && s.request.id == 0 && m.status == |cpu|::TRAP && m.regs[0] == |user|::NOTIFY_SIGNAL && (disk || m.regs[7] == |bridge|::SIGNAL)
+    let outcome: bool8 = match !s.closing && s.request.id == 0 && m.status == |cpu|::TRAP && m.regs[0] == |user|::NOTIFY_SIGNAL && (disk || m.regs[7] == |bridge|::SIGNAL)
             && m.regs[6] == 0 && m.regs[2] == 0 && s.issued && s.step == |owner|::READY && awaiting == 0 && id != 0 && previous < 0xffffffffffffffff
             && sequence == previous +| 1 && |cpu|::word(m, slot, 1) == previous && |cpu|::word(m, slot, 2) == 80 && ((|cpu|::word(m, slot, 4) == 0
             && s.object.pending == 0) || (|cpu|::word(m, slot, 4) == 1 && s.object.pending == id && s.object.destination == dest)) {
@@ -92,7 +92,7 @@ public machine dispatch(
                 |cpu|::word(m, slot, 11),
                 |cpu|::word(m, slot, 12)
             ];
-            transition s.chooser && s.acquired && view.epoch != 0 && |provider|::capture(
+            match s.chooser && s.acquired && view.epoch != 0 && |provider|::capture(
                     m,
                     @mutable s.request,
                     @s.object,
@@ -113,14 +113,15 @@ public machine dispatch(
                         s.chooser && (frame[0] == |protocol|::MATRIX_PAINT || frame[0] == |protocol|::SURFACE_IMAGE) -> denied(),
                         _ -> serve(m, s, view, @frame, id)
                     };
-                    transition {
+                    match {
                         _ -> finish(m, s, disk, sequence, id, @response)
                     }
                 }
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
 
 // A pending provider call holds the issuing process at its signal trap.
@@ -132,11 +133,11 @@ public machine respond(
     frame: @[u64; 8],
     payload: @[u64; 510],
     bytes: u64
-) -> bool {
-    let disk: bool = s.request.storage;
+) -> bool8 {
+    let disk: bool8 = s.request.storage;
     let sequence: u64 = s.request.sequence;
     let id: u64 = s.request.id;
-    transition s.chooser && id != 0 && !s.closing && m.status == |cpu|::TRAP && m.regs[0] == |user|::NOTIFY_SIGNAL && |provider|::reply(
+    let outcome: bool8 = match s.chooser && id != 0 && !s.closing && m.status == |cpu|::TRAP && m.regs[0] == |user|::NOTIFY_SIGNAL && |provider|::reply(
             m,
             @mutable s.storage.scope,
             @s.request,
@@ -161,22 +162,23 @@ public machine respond(
             };
             mutable empty: |provider|::Request;
             s.request = empty;
-            transition {
+            match {
                 _ -> finish(m, s, disk, sequence, id, frame)
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
 
 machine finish(
     m: @mutable |cpu|::Cpu,
     s: @mutable |bridge|::Session,
-    disk: bool,
+    disk: bool8,
     sequence: u64,
     id: u64,
     response: @[u64; 8]
-) -> bool {
+) -> bool8 {
     s.object.pending = 0;
     s.object.destination = 0;
     let kind: u64 = match {
@@ -211,6 +213,7 @@ machine finish(
         _ -> |execute|::reply(m, 0)
     }
 }
+
 public machine publish(
     m: @mutable |cpu|::Cpu,
     slot: u64,
@@ -242,7 +245,7 @@ machine serve(
     frame: @[u64; 8],
     id: u64
 ) -> [u64; 8] {
-    transition {
+    let outcome: [u64; 8] = match {
         s.object.pending != 0 && frame[0] != |protocol|::SURFACE_IMAGE -> denied(),
         frame[0] == |services|::ACQUIRE -> acquire(s, view, frame, id),
         !s.acquired || s.grant != 0 || view.epoch == 0 -> denied(),
@@ -255,12 +258,12 @@ machine serve(
                 false -> {}
             };
             view.polls = view.polls +| 1;
-            let poll: bool = frame[0] == |protocol|::MATRIX_POLL;
+            let poll: bool8 = frame[0] == |protocol|::MATRIX_POLL;
             let flags: u64 = match s.chooser {
                 true -> 0,
                 false -> |protocol|::FRAME_REQUESTED
             };
-            transition poll && view.count != 0 {
+            match poll && view.count != 0 {
                 true -> {
                     let event: Event = view.queue[view.head & 255];
                     view.head = (view.head +| 1) & 255;
@@ -299,8 +302,10 @@ machine serve(
         },
         s.chooser -> denied(),
         _ -> |presentation|::request(view, m, @s.object, frame)
-    }
+    };
+    outcome
 }
+
 machine acquire(
     s: @mutable |bridge|::Session,
     view: @mutable View,
@@ -311,7 +316,7 @@ machine acquire(
         true -> |services|::INTERACTION | |services|::STORAGE,
         false -> |services|::INTERACTION
     };
-    transition |services|::select(mask, frame) {
+    let outcome: [u64; 8] = match |services|::select(mask, frame) {
         |services|::Selection::Right { index } ->
             match {
                 frame[2] == |services|::INTERACTION && !s.acquired -> {
@@ -339,8 +344,10 @@ machine acquire(
             };
             [code, 0, 0, 0, 0, 0, 0, 0]
         }
-    }
+    };
+    outcome
 }
+
 machine denied(
 ) -> [u64; 8] {
     [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0]

@@ -24,7 +24,7 @@ public machine contribute(
     unit: u64,
     frame: @mutable |execution|::Frame
 ) -> |execution|::ExecutionOutcome {
-    transition {
+    let outcome: |execution|::ExecutionOutcome = match {
         unit != frame.body.unit -> |execution|::ExecutionOutcome::SourceUnit,
         frame.source_length > 1024 || frame.end > frame.source_length || frame.pc >= frame.end || store.space.object_count > 64 ->
             |execution|::ExecutionOutcome::InvalidState,
@@ -39,7 +39,8 @@ public machine contribute(
             };
             construct(input, store, frame, context)
         }
-    }
+    };
+    outcome
 }
 
 machine construct(
@@ -76,7 +77,7 @@ machine construct(
         count,
         budget
     );
-    transition frame.package_sizes.pending_end != 0 && parsed.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match frame.package_sizes.pending_end != 0 && parsed.outcome == |execution|::ExecutionOutcome::Success {
         true -> |package_size_terms|::suspend(frame, context),
         false -> {
             frame.package_sizes.count = context.mark;
@@ -96,8 +97,10 @@ machine construct(
             };
             status
         }
-    }
+    };
+    dispatch_result
 }
+
 machine publish(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -106,7 +109,7 @@ machine publish(
     first: u64,
     start: u64
 ) -> |execution|::ExecutionOutcome {
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         parsed.outcome == |model|::Outcome::Depth -> |execution|::ExecutionOutcome::Depth,
         parsed.outcome == |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
         parsed.outcome == |model|::Outcome::UnsupportedSyntax -> |execution|::ExecutionOutcome::UnsupportedOpcode,
@@ -117,7 +120,7 @@ machine publish(
             mutable staged: |model|::ObjectStore = $store;
             staged.space = parsed.space;
             let status: |execution|::ExecutionOutcome = members(input, @mutable staged, store, frame, first, parsed.space.object_count, true);
-            transition {
+            match {
                 status != |execution|::ExecutionOutcome::Success -> status,
                 frame.operation_count == 0 -> {
                     frame.pc = parsed.at;
@@ -128,7 +131,7 @@ machine publish(
                         frame,
                         |execution|::Operand::Object { object_id: parsed.object }
                     );
-                    transition accepted {
+                    match accepted {
                         |execution|::ExecutionOutcome::Success -> {
                             $store = staged;
                             frame.pc = parsed.at;
@@ -140,7 +143,8 @@ machine publish(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine members(
@@ -150,12 +154,12 @@ machine members(
     frame: @mutable |execution|::Frame,
     at: u64,
     end: u64,
-    resolve_names: bool
+    resolve_names: bool8
 ) -> |execution|::ExecutionOutcome
     terminates by 64 - at
     requires at <= 64
 {
-    transition {
+    let outcome: |execution|::ExecutionOutcome = match {
         at >= end || at >= 64 -> |execution|::ExecutionOutcome::Success,
         _ -> {
             let original: |model|::Value = store.space.objects[at].value;
@@ -172,13 +176,15 @@ machine members(
                 |model|::Value::NameReference { name, scope } -> named_member(input, store, bindings, frame, at, name, scope, resolve_names),
                 _ -> |execution|::ExecutionOutcome::Success
             };
-            transition status {
+            match status {
                 |execution|::ExecutionOutcome::Success -> members(input, store, bindings, frame, at + 1, end, resolve_names),
                 _ -> status
             }
         }
-    }
+    };
+    outcome
 }
+
 machine validate_bytes(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -186,12 +192,13 @@ machine validate_bytes(
     at: u64
 ) -> |execution|::ExecutionOutcome {
     let value: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, frame.source_length, frame.body.unit, store, at);
-    match value.outcome {
+    let dispatch_result: |execution|::ExecutionOutcome = match value.outcome {
         |byte_storage|::ByteOutcome::Success -> |execution|::ExecutionOutcome::Success,
         |byte_storage|::ByteOutcome::Capacity -> |execution|::ExecutionOutcome::Capacity,
         |byte_storage|::ByteOutcome::Encoding -> |execution|::ExecutionOutcome::BadEncoding,
         _ -> |execution|::ExecutionOutcome::InvalidState
-    }
+    };
+    dispatch_result
 }
 
 machine named_member(
@@ -202,20 +209,20 @@ machine named_member(
     at: u64,
     name: |model|::Path,
     scope: |model|::Path,
-    resolve_names: bool
+    resolve_names: bool8
 ) -> |execution|::ExecutionOutcome
     requires at < 64
 {
     let found: |model|::Lookup = |execution_names|::execution_lookup(@bindings.space, name, scope);
     let data: |model|::ReferenceState = |generic_values|::data_object(@bindings.space, found.object);
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         !resolve_names && found.outcome == |model|::Outcome::MissingObject -> |execution|::ExecutionOutcome::Success,
         found.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(found.outcome),
         data.outcome != |model|::Outcome::Success || data.object >= bindings.space.object_count || data.object >= 64 ->
             |execution|::ExecutionOutcome::InvalidState,
         _ -> {
             let target: |model|::Value = bindings.space.objects[data.object].value;
-            transition {
+            match {
                 target in |model|::Value::BufferField || target in |model|::Value::VariableBufferField -> {
                     let snapshot: |fields|::FieldValueRead = |fields|::read(input, frame.source_length, frame.body.unit, bindings, data.object, frame.size);
                     capture_field(store, at, snapshot)
@@ -239,7 +246,8 @@ machine named_member(
                 _ -> |execution|::ExecutionOutcome::UnsupportedValue
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 // The element already owns a slot in the staged graph. Update only its payload
@@ -251,7 +259,7 @@ machine capture_field(
 ) -> |execution|::ExecutionOutcome
     requires at < 64
 {
-    transition snapshot {
+    let outcome: |execution|::ExecutionOutcome = match snapshot {
         |fields|::FieldValueRead::Integer { number } -> {
             store.space.objects[at].value = |model|::Value::Integer { number: number };
             |execution|::ExecutionOutcome::Success
@@ -264,5 +272,6 @@ machine capture_field(
             |execution|::ExecutionOutcome::Success
         },
         |fields|::FieldValueRead::Failure { reason } -> |field_operands|::failure(reason)
-    }
+    };
+    outcome
 }

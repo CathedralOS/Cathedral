@@ -29,6 +29,7 @@ data Next [copy] {
     case Continue(next_depth: u64);
     case Stop(status: |model|::Outcome, execution: |execution|::ExecutionOutcome, offset: u64);
 }
+
 machine suspended(
     state: @mutable |program|::Program,
     root: |initialization|::Cursor,
@@ -40,6 +41,7 @@ machine suspended(
     // One dispatch per instruction that yielded, plus at most sixteen returns.
     dispatch(state, @mutable stack, 1, budget +% 16)
 }
+
 machine dispatch(
     state: @mutable |program|::Program,
     stack: @mutable TableStack,
@@ -48,7 +50,7 @@ machine dispatch(
 ) -> |initialization|::LoadResult
     terminates by turns
 {
-    transition {
+    let outcome: |initialization|::LoadResult = match {
         depth == 0 || depth > 16 -> |initialization|::result(|model|::Outcome::InvalidState, |execution|::ExecutionOutcome::InvalidState, 0, 0),
         turns == 0 ->
             |initialization|::result(
@@ -63,8 +65,10 @@ machine dispatch(
                 Next::Stop { status, execution, offset } ->
                     |initialization|::cursor_result(state, @stack.frames[depth - 1].cursor, status, execution, offset, work(stack, depth, 0, 0))
             }
-    }
+    };
+    outcome
 }
+
 machine work(
     stack: @TableStack,
     depth: u64,
@@ -79,6 +83,7 @@ machine work(
         false -> sum
     }
 }
+
 machine advance(
     state: @mutable |program|::Program,
     stack: @mutable TableStack,
@@ -96,7 +101,7 @@ machine advance(
     };
     let request: |runtime_model|::TableRequest = current.runtime.table_request;
     let offset: u64 = current.load.offset;
-    transition {
+    let outcome: Next = match {
         status != |model|::Outcome::Success || current.execution != |execution|::ExecutionOutcome::Success ->
             Next::Stop { status: status, execution: current.execution, offset: offset },
         request in |runtime_model|::TableRequest::None ->
@@ -113,7 +118,7 @@ machine advance(
             current.runtime.table_request = |runtime_model|::TableRequest::None;
             let fuel: u64 = limit - current.work;
             let choice: |table_selection|::Choice = |table_selection|::resolve(state, request);
-            transition choice {
+            match choice {
                 |table_selection|::Choice::Failure { reason } -> Next::Stop { status: status, execution: reason, offset: offset },
                 |table_selection|::Choice::Missing -> {
                     let answered: |execution|::ExecutionOutcome = |table_execution|::complete_missing(@mutable current.runtime);
@@ -126,7 +131,7 @@ machine advance(
                     let start: u64 = state.length;
                     current.load.space = state.store.space;
                     let opened: |execution|::ExecutionOutcome = open_child(state, @current.runtime, @image, placement);
-                    transition {
+                    match {
                         opened != |execution|::ExecutionOutcome::Success -> Next::Stop { status: status, execution: opened, offset: offset },
                         depth >= 16 -> Next::Stop {
                                 status: status,
@@ -150,8 +155,10 @@ machine advance(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine complete_child(
     state: @mutable |program|::Program,
     stack: @mutable TableStack,
@@ -173,7 +180,7 @@ machine complete_child(
         target,
         parameter
     );
-    transition status == |execution|::ExecutionOutcome::Success {
+    let outcome: Next = match status == |execution|::ExecutionOutcome::Success {
         true -> {
             frame.cursor.work = frame.cursor.work +% spent;
             frame.cursor.runtime.steps = frame.cursor.runtime.steps +% spent;
@@ -184,8 +191,10 @@ machine complete_child(
                 execution: status,
                 offset: frame.cursor.load.offset
             }
-    }
+    };
+    outcome
 }
+
 machine open_child(
     state: @mutable |program|::Program,
     runtime: @|runtime_model|::Runtime,
@@ -194,13 +203,13 @@ machine open_child(
 ) -> |execution|::ExecutionOutcome {
     let checked: |execution|::ExecutionOutcome = |table_selection|::can_install(state, runtime, @image.bytes, image.length);
     let length: u64 = image.length;
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         checked != |execution|::ExecutionOutcome::Success -> checked,
         length < 36 || length > 256 -> |execution|::ExecutionOutcome::InvalidState,
         _ -> {
             state.store.space.count = runtime.frames[0].namespace_base;
             let root: |model|::Lookup = |namespace|::level(state.store.space, placement.root);
-            transition root.outcome == |model|::Outcome::Success {
+            match root.outcome == |model|::Outcome::Success {
                 false -> |execution_names|::declaration_outcome(root.outcome),
                 true -> {
                     let unit: u64 = |table_sources|::next_unit(@state.sources);
@@ -210,5 +219,6 @@ machine open_child(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }

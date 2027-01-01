@@ -30,44 +30,50 @@ public data Request [copy] {
     action: u64;
     target: u64;
 }
+
 machine request(
     action: u64,
     target: u64
 ) -> Request {
     Request { action: action, target: target }
 }
+
 machine local(
     e: |screen|::Event,
     r: |place|::Rectangle
 ) -> |screen|::Event {
-    match e.kind & 255 == 1 {
+    let outcome: |screen|::Event = match e.kind & 255 == 1 {
         true -> |screen|::Event { kind: e.kind, a: e.a -| r.x, b: e.b -| r.y },
         false -> e
-    }
+    };
+    outcome
 }
+
 // Dock commands and transient task IDs use separate namespaces.
 public machine command_target(
     button: u64
 ) -> u64 {
-    match button {
+    let outcome: u64 = match button {
         11 -> 19,
         12 -> 20,
         _ -> button
-    }
+    };
+    outcome
 }
+
 public machine resolve(
     l: @mutable |desk|::Level,
     s: @mutable |screen|::Screen,
     e: |screen|::Event,
-    keys: bool
+    keys: bool8
 ) -> Request
     terminates?
 {
     let a: |place|::Rectangle = |desk|::area(l);
     let bar: |place|::Rectangle = |settings|::absolute(l.bar.view, l.bar.view.bar);
     let id: u64 = l.windows.focus;
-    let down: bool = e.kind & 0x7ff == 257;
-    let key: bool = e.kind & 255 == 2;
+    let down: bool8 = e.kind & 0x7ff == 257;
+    let key: bool8 = e.kind & 255 == 2;
     let event: |screen|::Event = local(e, a);
     match down {
         true -> {
@@ -79,22 +85,22 @@ public machine resolve(
         true -> |share|::clear(@mutable l.tools.files.review),
         false -> {}
     };
-    transition {
+    let outcome: Request = match {
         key && !keys -> request(CONSUME, 0),
         e.kind & 0x7ff == 1 && l.files.pressed -> {
             l.windows.consume = false;
             l.files.pressed = false;
-            transition {
+            match {
                 _ -> tool(l, s, 7, e)
             }
         },
         e.kind & 0x7ff == 1 && l.windows.consume -> {
             l.windows.consume = false;
-            transition l.windows.drag != 0 {
+            match l.windows.drag != 0 {
                 true -> {
-                    let moved: bool = event.a != l.windows.down_x || event.b != l.windows.down_y;
+                    let moved: bool8 = event.a != l.windows.down_x || event.b != l.windows.down_y;
                     |panes|::drag(@mutable l.windows, a, event.a, event.b, true);
-                    transition {
+                    match {
                         _ ->
                             request(
                                 match moved {
@@ -112,7 +118,7 @@ public machine resolve(
         down && |panes|::inside(bar, e.a, e.b) -> {
             let button: u64 = |chrome|::hit(@l.bar, e.a -| bar.x, e.b -| bar.y);
             l.windows.consume = button != 0;
-            transition button != 0 {
+            match button != 0 {
                 true -> request(SELECT, command_target(button)),
                 false -> request(FORWARD, 0)
             }
@@ -124,7 +130,7 @@ public machine resolve(
                 true -> |share|::clear(@mutable l.tools.files.review),
                 false -> {}
             };
-            transition {
+            match {
                 hit.id == 0 -> request(CONSUME, 0),
                 hit.action == |panes|::BODY && |panes|::application(hit.id) -> request(CLIENT, hit.id),
                 hit.action == |panes|::BODY -> tool(l, s, hit.id, e),
@@ -134,8 +140,10 @@ public machine resolve(
         key && !l.bar.app.editing && !l.bar.app.expanded && |panes|::utility(id) -> tool(l, s, id, e),
         key && id == 0 && !l.bar.app.editing && !l.bar.app.expanded -> request(CONSUME, 0),
         _ -> request(FORWARD, 0)
-    }
+    };
+    outcome
 }
+
 machine tool(
     l: @mutable |desk|::Level,
     s: @mutable |screen|::Screen,
@@ -149,8 +157,7 @@ machine tool(
         true -> |panes|::show(@mutable l.windows, id, id, l.bar.view.app),
         false -> {}
     };
-    let choice: u64 = match id == 7 && l.files.process.
-    state != |runner|::EMPTY {
+    let choice: u64 = match id == 7 && l.files.process.state != |runner|::EMPTY {
         true -> {
             l.files.pressed = l.files.pressed || e.kind & 0x7ff == 257;
             l.files.gesture = l.files.gesture || e.kind & 0x7ff == 257 || (e.kind & 255 == 2 && e.b == 1);
@@ -165,16 +172,18 @@ machine tool(
             };
             |guest|::deliver(@mutable l.files.process, s, input, false, true);
             0
-        }, false -> |utilities|::input(s, @mutable l.tools, id, @l.bar, @l.notes.files, local(e, s.area))
-    }
-    ;
-    transition {
+        },
+        false -> |utilities|::input(s, @mutable l.tools, id, @l.bar, @l.notes.files, local(e, s.area))
+    };
+    let outcome: Request = match {
         id == 7 && choice == |share|::OPEN_COPY -> request(OPEN_COPY, l.tools.files.review.target),
         (choice >= 2 && choice <= 10) || (id == 9 && |panes|::dynamic(choice)) -> request(SELECT, choice),
         choice >= 11 && choice <= 15 -> request(PREFERENCE, choice),
         _ -> request(CONSUME, 0)
-    }
+    };
+    outcome
 }
+
 machine decoration(
     l: @mutable |desk|::Level,
     a: |place|::Rectangle,
@@ -182,16 +191,16 @@ machine decoration(
     e: |screen|::Event
 ) -> Request {
     let id: u64 = h.id;
-    transition id > 0 && id < 19 {
+    let outcome: Request = match id > 0 && id < 19 {
         true -> {
             let ticket: u64 = l.windows.items[id].ticket;
             |panes|::show(@mutable l.windows, id, ticket, a);
-            transition {
+            match {
                 h.action == |panes|::CLOSE -> request(CLOSE, id),
                 h.action == |panes|::HIDE -> request(HIDE, id),
                 h.action == |panes|::SCALE -> {
                     l.windows.items[id].double_size = !l.windows.items[id].double_size;
-                    transition {
+                    match {
                         _ -> request(RELAYOUT, id)
                     }
                 },
@@ -200,26 +209,28 @@ machine decoration(
                         true -> 0,
                         false -> 1
                     };
-                    transition {
+                    match {
                         _ -> request(PLACED, id)
                     }
                 },
                 _ -> {
                     |panes|::begin(@mutable l.windows, a, h.action, e.a, e.b);
-                    transition {
+                    match {
                         _ -> request(RELAYOUT, id)
                     }
                 }
             }
         },
         false -> request(CONSUME, 0)
-    }
+    };
+    outcome
 }
+
 machine prompt(
     l: @mutable |desk|::Level,
     s: @mutable |screen|::Screen,
     e: |screen|::Event,
-    down: bool
+    down: bool8
 ) -> Request
     terminates?
 {
@@ -228,7 +239,7 @@ machine prompt(
     l.windows.consume = down;
     let op: u64 = |command|::input(@mutable l.prompt, s, local(e, s.area), @offered);
     let id: u64 = l.windows.focus;
-    transition {
+    let outcome: Request = match {
         !|ops|::available(offered.grants, op) -> request(CONSUME, 0),
         op == |ops|::MINIMIZE -> request(HIDE, id),
         (op == |ops|::MAXIMIZE || op == |ops|::RESTORE) && id > 0 && id < 19 -> {
@@ -236,7 +247,7 @@ machine prompt(
                 true -> 1,
                 false -> 0
             };
-            transition {
+            match {
                 _ -> request(PLACED, id)
             }
         },
@@ -256,5 +267,6 @@ machine prompt(
                     _ -> 0
                 }
             )
-    }
+    };
+    outcome
 }

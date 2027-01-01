@@ -7,6 +7,7 @@ use {aml}/namespace/names.omg;
 use {aml}/objects/object_metadata.omg;
 use {integer_helpers}/integers.omg;
 use execution_model.omg;
+
 public machine scalar_slot(
     size: |integers|::IntegerSize,
     value: |model|::Value
@@ -34,6 +35,7 @@ public machine scalar_slot(
                 slot: |execution_model|::Slot { initialized: false, number: 0 }
             })
     }
+
     machine scalar(
         size: |integers|::IntegerSize,
         number: u64
@@ -45,6 +47,7 @@ public machine scalar_slot(
         }
     }
 }
+
 public machine new_frame(
     method: |model|::Value,
     scope: |model|::Path,
@@ -82,7 +85,7 @@ public machine new_frame(
         let end: u64 = body.end;
         let source_unit: u64 = body.unit;
         let facts: |object_metadata|::MethodFacts = |object_metadata|::method_flags(flags);
-        transition {
+        let outcome: |execution_model|::ExecutionOutcome = match {
             source_unit != unit -> |execution_model|::ExecutionOutcome::SourceUnit,
             start > end || end > length -> |execution_model|::ExecutionOutcome::Truncated,
             (facts.argument_count as u64) != count -> |execution_model|::ExecutionOutcome::ArgumentCount,
@@ -96,7 +99,8 @@ public machine new_frame(
                 initialize(frame, scope, arguments, count, size, body, length);
                 |execution_model|::ExecutionOutcome::Success
             }
-        }
+        };
+        outcome
     }
 }
 
@@ -112,6 +116,7 @@ machine initialize(
     begin_body(frame, scope, size, body, length);
     frame_arguments(arguments, 0, count, frame)
 }
+
 // Both callers pass a fresh frame after validating the scope and span.
 machine begin_body(
     frame: @mutable |execution_model|::Frame,
@@ -127,6 +132,7 @@ machine begin_body(
     frame.pc = body.start;
     frame.end = body.end;
 }
+
 // Fill the seven binding slots in place. A frame also owns all operand,
 // block and lookup stacks, which must not be copied once per argument.
 machine frame_arguments(
@@ -137,14 +143,15 @@ machine frame_arguments(
 )
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    transition index < count && index < 7 {
+    match index < count && index < 7 {
         true -> {
             frame.arguments[index] = argument_binding(frame.size, arguments[index]);
             frame_arguments(arguments, index + 1, count, frame)
         },
         false -> {}
-    }
+    };
 }
+
 public machine argument_binding(
     size: |integers|::IntegerSize,
     operand: |execution_model|::Operand
@@ -154,6 +161,7 @@ public machine argument_binding(
         |execution_model|::Operand::Integer { number } -> scalar(size, number),
         |execution_model|::Operand::Object { object_id } -> (|execution_model|::Binding::Shared { shared_id: object_id })
     }
+
     machine scalar(
         size: |integers|::IntegerSize,
         number: u64
@@ -175,11 +183,11 @@ public machine observed_frame(
     unit: u64,
     length: u64
 ) -> |execution_model|::FrameResult {
-    transition object_id < 64 {
+    let dispatch_result: |execution_model|::FrameResult = match object_id < 64 {
         true -> {
             let observation: |model|::MethodDefinition = definitions[object_id];
             let checked: |execution_model|::ExecutionOutcome = validate(method, object_id, observation);
-            transition checked == |execution_model|::ExecutionOutcome::Success {
+            match checked == |execution_model|::ExecutionOutcome::Success {
                 true -> new_frame(method, observation.scope, arguments, count, size, unit, length),
                 false -> |execution_model|::FrameResult { outcome: checked, frame: empty_frame() }
             }
@@ -188,14 +196,16 @@ public machine observed_frame(
                 outcome: |execution_model|::ExecutionOutcome::MethodDefinition,
                 frame: empty_frame()
             }
-    }
+    };
+    dispatch_result
+
     // Only construct a frame after matching the retained definition.
     machine validate(
         method: |model|::Value,
         object_id: u64,
         observation: |model|::MethodDefinition
     ) -> |execution_model|::ExecutionOutcome {
-        transition method {
+        let outcome: |execution_model|::ExecutionOutcome = match method {
             |model|::Value::Method { flags, body } ->
                 match observation.present && observation.object_id == object_id && observation.flags == flags && observation.body.unit == body.unit
                         && observation.body.start == body.start && observation.body.end == body.end {
@@ -203,7 +213,8 @@ public machine observed_frame(
                     false -> |execution_model|::ExecutionOutcome::MethodDefinition
                 },
             _ -> |execution_model|::ExecutionOutcome::UnsupportedValue
-        }
+        };
+        outcome
     }
 }
 

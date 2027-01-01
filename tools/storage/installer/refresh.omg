@@ -16,15 +16,22 @@ public machine refresh_copies(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
     mutable users: |roots|::U64List;
-    transition (blocks? |roots|::collect_stock_roots(eng, vol, @mutable users)) && users.count <= |roots|::MAX_USERS && (blocks? visit(eng, vol, @users, 1)) {
+    let outcome: bool8 = match (blocks? |roots|::collect_stock_roots(eng, vol, @mutable users)) && users.count <= |roots|::MAX_USERS && (blocks? visit(
+            eng,
+            vol,
+            @users,
+            1
+        )) {
         true -> true,
         false -> {
             |io|::err_line("refresh: failed updating stock user copies");
             false
         }
-    }
+    };
+    outcome
 
     machine visit(
         eng: @mutable |heng|::Engine,
@@ -34,18 +41,20 @@ public machine refresh_copies(
     ) -> bool8
         requires users.count <= |roots|::MAX_USERS
         blocks?
-        terminates? {
-        transition i < users.count {
+        terminates?
+    {
+        let outcome: bool8 = match i < users.count {
             true -> {
                 let user: u64 = users.items[i];
-                transition (blocks? refresh(eng, vol, user, 3)) && (blocks? child(eng, vol, user, "Desktop", 4)) && (blocks? child(eng, vol, user, "Notes", 5))
+                match (blocks? refresh(eng, vol, user, 3)) && (blocks? child(eng, vol, user, "Desktop", 4)) && (blocks? child(eng, vol, user, "Notes", 5))
                         && (blocks? child(eng, vol, user, "Colors", 6)) {
                     true -> blocks? visit(eng, vol, users, i + 1),
                     false -> false
                 }
             },
             false -> true
-        }
+        };
+        outcome
     }
 
     machine child(
@@ -56,12 +65,14 @@ public machine refresh_copies(
         template: u64
     ) -> bool8
         blocks?
-        terminates? {
-        transition blocks? |hst|::store_named(eng, vol, 0u8, user, name) {
+        terminates?
+    {
+        let outcome: bool8 = match blocks? |hst|::store_named(eng, vol, 0u8, user, name) {
             |hst|::OptU64::Some { value } -> blocks? refresh(eng, vol, value, template),
             |hst|::OptU64::None -> true,
             _ -> false
-        }
+        };
+        outcome
     }
 
     machine refresh(
@@ -71,17 +82,19 @@ public machine refresh_copies(
         template: u64
     ) -> bool8
         blocks?
-        terminates? {
+        terminates?
+    {
         let current: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, obj);
         let target: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, template);
-        transition current {
+        let outcome: bool8 = match current {
             |records|::HeadOutcome::Valid { head } ->
                 match target {
                     |records|::HeadOutcome::Valid { head as stock } -> blocks? select_copy(eng, vol, obj, template, @head, @stock),
                     _ -> false
                 },
             _ -> false
-        }
+        };
+        outcome
     }
 
     machine select_copy(
@@ -93,13 +106,15 @@ public machine refresh_copies(
         target: @|records|::Head
     ) -> bool8
         blocks?
-        terminates? {
-        transition {
+        terminates?
+    {
+        let outcome: bool8 = match {
             |io|::bytes_eq(@cur.manifest[..], @target.manifest[..]) -> true,
             !(blocks? |roots|::manifest_in_template_events(eng, vol, template, @cur.manifest)) -> true,
             cur.revision == 0xFFFF_FFFF_FFFF_FFFFu64 -> false,
             _ -> blocks? publish_same_content(eng, vol, obj, cur, target)
-        }
+        };
+        outcome
     }
 
     machine publish_same_content(
@@ -112,7 +127,8 @@ public machine refresh_copies(
         requires cur.revision < 0xFFFF_FFFF_FFFF_FFFFu64
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
         let h: |records|::Head = |records|::Head {
             revision: cur.revision + 1,
             manifest: target.manifest,
@@ -132,7 +148,7 @@ public machine refresh_copies(
             |heng|::PutOutcome::Err { error } -> false,
             _ -> true
         };
-        transition ok1 && ok2 {
+        let outcome: bool8 = match ok1 && ok2 {
             true -> {
                 |io|::out_str("REFRESH: updated stock object ");
                 |io|::out_u64(obj);
@@ -140,6 +156,7 @@ public machine refresh_copies(
                 true
             },
             false -> false
-        }
+        };
+        outcome
     }
 }

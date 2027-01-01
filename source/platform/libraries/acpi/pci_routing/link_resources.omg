@@ -19,8 +19,9 @@ data Walk [copy] {
     ordinal: u64;
     selected: |resource_model|::Resource;
     outcome: |resource_model|::Outcome;
-    found: bool;
+    found: bool8;
 }
+
 // The object ID points to an already-evaluated _CRS Buffer. `byte_storage`
 // unwraps transparent aliases; explicit references are not followed here.
 public machine select_buffer(
@@ -32,7 +33,7 @@ public machine select_buffer(
     source_index: u32
 ) -> |model_file|::ResourceSelection {
     let snapshot: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, object);
-    transition snapshot.outcome == |byte_storage|::ByteOutcome::Success {
+    let dispatch_result: |model_file|::ResourceSelection = match snapshot.outcome == |byte_storage|::ByteOutcome::Success {
         true -> kind(snapshot, source_index),
         _ ->
             (|model_file|::ResourceSelection {
@@ -58,12 +59,14 @@ public machine select_buffer(
                     flags: 0
                 }
             })
-    }
+    };
+    dispatch_result
+
     machine kind(
         snapshot: |byte_storage|::ByteRead,
         source_index: u32
     ) -> |model_file|::ResourceSelection {
-        transition snapshot.kind == |byte_storage|::ByteKind::Buffer && snapshot.length <= 256 {
+        let dispatch_result: |model_file|::ResourceSelection = match snapshot.kind == |byte_storage|::ByteKind::Buffer && snapshot.length <= 256 {
             true -> copy(snapshot, source_index),
             _ ->
                 (|model_file|::ResourceSelection {
@@ -89,8 +92,10 @@ public machine select_buffer(
                         flags: 0
                     }
                 })
-        }
+        };
+        dispatch_result
     }
+
     machine copy(
         snapshot: |byte_storage|::ByteRead,
         source_index: u32
@@ -101,6 +106,7 @@ public machine select_buffer(
         result
     }
 }
+
 machine pr_copy(
     input: @[u8; 256],
     output: @mutable [u8; 4096],
@@ -109,14 +115,16 @@ machine pr_copy(
 ) -> u8
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    transition index < count && index < 256 {
+    let outcome: u8 = match index < count && index < 256 {
         true -> {
             output[index] = input[index];
             pr_copy(input, output, index + 1, count)
         },
         _ -> 0
-    }
+    };
+    outcome
 }
+
 // Physical descriptor ordinal counts every non-EndTag descriptor, including
 // retained unsupported descriptors. Whole-template validation precedes selection.
 public machine select_bytes(
@@ -125,7 +133,7 @@ public machine select_bytes(
     source_index: u32
 ) -> |model_file|::ResourceSelection {
     let template: |resource_model|::Template = |resource_template|::validate_template(input, length);
-    transition template.outcome == |resource_model|::Outcome::Success {
+    let dispatch_result: |model_file|::ResourceSelection = match template.outcome == |resource_model|::Outcome::Success {
         true -> count(input, length, source_index as u64, template.count),
         _ ->
             (|model_file|::ResourceSelection {
@@ -151,14 +159,16 @@ public machine select_bytes(
                     flags: 0
                 }
             })
-    }
+    };
+    dispatch_result
+
     machine count(
         input: @[u8; 4096],
         length: u64,
         index: u64,
         count: u64
     ) -> |model_file|::ResourceSelection {
-        transition index < count && length <= 4096 {
+        let dispatch_result: |model_file|::ResourceSelection = match index < count && length <= 4096 {
             true -> walk(input, length, index, count),
             _ ->
                 (|model_file|::ResourceSelection {
@@ -184,8 +194,10 @@ public machine select_bytes(
                         flags: 0
                     }
                 })
-        }
+        };
+        dispatch_result
     }
+
     machine walk(
         input: @[u8; 4096],
         length: u64,
@@ -200,7 +212,7 @@ public machine select_bytes(
             found: false
         };
         let result: Walk = pr_descriptors(input, length, index, initial, 0, count);
-        transition result.outcome == |resource_model|::Outcome::Success && result.found {
+        let dispatch_result: |model_file|::ResourceSelection = match result.outcome == |resource_model|::Outcome::Success && result.found {
             true -> selected(input, length, result.selected),
             _ ->
                 (|model_file|::ResourceSelection {
@@ -226,14 +238,16 @@ public machine select_bytes(
                         flags: 0
                     }
                 })
-        }
+        };
+        dispatch_result
     }
+
     machine selected(
         input: @[u8; 4096],
         length: u64,
         resource: |resource_model|::Resource
     ) -> |model_file|::ResourceSelection {
-        transition resource {
+        let dispatch_result: |model_file|::ResourceSelection = match resource {
             |resource_model|::Resource::IrqResource { irq } -> cardinality(input, length, resource, irq.interrupts, irq.extended),
             _ ->
                 (|model_file|::ResourceSelection {
@@ -259,20 +273,22 @@ public machine select_bytes(
                         flags: 0
                     }
                 })
-        }
+        };
+        dispatch_result
     }
+
     machine cardinality(
         input: @[u8; 4096],
         length: u64,
         resource: |resource_model|::Resource,
         interrupts: |resource_model|::Interrupts,
-        extended: bool
+        extended: bool8
     ) -> |model_file|::ResourceSelection {
         // A current IRQ assignment must identify exactly one interrupt. Existing
         // `irq_at` handles both mask and table IRQ encodings without a new IRQ type.
         let first: |resource_model|::NumberResult = |resource_irq|::irq_at(input, length, interrupts, 0);
         let second: |resource_model|::NumberResult = |resource_irq|::irq_at(input, length, interrupts, 1);
-        transition first.outcome == |resource_model|::Outcome::Success && second.outcome != |resource_model|::Outcome::Success {
+        let dispatch_result: |model_file|::ResourceSelection = match first.outcome == |resource_model|::Outcome::Success && second.outcome != |resource_model|::Outcome::Success {
             true -> publish(input, length, resource),
             _ ->
                 (|model_file|::ResourceSelection {
@@ -298,14 +314,16 @@ public machine select_bytes(
                         flags: 0
                     }
                 })
-        }
+        };
+        dispatch_result
     }
+
     machine publish(
         input: @[u8; 4096],
         length: u64,
         resource: |resource_model|::Resource
     ) -> |model_file|::ResourceSelection {
-        transition resource {
+        let dispatch_result: |model_file|::ResourceSelection = match resource {
             |resource_model|::Resource::IrqResource { irq } -> backing(input, length, resource),
             _ ->
                 (|model_file|::ResourceSelection {
@@ -331,8 +349,10 @@ public machine select_bytes(
                         flags: 0
                     }
                 })
-        }
+        };
+        dispatch_result
     }
+
     machine backing(
         input: @[u8; 4096],
         length: u64,
@@ -362,7 +382,7 @@ public machine select_bytes(
             }
         };
         _ = pr_publish_bytes(input, @mutable result.bytes, 0, length);
-        transition resource {
+        let dispatch_result: |model_file|::ResourceSelection = match resource {
             |resource_model|::Resource::IrqResource { irq } -> finished(result, irq),
             _ ->
                 (|model_file|::ResourceSelection {
@@ -388,8 +408,10 @@ public machine select_bytes(
                         flags: 0
                     }
                 })
-        }
+        };
+        dispatch_result
     }
+
     machine finished(
         result: |model_file|::ResourceSelection,
         irq: |resource_model|::Irq
@@ -399,6 +421,7 @@ public machine select_bytes(
         out
     }
 }
+
 machine pr_publish_bytes(
     input: @[u8; 4096],
     output: @mutable [u8; 4096],
@@ -413,6 +436,7 @@ machine pr_publish_bytes(
         _ -> (0)
     }
 }
+
 machine pr_publish_step(
     input: @[u8; 4096],
     output: @mutable [u8; 4096],
@@ -423,6 +447,7 @@ machine pr_publish_step(
         true -> write(input, output, index),
         _ -> (0)
     }
+
     machine write(
         input: @[u8; 4096],
         output: @mutable [u8; 4096],
@@ -434,6 +459,7 @@ machine pr_publish_step(
         0
     }
 }
+
 machine pr_descriptors(
     input: @[u8; 4096],
     length: u64,
@@ -450,6 +476,7 @@ machine pr_descriptors(
         _ -> (prior)
     }
 }
+
 machine pr_descriptor_step(
     input: @[u8; 4096],
     length: u64,
@@ -462,6 +489,7 @@ machine pr_descriptor_step(
         true -> parse(input, length, wanted, prior),
         _ -> (prior)
     }
+
     machine parse(
         input: @[u8; 4096],
         length: u64,
@@ -474,6 +502,7 @@ machine pr_descriptor_step(
             _ -> (Walk { at: 0, ordinal: 0, selected: |resource_model|::Resource::None, outcome: parsed.outcome, found: false })
         }
     }
+
     machine selected(
         wanted: u64,
         prior: Walk,

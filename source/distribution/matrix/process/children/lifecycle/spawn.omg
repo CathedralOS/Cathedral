@@ -23,9 +23,10 @@ public const MAX_IMAGES: u64 = 14u64;
 
 public machine owner_word(
     op: u64
-) -> bool {
+) -> bool8 {
     op == |matrix|::SPAWN || op == |matrix|::RUN_PAGES || op == |matrix|::RUN_MEMORY
 }
+
 public machine owner(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -35,10 +36,12 @@ public machine owner(
     blocks?
     terminates?
 {
-    transition frame.payload[1] < 5u64 {
+    let outcome: u64 = match frame.payload[1] < 5u64 {
         true -> blocks? slotted(gate, context, frame, frame.payload[1]),
         _ -> blocks? |child_reply|::reply(gate, context, |child_reply|::error(|kernel|::DENIED))
-    }
+    };
+    outcome
+
     machine slotted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -50,15 +53,17 @@ public machine owner(
         blocks?
         terminates?
     {
-        transition {
+        let outcome: u64 = match {
             frame.payload[0] == |matrix|::SPAWN && frame.payload[3] < 16384u64 && |geometry|::zeros_from(@frame.payload, 5u64) ->
                 blocks? spawning(gate, context, slot, frame),
             frame.payload[0] == |matrix|::RUN_PAGES && |geometry|::zeros_from(@frame.payload, 4u64) ->
                 blocks? paged(gate, context, slot, frame.payload[2], frame.payload[3]),
             frame.payload[0] == |matrix|::RUN_MEMORY && |geometry|::zeros_from(@frame.payload, 3u64) -> blocks? funded(gate, context, slot, frame.payload[2]),
             _ -> blocks? |child_reply|::reply(gate, context, |child_reply|::error(|kernel|::DENIED))
-        }
+        };
+        outcome
     }
+
     machine spawning(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -73,6 +78,7 @@ public machine owner(
         let status: u64 = blocks? spawn(gate, context, slot, frame.payload[2], frame.payload[3], frame.payload[4]);
         blocks? |child_reply|::reply(gate, context, |child_reply|::error(status))
     }
+
     // Stage resource limits for the next launch in this slot.
     machine paged(
         gate: @|kernel|::Gate,
@@ -90,6 +96,7 @@ public machine owner(
         context.staged_reader[slot] = reader_pages;
         blocks? |child_reply|::reply(gate, context, |child_reply|::ok())
     }
+
     machine funded(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -105,6 +112,7 @@ public machine owner(
         blocks? |child_reply|::reply(gate, context, |child_reply|::ok())
     }
 }
+
 public machine spawn(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -118,11 +126,13 @@ public machine spawn(
     blocks?
     terminates?
 {
-    transition !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64 && mask < 16384u64 && !(context.launch.phase != 0u64
-            && |bounds|::child_slot(context.launch.slot) == slot) {
+    let outcome: u64 = match !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64 && mask < 16384u64
+            && !(context.launch.phase != 0u64 && |bounds|::child_slot(context.launch.slot) == slot) {
         true -> blocks? targeted(gate, context, slot, |task_main|::launch(gate, launch_index), mask, argument),
         _ -> (|kernel|::BUSY)
-    }
+    };
+    outcome
+
     machine targeted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -141,6 +151,7 @@ public machine spawn(
             _ -> (target)
         }
     }
+
     machine gathering(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -157,6 +168,7 @@ public machine spawn(
         mutable loans: [u64; 14];
         blocks? collect(gate, context, slot, target, mask, argument, @mutable loans, 0u64, 0u64)
     }
+
     machine collect(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -178,6 +190,7 @@ public machine spawn(
             _ -> blocks? |construction|::start_lent(gate, context, slot, target, loans, count, argument, |services|::INTERACTION | |services|::STORAGE)
         }
     }
+
     machine check_bit(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -194,11 +207,13 @@ public machine spawn(
         blocks?
         terminates?
     {
-        transition (mask & (1u64 << index)) != 0u64 {
+        let outcome: u64 = match (mask & (1u64 << index)) != 0u64 {
             true -> blocks? add_loan(gate, context, slot, target, mask, argument, loans, index, count, |task_main|::launch(gate, index)),
             _ -> blocks? collect(gate, context, slot, target, mask, argument, loans, index + 1u64, count)
-        }
+        };
+        outcome
     }
+
     machine add_loan(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -221,6 +236,7 @@ public machine spawn(
             _ -> (loan)
         }
     }
+
     machine added(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -242,6 +258,7 @@ public machine spawn(
         blocks? collect(gate, context, slot, target, mask, argument, loans, index + 1u64, count + 1u64)
     }
 }
+
 // Compute physical frames: load (image + stack + page tables, at least
 // SLOT_FRAMES) plus private pages and SLOT_FRAMES per descendant slot, unless
 // the owner staged an explicit count. The kernel reserves the load itself under
@@ -257,11 +274,13 @@ public machine physical_frames(
 {
     let mapped: u64 = |geometry|::plus(|geometry|::plus(image_pages, stack_pages), TABLE_FRAMES);
     let load: u64 = |geometry|::plus(larger(SLOT_FRAMES, mapped), private_pages);
-    transition staged != 0u64 {
+    let outcome: u64 = match staged != 0u64 {
         true -> (staged),
         _ -> (|geometry|::plus(load, descendants * SLOT_FRAMES))
-    }
+    };
+    outcome
 }
+
 machine larger(
     a: u64,
     b: u64

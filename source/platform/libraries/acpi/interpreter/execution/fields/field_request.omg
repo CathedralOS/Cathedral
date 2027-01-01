@@ -26,11 +26,12 @@ public data Request [copy] {
     case Bank(selector: Register, bank_value: u64, payload: Register, access: Access);
     case Index(selector: Register, data_register: Register, field: |field_model|::Field, access: Access);
 }
+
 public machine snapshot(
     space: @|model|::Namespace,
     pending: |exec|::FieldOperand
 ) -> Request {
-    transition pending {
+    let outcome: Request = match pending {
         |exec|::FieldOperand::Read { object } -> field(space, object, Access::Read),
         |exec|::FieldOperand::Store { object, value } -> field(space, object, Access::Store { value: value }),
         |exec|::FieldOperand::BytesStore { object, kind, length, bytes } ->
@@ -48,8 +49,10 @@ public machine snapshot(
                 _ -> Request::None
             },
         _ -> Request::None
-    }
+    };
+    outcome
 }
+
 // The String or Buffer is evaluated while its declaring method and source unit still exist.
 machine bytes_operand(
     input: @[u8; 1024],
@@ -60,7 +63,7 @@ machine bytes_operand(
     source: u64
 ) -> |exec|::FieldOperand {
     let data: |storage|::ByteRead = |storage|::read_bytes(input, length, unit, store, source);
-    transition {
+    let dispatch_result: |exec|::FieldOperand = match {
         data.outcome != |storage|::ByteOutcome::Success -> |exec|::FieldOperand::None,
         data.kind == |storage|::ByteKind::Buffer && serial_register(@store.space, target) in RegisterResult::Found ->
             |exec|::FieldOperand::SerialStore { object: target, length: data.length, bytes: data.bytes },
@@ -70,7 +73,8 @@ machine bytes_operand(
                 length: data.length,
                 bytes: data.bytes
             }
-    }
+    };
+    dispatch_result
 }
 
 // Ordinary byte-addressed regions take the evaluated bytes as the Store source.
@@ -81,42 +85,47 @@ machine bytes_field(
     access: Access
 ) -> Request {
     let request: Request = field(space, object, access);
-    let ordinary: bool = match request {
+    let ordinary: bool8 = match request {
         Request::Normal { region, field, access as source } -> ordinary_space(region.space),
         Request::Bank { selector, bank_value, payload, access as source } -> ordinary_space(selector.region.space) && ordinary_space(payload.region.space),
         Request::Index { selector, data_register, field, access as source } ->
             ordinary_space(selector.region.space) && ordinary_space(data_register.region.space),
         _ -> false
     };
-    match ordinary {
+    let outcome: Request = match ordinary {
         true -> request,
         false -> Request::None
-    }
+    };
+    outcome
 }
+
 machine ordinary_space(
     space: |regions|::Space
-) -> bool {
+) -> bool8 {
     space in |regions|::Space::SystemMemory || space in |regions|::Space::SystemIO || space in |regions|::Space::PciConfig || space in |regions|::Space::EmbeddedControl
 }
+
 machine serial_register(
     space: @|model|::Namespace,
     target: u64
 ) -> RegisterResult {
-    transition normal_register(space, target) {
+    let outcome: RegisterResult = match normal_register(space, target) {
         RegisterResult::Found { register } ->
             match (register.region.space in |regions|::Space::GenericSerialBus || register.region.space in |regions|::Space::SmBus) && register.field.access.kind == |field_model|::AccessType::Buffer {
                 true -> RegisterResult::Found { register: register },
                 false -> RegisterResult::Missing
             },
         _ -> RegisterResult::Missing
-    }
+    };
+    outcome
 }
+
 machine field(
     space: @|model|::Namespace,
     id: u64,
     access: Access
 ) -> Request {
-    transition space.object_count <= 64 && id < space.object_count && id < 64 {
+    let outcome: Request = match space.object_count <= 64 && id < space.object_count && id < 64 {
         false -> Request::None,
         true ->
             match space.objects[id].value {
@@ -144,7 +153,8 @@ machine field(
                     },
                 _ -> Request::None
             }
-    }
+    };
+    outcome
 }
 
 machine bank(
@@ -155,7 +165,7 @@ machine bank(
     field: |field_model|::Field,
     access: Access
 ) -> Request {
-    transition normal_register(space, selector_id) {
+    let outcome: Request = match normal_register(space, selector_id) {
         RegisterResult::Found { register } ->
             match |regions|::at(space, region_id) {
                 |regions|::Description::Region { descriptor } ->
@@ -168,13 +178,15 @@ machine bank(
                 _ -> Request::None
             },
         _ -> Request::None
-    }
+    };
+    outcome
 }
+
 machine normal_register(
     space: @|model|::Namespace,
     id: u64
 ) -> RegisterResult {
-    transition space.object_count <= 64 && id < 64 && id < space.object_count {
+    let outcome: RegisterResult = match space.object_count <= 64 && id < 64 && id < space.object_count {
         false -> RegisterResult::Missing,
         true ->
             match space.objects[id].value {
@@ -193,15 +205,17 @@ machine normal_register(
                     },
                 _ -> RegisterResult::Missing
             }
-    }
+    };
+    outcome
 }
+
 machine indexed(
     selector: RegisterResult,
     data: RegisterResult,
     field: |field_model|::Field,
     access: Access
 ) -> Request {
-    transition selector {
+    let outcome: Request = match selector {
         RegisterResult::Found { register as index } ->
             match data {
                 RegisterResult::Found { register as port } -> Request::Index {
@@ -213,5 +227,6 @@ machine indexed(
                 _ -> Request::None
             },
         _ -> Request::None
-    }
+    };
+    outcome
 }

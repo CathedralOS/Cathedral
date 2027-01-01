@@ -18,7 +18,7 @@ public machine attach(
     admitted: @mutable |attempt|::Admitted,
     audio_route: u64,
     probe: @|probes|::ProbeConfig
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -47,14 +47,14 @@ public machine attach(
         true -> blocks? |seat|::seat_start(gate, clock, @mutable attempt, send, recv, @mutable admitted.session_peer, probe, 0u64),
         false -> (|seat|::SeatStart::Failed { code: 1u64 })
     };
-    transition started {
+    let outcome: bool8 = match started {
         |seat|::SeatStart::Ok { source_send, source_recv } -> {
             admitted.session_task = attempt.tasks[2];
             admitted.source_send = source_send;
             admitted.source_recv = source_recv;
             admitted.audio_setup = attempt.audio_setup;
             let configured: u64 = blocks? |seat|::seat_configure(gate, clock, @mutable admitted.session_peer, admitted.width, admitted.height);
-            transition configured == 0u64 {
+            match configured == 0u64 {
                 true -> blocks? bind_sources(gate, clock, admitted, audio_route),
                 false -> {
                     |diagnostic|::sample_2(gate, "session-configure-failed", configured, 0u64);
@@ -67,7 +67,8 @@ public machine attach(
             blocks? |attempt|::retire_attempt(gate, @mutable attempt);
             false
         }
-    }
+    };
+    outcome
 }
 
 // A provider may still hold a reader funded by an old descendant. Retry
@@ -85,7 +86,7 @@ machine drain(
 {
     |attempt|::reclaim(gate);
     let available: u64 = |kernel|::Kernel::pool_available(gate);
-    transition available < expected && step < 300u64 {
+    let outcome: u64 = match available < expected && step < 300u64 {
         true ->
             match |time|::read(gate, clock) {
                 |time|::Tick::Read { value } -> {
@@ -95,8 +96,10 @@ machine drain(
                 _ -> (available)
             },
         false -> (available)
-    }
+    };
+    outcome
 }
+
 machine display_port(
     gate: @|kernel|::Gate,
     clock: u64,
@@ -106,7 +109,7 @@ machine display_port(
     reaches none
     blocks?
 {
-    transition |ipc|::open(gate) {
+    let outcome: u64 = match |ipc|::open(gate) {
         |ipc|::Opened::Ready { channel } -> {
             let local: u64 = match index == 0u64 {
                 true -> (channel.sender),
@@ -117,7 +120,7 @@ machine display_port(
                 false -> (channel.sender)
             };
             let sent: u64 = blocks? |handoff|::give(gate, clock, route, remote, index);
-            transition sent == 0u64 {
+            match sent == 0u64 {
                 true -> (local),
                 false -> {
                     _ = |kernel|::Kernel::close(gate, local);
@@ -126,7 +129,8 @@ machine display_port(
             }
         },
         _ -> (0u64)
-    }
+    };
+    outcome
 }
 
 machine bind_sources(
@@ -134,7 +138,7 @@ machine bind_sources(
     clock: u64,
     admitted: @mutable |attempt|::Admitted,
     audio_route: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -153,18 +157,18 @@ machine bind_sources(
             let audio_status: u64 = blocks? |handoff|::give(gate, clock, audio_route, admitted.audio_setup, 0u64);
             match audio_status != 0u64 {
                 true -> |diagnostic|::write_line(gate, "Cathedral desktop: audio unavailable\n"),
-                _ -> {
-                }
+                _ -> {}
             };
             admitted.audio_setup = 0u64;
         },
         false -> |handoff|::close(gate, @mutable admitted.audio_setup)
     };
-    transition second == 0u64 {
+    let outcome: bool8 = match second == 0u64 {
         true -> true,
         false -> {
             |diagnostic|::sample_2(gate, "input-connect-failed", first, second);
             false
         }
-    }
+    };
+    outcome
 }

@@ -51,7 +51,7 @@ public machine owner(
     }
 
     machine choose_loan(
-        active: bool,
+        active: bool8,
         handle: u64
     ) -> u64 {
         transition active {
@@ -92,18 +92,19 @@ public machine owner(
     {
         let ep0: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
         let ep1: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-        let w_ready: bool = blocks? |gates|::wait(gate, ready_ep);
-        let p_peer: bool = ep0 < |kernel|::ERROR_BASE && |gates|::post(gate, ep0);
-        let p_branch: bool = |gates|::post(gate, start_ep);
-        let w_done: bool = ep1 < |kernel|::ERROR_BASE && blocks? |gates|::wait(gate, ep1);
+        let w_ready: bool8 = blocks? |gates|::wait(gate, ready_ep);
+        let p_peer: bool8 = ep0 < |kernel|::ERROR_BASE && |gates|::post(gate, ep0);
+        let p_branch: bool8 = |gates|::post(gate, start_ep);
+        let w_done: bool8 = ep1 < |kernel|::ERROR_BASE && blocks? |gates|::wait(gate, ep1);
         let cancelled: u64 = blocks? |kernel|::Kernel::task_cancel(gate, child);
         let waited: |task|::Exit = blocks? |task|::wait(gate, child);
         // Loans return only after the entire spinning subtree is reclaimed.
         let reclaimed_first_launch: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
         let reclaimed_second_launch: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
-        let lent: bool = descendants != 0u64;
-        transition w_ready && p_peer && p_branch && w_done && cancelled == 0u64 && is_cancelled(waited) && reclaimed_first_launch < |kernel|::ERROR_BASE
-                && reclaimed_second_launch < |kernel|::ERROR_BASE && ((reclaimed_first_launch != first_descendant_launch) == lent) && ((reclaimed_second_launch != second_descendant_launch) == lent) {
+        let lent: bool8 = descendants != 0u64;
+        let condition: bool8 = w_ready && p_peer && p_branch && w_done && cancelled == 0u64 && is_cancelled(waited) && reclaimed_first_launch < |kernel|::ERROR_BASE
+            && reclaimed_second_launch < |kernel|::ERROR_BASE && ((reclaimed_first_launch != first_descendant_launch) == lent) && ((reclaimed_second_launch != second_descendant_launch) == lent);
+        transition condition {
             true -> (0u64),
             _ -> (4u64)
         }
@@ -111,7 +112,7 @@ public machine owner(
 
     machine is_cancelled(
         exit: |task|::Exit
-    ) -> bool {
+    ) -> bool8 {
         transition exit {
             |task|::Exit::Cancelled -> (true),
             _ -> (false)
@@ -146,7 +147,7 @@ public machine peer(
         blocks?
         terminates?
     {
-        let woke: bool = blocks? |gates|::wait(gate, ep0);
+        let woke: bool8 = blocks? |gates|::wait(gate, ep0);
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition woke {
             true -> blocks? start_window(gate, yielding, ep1, clock, tick),
@@ -165,10 +166,11 @@ public machine peer(
         blocks?
         terminates?
     {
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? spin_loop(gate, yielding, ep1, clock, |time|::after(value, 128u64)),
             |time|::Tick::Failed { code } -> (3u64)
-        }
+        };
+        outcome
     }
 
     machine spin_loop(
@@ -201,7 +203,8 @@ public machine peer(
         blocks?
         terminates?
     {
-        transition |time|::reached(current, deadline) {
+        let condition: bool8 = |time|::reached(current, deadline);
+        transition condition {
             true -> finish(gate, ep1),
             _ -> blocks? maybe_yield(gate, yielding, ep1, clock, deadline)
         }
@@ -222,6 +225,7 @@ public machine peer(
             true -> blocks? do_yield(gate, yielding, ep1, clock, deadline),
             _ -> blocks? spin_loop(gate, yielding, ep1, clock, deadline)
         }
+
         machine do_yield(
             gate: @|kernel|::Gate,
             yielding: u64,
@@ -244,7 +248,8 @@ public machine peer(
     ) -> u64
         reaches none
     {
-        transition |gates|::post(gate, ep1) {
+        let condition: bool8 = |gates|::post(gate, ep1);
+        transition condition {
             true -> (0u64),
             _ -> (5u64)
         }
@@ -386,10 +391,10 @@ public machine branch(
     {
         let ep1: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
         let ep0: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
-        let p_ready: bool = ep1 < |kernel|::ERROR_BASE && |gates|::post(gate, ep1);
-        let w_start: bool = ep0 < |kernel|::ERROR_BASE && blocks? |gates|::wait(gate, ep0);
-        let ok0: bool = maybe_post(gate, descendants >= 1u64, first_start_sender);
-        let ok1: bool = maybe_post(gate, descendants >= 2u64, second_start_sender);
+        let p_ready: bool8 = ep1 < |kernel|::ERROR_BASE && |gates|::post(gate, ep1);
+        let w_start: bool8 = ep0 < |kernel|::ERROR_BASE && blocks? |gates|::wait(gate, ep0);
+        let ok0: bool8 = maybe_post(gate, descendants >= 1u64, first_start_sender);
+        let ok1: bool8 = maybe_post(gate, descendants >= 2u64, second_start_sender);
         transition p_ready && w_start && ok0 && ok1 {
             true -> blocks? worker(gate, argument),
             _ -> (5u64)
@@ -398,9 +403,9 @@ public machine branch(
 
     machine maybe_post(
         gate: @|kernel|::Gate,
-        active: bool,
+        active: bool8,
         ep: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition active {
@@ -432,7 +437,8 @@ public machine worker(
         terminates?
     {
         let ep0: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
-        transition ep0 < |kernel|::ERROR_BASE && blocks? |gates|::wait(gate, ep0) {
+        let condition: bool8 = ep0 < |kernel|::ERROR_BASE && blocks? |gates|::wait(gate, ep0);
+        transition condition {
             true -> blocks? run_mode(gate, argument),
             _ -> (1u64)
         }
@@ -493,10 +499,11 @@ public machine restarts(
         blocks?
         terminates?
     {
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? post_and_run(gate, clock, ep0, ep1, launch, |time|::after(value, 128u64)),
             |time|::Tick::Failed { code } -> (2u64)
-        }
+        };
+        outcome
     }
 
     machine post_and_run(
@@ -511,7 +518,8 @@ public machine restarts(
         blocks?
         terminates?
     {
-        transition |gates|::post(gate, ep0) {
+        let condition: bool8 = |gates|::post(gate, ep0);
+        transition condition {
             true -> blocks? restart_loop(gate, clock, ep1, launch, deadline, 0u64),
             _ -> (3u64)
         }
@@ -549,7 +557,8 @@ public machine restarts(
         blocks?
         terminates?
     {
-        transition count < 2u64 || !|time|::reached(current, deadline) {
+        let condition: bool8 = count < 2u64 || !|time|::reached(current, deadline);
+        transition condition {
             true -> blocks? spawn_and_cancel(gate, clock, ep1, launch, deadline, count),
             _ -> blocks? finish(gate, ep1, count)
         }
@@ -571,7 +580,8 @@ public machine restarts(
         let cancelled: u64 = blocks? |kernel|::Kernel::task_cancel(gate, child);
         let waited: |task|::Exit = blocks? |task|::wait(gate, child);
         let next_count: u64 = saturate_inc(count);
-        transition child < |kernel|::ERROR_BASE && cancelled == 0u64 && is_cancelled(waited) {
+        let condition: bool8 = child < |kernel|::ERROR_BASE && cancelled == 0u64 && is_cancelled(waited);
+        transition condition {
             true -> blocks? restart_loop(gate, clock, ep1, launch, deadline, next_count),
             _ -> (5u64)
         }
@@ -594,7 +604,8 @@ public machine restarts(
         reaches none
         blocks?
     {
-        transition count >= 2u64 && blocks? |gates|::wait(gate, ep1) {
+        let condition: bool8 = count >= 2u64 && blocks? |gates|::wait(gate, ep1);
+        transition condition {
             true -> (0u64),
             _ -> (6u64)
         }
@@ -602,7 +613,7 @@ public machine restarts(
 
     machine is_cancelled(
         exit: |task|::Exit
-    ) -> bool {
+    ) -> bool8 {
         transition exit {
             |task|::Exit::Cancelled -> (true),
             _ -> (false)
@@ -631,10 +642,11 @@ public machine idle_refill(
         reaches none
         terminates?
     {
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> spin_until(gate, clock, |time|::after(value, 30u64)),
             |time|::Tick::Failed { code } -> (2u64)
-        }
+        };
+        outcome
     }
 
     machine spin_until(
@@ -661,7 +673,8 @@ public machine idle_refill(
         reaches none
         terminates?
     {
-        transition |time|::reached(current, deadline) {
+        let condition: bool8 = |time|::reached(current, deadline);
+        transition condition {
             true -> (0u64),
             _ -> spin_until(gate, clock, deadline)
         }

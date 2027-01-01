@@ -53,7 +53,7 @@ public machine install_parsed(
     at: u64,
     policy: FieldNames
 ) -> |model|::Read {
-    transition parsed.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Read = match parsed.outcome == |model|::Outcome::Success {
         false -> |model|::Read {
                 outcome: parsed.outcome,
                 value: 0,
@@ -76,20 +76,23 @@ public machine install_parsed(
             };
             |model|::Read { outcome: result, value: 0, next: parsed.next, offset: at }
         }
-    }
+    };
+    dispatch_result
 }
+
 data BindingResult [copy] {
     case Failure(reason: |model|::Outcome);
     case Bound(binding: |model|::FieldBinding);
 }
+
 machine resolve(
     space: @|model|::Namespace,
     declaration: |field_model|::Declaration,
     policy: FieldNames
 ) -> BindingResult {
-    let indexed: bool = declaration.kind == |field_model|::DeclarationKind::Index;
+    let indexed: bool8 = declaration.kind == |field_model|::DeclarationKind::Index;
     let primary: |model|::Read = backing(space, declaration.primary_name, declaration.scope, indexed, policy);
-    transition {
+    let dispatch_result: BindingResult = match {
         primary.outcome != |model|::Outcome::Success -> BindingResult::Failure { reason: primary.outcome },
         declaration.kind == |field_model|::DeclarationKind::Field ->
             BindingResult::Bound {
@@ -97,7 +100,7 @@ machine resolve(
             },
         _ -> {
             let second: |model|::Read = backing(space, declaration.secondary_name, declaration.scope, true, policy);
-            transition {
+            match {
                 second.outcome != |model|::Outcome::Success -> BindingResult::Failure { reason: second.outcome },
                 indexed -> BindingResult::Bound {
                         binding: |model|::FieldBinding::Index { index_object: primary.value, data_object: second.value }
@@ -107,13 +110,15 @@ machine resolve(
                     }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine backing(
     space: @|model|::Namespace,
     name: |model|::Path,
     scope: |model|::Path,
-    field: bool,
+    field: bool8,
     policy: FieldNames
 ) -> |model|::Read {
     let found: |model|::Lookup = |namespace|::search_scoped($space, name, scope, policy in FieldNames::Method);
@@ -147,6 +152,7 @@ machine install_fields(
         _ -> (outcome)
     }
 }
+
 machine install_field_step(
     space: @mutable |model|::Namespace,
     policy: FieldNames,
@@ -163,6 +169,7 @@ machine install_field_step(
         index < count && index < 32 -> selected(space, policy, binding, declaration, list.fields[index]),
         _ -> (|model|::Outcome::Success)
     }
+
     machine selected(
         space: @mutable |model|::Namespace,
         policy: FieldNames,
@@ -170,12 +177,12 @@ machine install_field_step(
         declaration: |field_model|::Declaration,
         field: |field_model|::Field
     ) -> |model|::Outcome {
-        transition policy {
+        let dispatch_result: |model|::Outcome = match policy {
             FieldNames::Module -> install(space, policy, binding, declaration, field),
             FieldNames::Method { first_entry } -> {
                 let found: |model|::Lookup = |namespace|::locate($space, field.name);
                 let id: u64 = found.object;
-                transition {
+                match {
                     found.outcome == |model|::Outcome::MissingLevel -> install(space, policy, binding, declaration, field),
                     found.outcome != |model|::Outcome::Success -> found.outcome,
                     found.index < first_entry || found.index >= space.count || found.index >= 32 || !space.entries[found.index].has_object ->
@@ -193,8 +200,10 @@ machine install_field_step(
                     }
                 }
             }
-        }
+        };
+        dispatch_result
     }
+
     // The same Field statement may run again in a loop. Only descriptors
     // already created by this invocation at exactly this source span qualify.
     machine same_field(
@@ -202,15 +211,17 @@ machine install_field_step(
         expected: |model|::Span,
         declaration_start: u64
     ) -> |model|::Outcome {
-        transition value {
+        let outcome: |model|::Outcome = match value {
             |model|::Value::FieldUnit { binding, declaration, field } ->
                 match field.source.unit == expected.unit && field.source.start == expected.start && field.source.end == expected.end && declaration.source.start == declaration_start {
                     true -> |model|::Outcome::Success,
                     false -> |model|::Outcome::NameCollision
                 },
             _ -> |model|::Outcome::NameCollision
-        }
+        };
+        outcome
     }
+
     machine install(
         space: @mutable |model|::Namespace,
         policy: FieldNames,
@@ -220,15 +231,17 @@ machine install_field_step(
     ) -> |model|::Outcome {
         let value: |model|::Value = |model|::Value::FieldUnit { binding: binding, declaration: declaration, field: field };
         let allocated: |model|::Read = |namespace|::allocate_mut(space, value);
-        transition allocated.outcome == |model|::Outcome::Success {
+        let dispatch_result: |model|::Outcome = match allocated.outcome == |model|::Outcome::Success {
             true ->
                 match policy {
                     FieldNames::Method { first_entry } -> |namespace|::bind_created(space, declaration.scope, field.name, allocated.value),
                     FieldNames::Module -> bind(space, field, allocated.value)
                 },
             false -> allocated.outcome
-        }
+        };
+        dispatch_result
     }
+
     machine bind(
         space: @mutable |model|::Namespace,
         field: |field_model|::Field,

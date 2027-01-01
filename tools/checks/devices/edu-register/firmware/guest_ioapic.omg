@@ -11,7 +11,7 @@ const BASE: u64 = 0xfec00000;
 
 public machine exercise(
     gsi: u32
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|word|::ReadRole>
@@ -22,13 +22,13 @@ public machine exercise(
     let initial: |word|::Read = |word|::read_at(BASE);
     let id: |word|::Read = |window|::access(BASE, 0, |window|::Transfer::Read);
     let version: |word|::Read = |window|::access(BASE, 1, |window|::Transfer::Read);
-    transition equal(id, 0) {
+    let outcome: bool8 = match equal(id, 0) {
         true ->
             match version {
                 |word|::Read::Value { bits } ->
                     match |ioapic|::fixed_route(0, gsi, bits, 81, 0, false, true) {
                         |ioapic|::Route::Fixed { low_select, high_select, masked_low, enabled_low, destination_high } -> {
-                            let exercised: bool = round_trip(low_select, high_select, masked_low, destination_high);
+                            let exercised: bool8 = round_trip(low_select, high_select, masked_low, destination_high);
                             exercised && unchanged(initial)
                         },
                         _ -> false
@@ -36,14 +36,16 @@ public machine exercise(
                 _ -> false
             },
         false -> false
-    }
+    };
+    outcome
 }
+
 machine round_trip(
     lo: u8,
     hi: u8,
     masked: u32,
     destination: u32
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|word|::ReadRole>
@@ -53,15 +55,17 @@ machine round_trip(
 {
     let low: |word|::Read = |window|::access(BASE, lo, |window|::Transfer::Read);
     let high: |word|::Read = |window|::access(BASE, hi, |window|::Transfer::Read);
-    transition low {
+    let outcome: bool8 = match low {
         |word|::Read::Value { bits } ->
             match |ioapic|::masked_and_idle(bits) {
                 true -> restore_after(lo, hi, bits, high, masked, destination),
                 false -> false
             },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine restore_after(
     lo: u8,
     hi: u8,
@@ -69,7 +73,7 @@ machine restore_after(
     high: |word|::Read,
     masked: u32,
     destination: u32
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|word|::ReadRole>
@@ -77,24 +81,26 @@ machine restore_after(
     crashes? Trap
     crashes? Abort
 {
-    transition high {
+    let outcome: bool8 = match high {
         |word|::Read::Value { bits } -> {
-            let staged: bool = write(hi, destination) && write(lo, masked) && equal(|window|::access(BASE, hi, |window|::Transfer::Read), destination)
+            let staged: bool8 = write(hi, destination) && write(lo, masked) && equal(|window|::access(BASE, hi, |window|::Transfer::Read), destination)
                 && equal(|window|::access(BASE, lo, |window|::Transfer::Read), masked);
-            let restored_high: bool = write(hi, bits);
-            let restored_low: bool = write(lo, original);
+            let restored_high: bool8 = write(hi, bits);
+            let restored_low: bool8 = write(lo, original);
             staged && restored_high && restored_low && (original != masked || bits != destination) && equal(
                 |window|::access(BASE, hi, |window|::Transfer::Read),
                 bits
             ) && equal(|window|::access(BASE, lo, |window|::Transfer::Read), original)
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine write(
     select: u8,
     value: u32
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|word|::ReadRole>
@@ -104,27 +110,30 @@ machine write(
 {
     equal(|window|::access(BASE, select, |window|::Transfer::Write { value: value }), value)
 }
+
 machine equal(
     read: |word|::Read,
     value: u32
-) -> bool {
-    match read {
+) -> bool8 {
+    let outcome: bool8 = match read {
         |word|::Read::Value { bits } -> bits == value,
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine unchanged(
     initial: |word|::Read
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|word|::ReadRole>
     crashes? Trap
     crashes? Abort
 {
-    match initial {
+    let outcome: bool8 = match initial {
         |word|::Read::Value { bits } -> equal(|word|::read_at(BASE), bits),
         _ -> false
-    }
+    };
+    outcome
 }

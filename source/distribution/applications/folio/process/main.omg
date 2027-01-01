@@ -59,21 +59,23 @@ machine run_app(
 {
     mutable b: |files|::Cabinet;
     mutable canvas: |presentation|::Canvas;
-    transition blocks? |service|::send(gate, io, @b.editor, |op|::Command::AcquireInteraction) {
+    let outcome: u64 = match blocks? |service|::send(gate, io, @b.editor, |op|::Command::AcquireInteraction) {
         true -> {
-            let editing: bool = invitation == |edit|::EDIT;
+            let editing: bool8 = invitation == |edit|::EDIT;
             match editing {
                 true -> {},
                 false -> blocks? |disk|::start(gate, io, @mutable b)
             };
-            transition {
+            match {
                 (editing || invitation == |transfer|::OPEN_COPY) && !(blocks? |incoming|::receive(gate, io, @mutable b, editing)) -> (|kernel|::IO_ERROR),
                 _ -> blocks? poll(gate, io, @mutable b, @mutable canvas, 0)
             }
         },
         false -> (io.result.event.transport_status)
-    }
+    };
+    outcome
 }
+
 machine poll(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
@@ -85,17 +87,18 @@ machine poll(
     blocks?
     terminates?
 {
-    let ok: bool = blocks? |service|::send(gate, io, @b.editor, |op|::Command::Poll);
-    transition io.result.event.reply {
+    let ok: bool8 = blocks? |service|::send(gate, io, @b.editor, |op|::Command::Poll);
+    let outcome: u64 = match io.result.event.reply {
         |op|::Reply::View { view } -> {
-            transition {
+            match {
                 !ok -> (io.result.event.transport_status),
                 view.status != 0 || view.epoch == 0 || view.width == 0 || view.height == 0 -> blocks? wait(gate, io, b, canvas),
                 _ -> blocks? interact(gate, io, b, canvas, view, batch)
             }
         },
         _ -> (|kernel|::IO_ERROR)
-    }
+    };
+    outcome
 }
 
 machine interact(
@@ -139,11 +142,12 @@ machine interact(
         request == |input|::RELOAD -> blocks? |disk|::reload(gate, io, b),
         _ -> {}
     };
-    transition {
+    let outcome: u64 = match {
         view.more && batch < 7 -> blocks? poll(gate, io, b, canvas, batch + 1),
         blocks? |presentation|::frame(gate, io, b, canvas) -> blocks? wait(gate, io, b, canvas),
         _ -> blocks? recheck(gate, io, b, canvas)
-    }
+    };
+    outcome
 }
 
 machine recheck(
@@ -156,17 +160,19 @@ machine recheck(
     blocks?
     terminates?
 {
-    let ok: bool = blocks? |service|::send(gate, io, @b.editor, |op|::Command::View);
-    transition io.result.event.reply {
+    let ok: bool8 = blocks? |service|::send(gate, io, @b.editor, |op|::Command::View);
+    let outcome: u64 = match io.result.event.reply {
         |op|::Reply::View { view } -> {
-            transition ok && (view.epoch != b.editor.epoch || view.status != 0) {
+            match ok && (view.epoch != b.editor.epoch || view.status != 0) {
                 true -> blocks? poll(gate, io, b, canvas, 0),
                 false -> (|kernel|::IO_ERROR)
             }
         },
         _ -> (|kernel|::IO_ERROR)
-    }
+    };
+    outcome
 }
+
 machine wait(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
@@ -177,7 +183,8 @@ machine wait(
     blocks?
     terminates?
 {
-    transition blocks? |service|::send(gate, io, @b.editor, |op|::Command::Wait) {
+    let condition: bool8 = blocks? |service|::send(gate, io, @b.editor, |op|::Command::Wait);
+    transition condition {
         true -> blocks? poll(gate, io, b, canvas, 0),
         false -> (io.result.event.transport_status)
     }

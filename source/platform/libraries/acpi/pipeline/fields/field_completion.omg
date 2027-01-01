@@ -18,7 +18,7 @@ public machine read(
     result: |reader|::Step
 ) -> |exec|::ExecutionOutcome {
     let resume_at: u64 = position(current);
-    transition {
+    let dispatch_result: |exec|::ExecutionOutcome = match {
         !readable(current) -> |exec|::ExecutionOutcome::UnresolvedRegion,
         current.field_value_resume in |exec|::FieldValueResume::Update -> update(input, store, current, result),
         _ -> {
@@ -50,21 +50,24 @@ public machine read(
             };
             outcome
         }
-    }
+    };
+    dispatch_result
 }
 
 machine position(
     current: @|exec|::Frame
 ) -> u64 {
-    match current.field_value_resume {
+    let outcome: u64 = match current.field_value_resume {
         |exec|::FieldValueResume::Named { next } -> next,
         _ -> current.pc
-    }
+    };
+    outcome
 }
+
 public machine readable(
     current: @|exec|::Frame
-) -> bool {
-    let fits: bool = position(current) <= current.end && current.end <= current.source_length && current.source_length <= 1024;
+) -> bool8 {
+    let fits: bool8 = position(current) <= current.end && current.end <= current.source_length && current.source_length <= 1024;
     fits && current.field_operand in |exec|::FieldOperand::Read && match current.field_value_resume {
         |exec|::FieldValueResume::Named { next } -> next > current.pc,
         |exec|::FieldValueResume::Contribute -> true,
@@ -72,6 +75,7 @@ public machine readable(
         _ -> false
     }
 }
+
 // Increment and Decrement need the same field identity, even through Alias.
 // A copied table can supply the read but cannot acknowledge the new write.
 machine update(
@@ -80,24 +84,26 @@ machine update(
     frame: @mutable |exec|::Frame,
     result: |reader|::Step
 ) -> |exec|::ExecutionOutcome {
-    transition result {
+    let outcome: |exec|::ExecutionOutcome = match result {
         |reader|::Step::Integer { value } -> compute(input, store, frame, value),
         |reader|::Step::Buffer { length, bytes } -> {
             let converted: |integers|::IntegerResult = |conversions|::buffer_to_integer(frame.size, @bytes, length, |conversions|::EmptyPolicy::Reject);
-            transition converted.error == 0 {
+            match converted.error == 0 {
                 true -> compute(input, store, frame, converted.value),
                 false -> |exec|::ExecutionOutcome::UnsupportedValue
             }
         },
         _ -> |exec|::ExecutionOutcome::UnresolvedRegion
-    }
+    };
+    outcome
+
     machine compute(
         input: @[u8; 1024],
         store: @mutable |model|::ObjectStore,
         frame: @mutable |exec|::Frame,
         value: u64
     ) -> |exec|::ExecutionOutcome {
-        transition frame.field_value_resume {
+        let outcome: |exec|::ExecutionOutcome = match frame.field_value_resume {
             |exec|::FieldValueResume::Update { opcode } ->
                 match frame.field_operand {
                     |exec|::FieldOperand::Read { object } -> {
@@ -108,9 +114,11 @@ machine update(
                     _ -> |exec|::ExecutionOutcome::UnresolvedRegion
                 },
             _ -> |exec|::ExecutionOutcome::UnresolvedRegion
-        }
+        };
+        outcome
     }
 }
+
 // Consume the first access exactly once. The remaining target may be a
 // Local, a namespace object, or a second pending field write.
 machine finish(
@@ -128,6 +136,7 @@ machine finish(
         false -> outcome
     }
 }
+
 // A field Store expression contributes its original source, including its kind
 // and full width. The device may have accepted fewer bits.
 public machine stored(
@@ -136,7 +145,7 @@ public machine stored(
     frame: @mutable |exec|::Frame
 ) -> |exec|::ExecutionOutcome {
     let resume: |exec|::FieldValueResume = frame.field_value_resume;
-    transition resume {
+    let dispatch_result: |exec|::ExecutionOutcome = match resume {
         |exec|::FieldValueResume::PreparedBytes -> prepared_bytes(input, store, frame),
         |exec|::FieldValueResume::Quotient { target, number } ->
             match frame.field_operand in |exec|::FieldOperand::Store {
@@ -152,14 +161,16 @@ public machine stored(
                 }
             },
         _ -> |exec|::ExecutionOutcome::UnresolvedRegion
-    }
+    };
+    dispatch_result
+
     machine prepared_bytes(
         input: @[u8; 1024],
         store: @mutable |model|::ObjectStore,
         frame: @mutable |exec|::Frame
     ) -> |exec|::ExecutionOutcome {
         let pending: |exec|::FieldOperand = frame.field_operand;
-        transition pending {
+        let dispatch_result: |exec|::ExecutionOutcome = match pending {
             |exec|::FieldOperand::BytesStore { kind, length, bytes,.. } -> {
                 let outcome: |exec|::ExecutionOutcome = |byte_result|::explicit(
                     input,
@@ -173,8 +184,10 @@ public machine stored(
                 complete(frame, outcome)
             },
             _ -> |exec|::ExecutionOutcome::UnresolvedRegion
-        }
+        };
+        dispatch_result
     }
+
     machine complete(
         frame: @mutable |exec|::Frame,
         outcome: |exec|::ExecutionOutcome

@@ -35,6 +35,7 @@ public machine begin(
         true -> blocks? held(gate, context, slot, ticket, frame, packet, object),
         _ -> retained(context, slot, ticket, frame, packet, object)
     }
+
     machine held(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -55,6 +56,7 @@ public machine begin(
             _ -> blocks? refused(gate, object, status)
         }
     }
+
     machine refused(
         gate: @|kernel|::Gate,
         object: u64,
@@ -67,6 +69,7 @@ public machine begin(
         blocks? |present_retention|::release(gate, object);
         status
     }
+
     machine retained(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -89,6 +92,7 @@ public machine begin(
         0u64
     }
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -98,14 +102,15 @@ public machine step(
     terminates?
 {
     let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
-    transition {
+    match {
         !context.presentation_work.active -> done(),
         context.answers[slot].active -> blocks? draining(gate, context),
         context.presentation_work.submitted -> blocks? waiting(gate, context),
         !|transfer|::current(context) -> blocks? finish(gate, context, |kernel|::DENIED),
         _ -> blocks? submit(gate, context)
-    }
+    };
 }
+
 machine draining(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -117,6 +122,7 @@ machine draining(
     let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
     let status: u64 = blocks? |responses|::step(gate, context, slot);
 }
+
 machine submit(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -133,12 +139,14 @@ machine submit(
         status == |kernel|::WOULD_BLOCK -> done(),
         _ -> blocks? finish(gate, context, status)
     }
+
     machine submitted(
         context: @mutable |shared_state|::State
     ) {
         context.presentation_work.submitted = true;
     }
 }
+
 machine waiting(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -150,10 +158,12 @@ machine waiting(
     // Leave a completed reply with this job while the child's previous plain
     // answer is backpressured. Never overwrite that answer or repeat the image.
     let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
-    transition |backing|::ready(context) && !context.answers[slot].active {
+    let condition: bool8 = |backing|::ready(context) && !context.answers[slot].active;
+    transition condition {
         true -> blocks? received(gate, context),
         _ -> done()
     }
+
     machine received(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -163,12 +173,14 @@ machine waiting(
         terminates?
     {
         let answer: [u64; 8] = |backing|::take_reply(context);
-        transition |transfer|::current(context) {
+        let condition: bool8 = |transfer|::current(context);
+        transition condition {
             true -> blocks? finish_reply(gate, context, answer),
             _ -> blocks? finish(gate, context, |kernel|::DENIED)
         }
     }
 }
+
 machine finish(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -180,6 +192,7 @@ machine finish(
 {
     blocks? finish_reply(gate, context, |present_submission|::error(status))
 }
+
 machine finish_reply(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -197,6 +210,7 @@ machine finish_reply(
     blocks? settled(gate, context, work, reply[0]);
     let sent: u64 = blocks? |responses|::send(gate, context, slot, work.ticket, reply);
 }
+
 machine settled(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -219,5 +233,6 @@ machine settled(
         _ -> blocks? |present_surfaces|::finish_update(gate, context, slot, work.ticket.incarnation, work.frame, work.packet[2], status)
     }
 }
+
 machine done() {
 }

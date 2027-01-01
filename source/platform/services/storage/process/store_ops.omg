@@ -22,7 +22,7 @@ public data U64Outcome [copy] {
 }
 
 public data BoolOutcome [copy] {
-    case Ok(value: bool);
+    case Ok(value: bool8);
     case Err(error: |error|::StoreError);
 }
 
@@ -194,7 +194,7 @@ public machine get_u64_le_slice(
 public machine slices_equal(
     first_slice: @[u8],
     second_slice: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     let slice_length: u64 = first_slice.length;
@@ -202,12 +202,13 @@ public machine slices_equal(
         true -> (false),
         _ -> check_byte_index(first_slice, second_slice, 0u64, slice_length)
     }
+
     machine check_byte_index(
         first_slice: @[u8],
         second_slice: @[u8],
         byte_index: u64,
         slice_length: u64
-    ) -> bool
+    ) -> bool8
         requires byte_index <= slice_length && slice_length == first_slice.length && slice_length == second_slice.length
         reaches none
         terminates by byte_index -> |nat|::Nat::IncreasingTo(slice_length)
@@ -217,12 +218,13 @@ public machine slices_equal(
             _ -> (true)
         }
     }
+
     machine compare_byte(
         first_slice: @[u8],
         second_slice: @[u8],
         byte_index: u64,
         slice_length: u64
-    ) -> bool
+    ) -> bool8
         requires byte_index < slice_length && slice_length == first_slice.length && slice_length == second_slice.length
         reaches none
         terminates by byte_index -> |nat|::Nat::IncreasingTo(slice_length)
@@ -251,6 +253,7 @@ public machine copy_bytes(
     reaches none
 {
     loop_copy(dst, dst_off, src, src_off, 0u64, count)
+
     machine loop_copy(
         dst: @mutable [u8],
         dst_off: u64,
@@ -275,6 +278,7 @@ public machine copy_bytes(
             _ -> done()
         }
     }
+
     machine step(
         dst: @mutable [u8],
         dst_off: u64,
@@ -297,6 +301,7 @@ public machine copy_bytes(
         dst[dst_off + idx] = src[src_off + idx];
         loop_copy(dst, dst_off, src, src_off, idx + 1u64, count)
     }
+
     machine done()
         reaches none
     {
@@ -320,6 +325,7 @@ public machine next_key_after(
         true -> append_zero(key),
         _ -> (NextKeyOutcome::Exhausted)
     }
+
     machine append_zero(
         key: @|eng_page|::KeyBuf
     ) -> NextKeyOutcome
@@ -346,21 +352,24 @@ public machine read_quota(
     let quota_key: [u8; 2] = |records|::quota_key(root);
     mutable quota_bytes: [u8; 8];
     let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @quota_key[..], @mutable quota_bytes[..]);
-    transition record_read_outcome {
+    let outcome: U64Outcome = match record_read_outcome {
         |eng|::GetOutcome::NotFound -> (U64Outcome::Ok { value: 0u64 }),
         |eng|::GetOutcome::Found { len } -> parse_quota(@quota_bytes, len),
         |eng|::GetOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) })
-    }
+    };
+    outcome
+
     machine parse_quota(
         quota_bytes: @[u8; 8],
         record_byte_count: u64
     ) -> U64Outcome
         reaches none
     {
-        transition record_byte_count == 8u64 {
+        let outcome: U64Outcome = match record_byte_count == 8u64 {
             true -> (U64Outcome::Ok { value: get_u64_le_slice(@quota_bytes[..], 0u64) }),
             _ -> (U64Outcome::Err { error: |error|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 }
 
@@ -380,11 +389,12 @@ public machine write_quota(
     mutable quota_record_bytes: [u8; 8];
     put_u64_le_slice(@mutable quota_record_bytes[..], 0u64, value);
     let record_write_outcome: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @quota_record_key[..], @quota_record_bytes[..]);
-    transition record_write_outcome {
+    let outcome: UnitOutcome = match record_write_outcome {
         |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
         |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
         |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
-    }
+    };
+    outcome
 }
 
 public machine put_record(
@@ -400,11 +410,12 @@ public machine put_record(
     terminates?
 {
     let record_write_outcome: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, key, bytes);
-    transition record_write_outcome {
+    let outcome: UnitOutcome = match record_write_outcome {
         |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
         |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
         |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
-    }
+    };
+    outcome
 }
 
 public machine charge_and_put_record(
@@ -426,6 +437,7 @@ public machine charge_and_put_record(
         true -> (UnitOutcome::Err { error: |error|::StoreError::Capacity }),
         _ -> blocks? apply_charge(engine, gate, clock, vol, key, bytes, charged, kl + bl)
     }
+
     machine apply_charge(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -446,6 +458,7 @@ public machine charge_and_put_record(
             |records|::QuotaOutcome::Updated { charged } -> blocks? commit_charge(engine, gate, clock, vol, key, bytes, acc, charged)
         }
     }
+
     machine commit_charge(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -480,11 +493,12 @@ public machine ensure_record(
     terminates?
 {
     let existing: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, key);
-    transition existing {
+    let outcome: UnitOutcome = match existing {
         |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> blocks? put_record(engine, gate, clock, vol, key, bytes),
         |eng|::GetOutcome::NotFound -> blocks? charge_and_put_record(engine, gate, clock, vol, key, bytes, charged)
-    }
+    };
+    outcome
 }
 
 // Insert a record only if absent; if already present, verify byte-identity.
@@ -505,11 +519,13 @@ public machine retain_record(
     terminates?
 {
     let existing: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, key);
-    transition existing {
+    let outcome: UnitOutcome = match existing {
         |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> blocks? verify_same(engine, gate, clock, vol, key, bytes, len, scratch),
         |eng|::GetOutcome::NotFound -> blocks? charge_and_put_record(engine, gate, clock, vol, key, bytes, charged)
-    }
+    };
+    outcome
+
     machine verify_same(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -530,6 +546,7 @@ public machine retain_record(
             _ -> blocks? fetch_and_compare(engine, gate, clock, vol, key, bytes, scratch)
         }
     }
+
     machine fetch_and_compare(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -546,12 +563,14 @@ public machine retain_record(
     {
         let bl: u64 = bytes.length;
         let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, key, @mutable scratch[0..bl]);
-        transition g {
+        let outcome: UnitOutcome = match g {
             |eng|::GetOutcome::Found { len } -> check_eq(len, bl, @scratch[0..bl], bytes),
             |eng|::GetOutcome::NotFound -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
-        }
+        };
+        outcome
     }
+
     machine check_eq(
         len: u64,
         bl: u64,
@@ -560,7 +579,8 @@ public machine retain_record(
     ) -> UnitOutcome
         reaches none
     {
-        transition len == bl && slices_equal(got, expected) {
+        let condition: bool8 = len == bl && slices_equal(got, expected);
+        transition condition {
             true -> (UnitOutcome::Ok),
             _ -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
@@ -600,11 +620,13 @@ public machine remove_if_present(
     terminates?
 {
     let g: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, key);
-    transition g {
+    let outcome: UnitOutcome = match g {
         |eng|::GetOutcome::NotFound -> (UnitOutcome::Ok),
         |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> blocks? do_remove(engine, gate, clock, vol, key, len, charged)
-    }
+    };
+    outcome
+
     machine do_remove(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -624,6 +646,7 @@ public machine remove_if_present(
             _ -> blocks? refund_and_delete(engine, gate, clock, vol, key, kl + val_len, charged)
         }
     }
+
     machine refund_and_delete(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -643,6 +666,7 @@ public machine remove_if_present(
             |records|::QuotaOutcome::Updated { charged } -> blocks? apply_remove(engine, gate, clock, vol, key, charged, acc)
         }
     }
+
     machine apply_remove(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -657,12 +681,14 @@ public machine remove_if_present(
         terminates?
     {
         let removal_outcome: |eng|::RemoveOutcome = blocks? |eng|::engine_remove(engine, gate, clock, vol, key);
-        transition removal_outcome {
+        let outcome: UnitOutcome = match removal_outcome {
             |eng|::RemoveOutcome::Removed -> finish(next, charged),
             |eng|::RemoveOutcome::NotFound -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::RemoveOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
-        }
+        };
+        outcome
     }
+
     machine finish(
         next: u64,
         charged: @mutable Charged
@@ -689,11 +715,13 @@ public machine allocate_id(
     let next_id_key: [u8; 2] = |records|::next_id_key(root);
     mutable next_id_bytes: [u8; 8];
     let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @next_id_key[..], @mutable next_id_bytes[..]);
-    transition record_read_outcome {
+    let outcome: U64Outcome = match record_read_outcome {
         |eng|::GetOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) }),
         |eng|::GetOutcome::NotFound -> blocks? bump(engine, gate, clock, vol, @next_id_key[..], 1u64, charged),
         |eng|::GetOutcome::Found { len } -> blocks? parse_id(engine, gate, clock, vol, @next_id_key[..], @next_id_bytes, len, charged)
-    }
+    };
+    outcome
+
     machine parse_id(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -708,11 +736,13 @@ public machine allocate_id(
         blocks?
         terminates?
     {
-        transition record_byte_count == 8u64 {
+        let outcome: U64Outcome = match record_byte_count == 8u64 {
             true -> blocks? bump(engine, gate, clock, vol, next_id_key, get_u64_le_slice(@next_id_bytes[..], 0u64), charged),
             _ -> (U64Outcome::Err { error: |error|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
+
     machine bump(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -731,6 +761,7 @@ public machine allocate_id(
             _ -> blocks? write_next(engine, gate, clock, vol, next_id_key, id, id + 1u64, charged)
         }
     }
+
     machine write_next(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -771,6 +802,7 @@ public machine head_of(
         true -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Invalid }),
         _ -> blocks? fetch(engine, gate, clock, vol, root, id)
     }
+
     machine fetch(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -786,22 +818,25 @@ public machine head_of(
         let object_head_key: [u8; 10] = |records|::head_key(root, id);
         mutable object_head_bytes: [u8; 56];
         let head_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @object_head_key[..], @mutable object_head_bytes[..]);
-        transition head_read_outcome {
+        let outcome: |records|::HeadOutcome = match head_read_outcome {
             |eng|::GetOutcome::NotFound -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Missing }),
             |eng|::GetOutcome::Found { len } -> decode_found(@object_head_bytes, len),
             |eng|::GetOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: map_engine_err(error) })
-        }
+        };
+        outcome
     }
+
     machine decode_found(
         object_head_bytes: @[u8; 56],
         record_byte_count: u64
     ) -> |records|::HeadOutcome
         reaches none
     {
-        transition record_byte_count <= 56u64 {
+        let outcome: |records|::HeadOutcome = match record_byte_count <= 56u64 {
             true -> (|records|::decode_head(@object_head_bytes[0..record_byte_count])),
             _ -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
 }
 
@@ -821,6 +856,7 @@ public machine check_parent(
         true -> (UnitOutcome::Ok),
         _ -> blocks? check_exists(engine, gate, clock, vol, root, parent)
     }
+
     machine check_exists(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -860,6 +896,7 @@ public machine within_ancestry(
         true -> (BoolOutcome::Ok { value: true }),
         _ -> blocks? walk(engine, gate, clock, vol, root, object, scope, 0u64)
     }
+
     machine walk(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -882,6 +919,7 @@ public machine within_ancestry(
             _ -> blocks? step(engine, gate, clock, vol, root, cur, scope, depth)
         }
     }
+
     machine step(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -903,6 +941,7 @@ public machine within_ancestry(
             |records|::HeadOutcome::Valid { head } -> blocks? advance(engine, gate, clock, vol, root, cur, head.parent, scope, depth)
         }
     }
+
     machine advance(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -945,6 +984,7 @@ public machine list_children(
         true -> (U64Outcome::Err { error: |error|::StoreError::Invalid }),
         _ -> blocks? start_scan(engine, gate, clock, vol, root, parent, after + 1u64, out)
     }
+
     machine start_scan(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -964,6 +1004,7 @@ public machine list_children(
         let limit: u64 = out.length;
         blocks? scan_loop(engine, gate, clock, vol, root, parent, sk, 0u64, limit, out)
     }
+
     machine scan_one(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -976,11 +1017,13 @@ public machine list_children(
         blocks?
         terminates?
     {
-        transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
+        let outcome: |eng|::GetOutcome = match cur_key.len <= |eng_page|::MAX_KEY_BYTES {
             true -> (blocks? |eng|::engine_next_key_gte(engine, gate, clock, vol, @cur_key.bytes[0..cur_key.len], out_key)),
             _ -> (|eng|::GetOutcome::NotFound)
-        }
+        };
+        outcome
     }
+
     machine scan_loop(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1003,6 +1046,7 @@ public machine list_children(
             _ -> (U64Outcome::Ok { value: count })
         }
     }
+
     machine step(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1022,12 +1066,14 @@ public machine list_children(
     {
         mutable key: |eng_page|::KeyBuf;
         let s: |eng|::GetOutcome = blocks? scan_one(engine, gate, clock, vol, @cur_key, @mutable key);
-        transition s {
+        let outcome: U64Outcome = match s {
             |eng|::GetOutcome::NotFound -> (U64Outcome::Ok { value: count }),
             |eng|::GetOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> blocks? check_match(engine, gate, clock, vol, root, parent, key, count, limit, out)
-        }
+        };
+        outcome
     }
+
     machine check_match(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1050,6 +1096,7 @@ public machine list_children(
             _ -> (U64Outcome::Ok { value: count })
         }
     }
+
     machine check_parent_bytes(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1073,6 +1120,7 @@ public machine list_children(
             _ -> (U64Outcome::Ok { value: count })
         }
     }
+
     machine record_child(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1120,6 +1168,7 @@ public machine place_object(
         U64Outcome::Err { error } -> (ObjectOutcome::Err { error: error }),
         U64Outcome::Ok { value } -> blocks? write_records(engine, gate, clock, vol, root, value, head, charged)
     }
+
     machine write_records(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1142,6 +1191,7 @@ public machine place_object(
             UnitOutcome::Ok -> blocks? write_head(engine, gate, clock, vol, root, id, head, @hbytes, charged)
         }
     }
+
     machine write_head(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1164,6 +1214,7 @@ public machine place_object(
             UnitOutcome::Ok -> blocks? write_edge(engine, gate, clock, vol, root, id, head, charged)
         }
     }
+
     machine write_edge(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1205,11 +1256,13 @@ public machine read_entry_meta(
     let edge_key: [u8; 18] = |records|::edge_key(root, parent, id);
     mutable edge_metadata_bytes: [u8; 64];
     let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @edge_key[..], @mutable edge_metadata_bytes[..]);
-    transition record_read_outcome {
+    let outcome: MetaReadOutcome = match record_read_outcome {
         |eng|::GetOutcome::NotFound -> (MetaReadOutcome::Err { error: |error|::StoreError::Corrupt }),
         |eng|::GetOutcome::Err { error } -> (MetaReadOutcome::Err { error: map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> decode_edge(@edge_metadata_bytes, len)
-    }
+    };
+    outcome
+
     machine decode_edge(
         edge_metadata_bytes: @[u8; 64],
         record_byte_count: u64
@@ -1221,6 +1274,7 @@ public machine read_entry_meta(
             _ -> (MetaReadOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
+
     machine parse_meta(
         slice: @[u8]
     ) -> MetaReadOutcome
@@ -1254,6 +1308,7 @@ public machine clear_entry_meta(
         MetaReadOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
         MetaReadOutcome::Ok { metadata } -> blocks? clear_name(engine, gate, clock, vol, root, id, parent, @metadata, charged)
     }
+
     machine clear_name(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1269,11 +1324,13 @@ public machine clear_entry_meta(
         blocks?
         terminates?
     {
-        transition |metadata|::field_is_empty(@old.name) {
+        let condition: bool8 = |metadata|::field_is_empty(@old.name);
+        transition condition {
             true -> blocks? clear_type(engine, gate, clock, vol, root, id, parent, old, charged),
             _ -> blocks? remove_name(engine, gate, clock, vol, root, id, parent, old, charged)
         }
     }
+
     machine remove_name(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1296,6 +1353,7 @@ public machine clear_entry_meta(
             UnitOutcome::Ok -> blocks? clear_type(engine, gate, clock, vol, root, id, parent, old, charged)
         }
     }
+
     machine clear_type(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1311,11 +1369,13 @@ public machine clear_entry_meta(
         blocks?
         terminates?
     {
-        transition |metadata|::field_is_empty(@old.media_type) {
+        let condition: bool8 = |metadata|::field_is_empty(@old.media_type);
+        transition condition {
             true -> blocks? clear_edge(engine, gate, clock, vol, root, id, parent, charged),
             _ -> blocks? remove_type(engine, gate, clock, vol, root, id, parent, old, charged)
         }
     }
+
     machine remove_type(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1338,6 +1398,7 @@ public machine clear_entry_meta(
             UnitOutcome::Ok -> blocks? clear_edge(engine, gate, clock, vol, root, id, parent, charged)
         }
     }
+
     machine clear_edge(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1404,7 +1465,7 @@ machine write_entry_meta_mode(
     id: u64,
     parent: u64,
     meta: @|metadata|::Metadata,
-    replace_existing: bool,
+    replace_existing: bool8,
     charged: @mutable Charged
 ) -> UnitOutcome
     reaches none
@@ -1418,6 +1479,7 @@ machine write_entry_meta_mode(
         |metadata|::MetadataOutcome::Valid { value } ->
             blocks? check_canon(engine, gate, clock, vol, root, id, parent, meta, @value, @encoded, replace_existing, charged)
     }
+
     machine check_canon(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1429,18 +1491,20 @@ machine write_entry_meta_mode(
         value: @|metadata|::Metadata,
         decoded: @|metadata|::Metadata,
         encoded: @[u8; 64],
-        replace_existing: bool,
+        replace_existing: bool8,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
         blocks?
         terminates?
     {
-        transition |metadata|::metadata_equal(decoded, value) {
+        let condition: bool8 = |metadata|::metadata_equal(decoded, value);
+        transition condition {
             true -> blocks? check_name_collision(engine, gate, clock, vol, root, id, parent, value, encoded, replace_existing, charged),
             _ -> (UnitOutcome::Err { error: |error|::StoreError::Invalid })
         }
     }
+
     machine check_name_collision(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1451,18 +1515,20 @@ machine write_entry_meta_mode(
         parent: u64,
         value: @|metadata|::Metadata,
         encoded: @[u8; 64],
-        replace_existing: bool,
+        replace_existing: bool8,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
         blocks?
         terminates?
     {
-        transition |metadata|::field_is_empty(@value.name) {
+        let condition: bool8 = |metadata|::field_is_empty(@value.name);
+        transition condition {
             true -> blocks? maybe_clear_then_write(engine, gate, clock, vol, root, id, parent, value, encoded, replace_existing, charged),
             _ -> blocks? lookup_existing_name(engine, gate, clock, vol, root, id, parent, value, encoded, replace_existing, charged)
         }
     }
+
     machine lookup_existing_name(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1473,7 +1539,7 @@ machine write_entry_meta_mode(
         parent: u64,
         value: @|metadata|::Metadata,
         encoded: @[u8; 64],
-        replace_existing: bool,
+        replace_existing: bool8,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
@@ -1490,13 +1556,15 @@ machine write_entry_meta_mode(
             @directory_entry_key[..],
             @mutable existing_child_id_bytes[..]
         );
-        transition lookup_outcome {
+        let outcome: UnitOutcome = match lookup_outcome {
             |eng|::GetOutcome::NotFound -> blocks? maybe_clear_then_write(engine, gate, clock, vol, root, id, parent, value, encoded, replace_existing, charged),
             |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } ->
                 blocks? check_same_owner(engine, gate, clock, vol, root, id, parent, value, encoded, @existing_child_id_bytes, len, replace_existing, charged)
-        }
+        };
+        outcome
     }
+
     machine check_same_owner(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1509,7 +1577,7 @@ machine write_entry_meta_mode(
         encoded: @[u8; 64],
         existing_child_id_bytes: @[u8; 8],
         len: u64,
-        replace_existing: bool,
+        replace_existing: bool8,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
@@ -1518,11 +1586,13 @@ machine write_entry_meta_mode(
     {
         mutable expected_id: [u8; 8];
         put_u64_be_slice(@mutable expected_id[..], 0u64, id);
-        transition len == 8u64 && slices_equal(@existing_child_id_bytes[..], @expected_id[..]) {
+        let condition: bool8 = len == 8u64 && slices_equal(@existing_child_id_bytes[..], @expected_id[..]);
+        transition condition {
             true -> blocks? maybe_clear_then_write(engine, gate, clock, vol, root, id, parent, value, encoded, replace_existing, charged),
             _ -> (UnitOutcome::Err { error: |error|::StoreError::Conflict })
         }
     }
+
     machine maybe_clear_then_write(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1533,7 +1603,7 @@ machine write_entry_meta_mode(
         parent: u64,
         value: @|metadata|::Metadata,
         encoded: @[u8; 64],
-        replace_existing: bool,
+        replace_existing: bool8,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
@@ -1545,6 +1615,7 @@ machine write_entry_meta_mode(
             _ -> blocks? write_edge(engine, gate, clock, vol, root, id, parent, value, encoded, charged)
         }
     }
+
     machine replace_indices(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1567,6 +1638,7 @@ machine write_entry_meta_mode(
             UnitOutcome::Ok -> blocks? write_edge(engine, gate, clock, vol, root, id, parent, value, encoded, charged)
         }
     }
+
     machine write_edge(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1586,11 +1658,13 @@ machine write_entry_meta_mode(
         let tk: [u8; 18] = |records|::edge_key(root, parent, id);
         let def: |metadata|::Metadata = |metadata|::default_metadata();
         let empty: [u8; 0] = [];
-        transition |metadata|::metadata_equal(value, @def) {
+        let condition: bool8 = |metadata|::metadata_equal(value, @def);
+        transition condition {
             true -> blocks? write_edge_bytes(engine, gate, clock, vol, root, id, parent, value, @tk[..], @empty[..], charged),
             _ -> blocks? write_edge_bytes(engine, gate, clock, vol, root, id, parent, value, @tk[..], @encoded[..], charged)
         }
     }
+
     machine write_edge_bytes(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1615,6 +1689,7 @@ machine write_entry_meta_mode(
             UnitOutcome::Ok -> blocks? write_name_index(engine, gate, clock, vol, root, id, parent, value, charged)
         }
     }
+
     machine write_name_index(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1630,11 +1705,13 @@ machine write_entry_meta_mode(
         blocks?
         terminates?
     {
-        transition |metadata|::field_is_empty(@value.name) {
+        let condition: bool8 = |metadata|::field_is_empty(@value.name);
+        transition condition {
             true -> blocks? write_type_index(engine, gate, clock, vol, root, id, parent, value, charged),
             _ -> blocks? do_write_name(engine, gate, clock, vol, root, id, parent, value, charged)
         }
     }
+
     machine do_write_name(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1659,6 +1736,7 @@ machine write_entry_meta_mode(
             UnitOutcome::Ok -> blocks? write_type_index(engine, gate, clock, vol, root, id, parent, value, charged)
         }
     }
+
     machine write_type_index(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1674,11 +1752,13 @@ machine write_entry_meta_mode(
         blocks?
         terminates?
     {
-        transition |metadata|::field_is_empty(@value.media_type) {
+        let condition: bool8 = |metadata|::field_is_empty(@value.media_type);
+        transition condition {
             true -> (UnitOutcome::Ok),
             _ -> blocks? do_write_type(engine, gate, clock, vol, root, id, parent, value, charged)
         }
     }
+
     machine do_write_type(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,

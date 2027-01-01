@@ -4,13 +4,14 @@ use {aml}/model.omg;
 use {aml}/namespace/names.omg;
 
 public machine check(
-) -> bool {
+) -> bool8 {
     prefix(0, false) && prefix(1, true) && prefix(1, false) && prefix(16, false)
 }
+
 machine prefix(
     parents: u64,
-    rooted: bool
-) -> bool
+    rooted: bool8
+) -> bool8
     requires parents <= 16
 {
     mutable input: [u8; 1024];
@@ -21,26 +22,27 @@ machine prefix(
         false -> parents
     };
     input[offset] = 0;
-    let null: bool = check_path(@input, offset + 1, absolute, rooted, 0);
+    let null: bool8 = check_path(@input, offset + 1, absolute, rooted, 0);
     input[offset] = 0x2f;
     input[offset + 1] = 0;
     let empty: |model|::PathResult = |names|::namestring(@input, offset + 2, 0);
-    let single: bool = segments(input, offset, offset, absolute, rooted, 1);
+    let single: bool8 = segments(input, offset, offset, absolute, rooted, 1);
     input[offset] = 0x2e;
-    let dual: bool = segments(input, offset, offset + 1, absolute, rooted, 2);
+    let dual: bool8 = segments(input, offset, offset + 1, absolute, rooted, 2);
     input[offset] = 0x2f;
     null && empty.outcome == |model|::Outcome::BadEncoding && empty.offset == offset + 2 && single && dual && multi(input, offset, absolute, rooted, 1)
 }
+
 machine fill_prefix(
     input: @mutable [u8; 1024],
     count: u64,
-    rooted: bool,
+    rooted: bool8,
     at: u64
 )
     requires at <= 16 && count <= 16
     terminates by 16 - at
 {
-    transition at < count && at < 16 {
+    match at < count && at < 16 {
         true -> {
             input[at] = match rooted {
                 true -> 0x5c,
@@ -49,38 +51,41 @@ machine fill_prefix(
             fill_prefix(input, count, rooted, at + 1)
         },
         false -> {}
-    }
+    };
 }
+
 machine multi(
     input: [u8; 1024],
     offset: u64,
     parents: u64,
-    rooted: bool,
+    rooted: bool8,
     count: u64
-) -> bool
+) -> bool8
     requires offset <= 16 && count > 0 && count <= 17
     terminates by 17 - count
 {
-    transition count == 17 {
+    let outcome: bool8 = match count == 17 {
         true -> true,
         false -> {
             mutable wire: [u8; 1024] = input;
             wire[offset + 1] = count as u8;
-            transition segments(wire, offset, offset + 2, parents, rooted, count) {
+            match segments(wire, offset, offset + 2, parents, rooted, count) {
                 true -> multi(input, offset, parents, rooted, count + 1),
                 false -> false
             }
         }
-    }
+    };
+    outcome
 }
+
 machine segments(
     input: [u8; 1024],
     prefix_end: u64,
     start: u64,
     parents: u64,
-    rooted: bool,
+    rooted: bool8,
     count: u64
-) -> bool
+) -> bool8
     requires start <= 18 && count > 0 && count <= 16
 {
     mutable wire: [u8; 1024] = input;
@@ -90,6 +95,7 @@ machine segments(
     let short: |model|::PathResult = |names|::namestring(@wire, end - 1, 0);
     check_path(@wire, end, parents, rooted, count) && short.outcome == |model|::Outcome::Truncated && short.offset >= prefix_end
 }
+
 machine fill_segments(
     input: @mutable [u8; 1024],
     start: u64,
@@ -99,7 +105,7 @@ machine fill_segments(
     requires start <= 18 && count <= 16 && at <= 16
     terminates by 16 - at
 {
-    transition at < count && at < 16 {
+    match at < count && at < 16 {
         true -> {
             let pos: u64 = start + 4 * at;
             input[pos] = 0x53;
@@ -109,8 +115,9 @@ machine fill_segments(
             fill_segments(input, start, count, at + 1)
         },
         false -> {}
-    }
+    };
 }
+
 machine digit(
     at: u64
 ) -> u8
@@ -121,28 +128,31 @@ machine digit(
         false -> ((55 + at) as u8)
     }
 }
+
 machine check_path(
     input: @[u8; 1024],
     end: u64,
     parents: u64,
-    rooted: bool,
+    rooted: bool8,
     count: u64
-) -> bool {
+) -> bool8 {
     let path: |model|::PathResult = |names|::namestring(input, input.length, 0);
     path.outcome == |model|::Outcome::Success && path.next == end && path.value.count == count && path.value.parents == parents && path.value.absolute == rooted
         && values(path.value, 0)
 }
+
 machine values(
     path: |model|::Path,
     at: u64
-) -> bool
+) -> bool8
     requires at <= 16
     terminates by 16 - at
 {
-    transition {
+    let outcome: bool8 = match {
         at == path.count -> true,
         at >= 16 -> false,
         path.segments[at] != (0x474553 | ((digit(at) as u32) <<% 24)) -> false,
         _ -> values(path, at + 1)
-    }
+    };
+    outcome
 }

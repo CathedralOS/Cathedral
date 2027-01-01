@@ -8,6 +8,7 @@ use state.omg as local_state;
 use transport.omg;
 use session/session.omg;
 use catalogue/resources.omg;
+
 public machine reload(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
@@ -23,14 +24,17 @@ public machine reload(
     s.after = 0u64;
     |operations|::Command::BindStorage
 }
+
 public machine bound(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
-    transition |transport|::failed(p) {
+    let condition: bool8 = |transport|::failed(p);
+    transition condition {
         true -> unavailable(s, p),
         _ -> ready(s, p)
     }
+
     machine ready(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -39,6 +43,7 @@ public machine bound(
         page(s, p)
     }
 }
+
 machine page(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
@@ -49,14 +54,17 @@ machine page(
     p.receive_limit = 4080u64;
     op
 }
+
 public machine listed(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
-    transition |transport|::failed(p) || p.frame[1] > 51u64 || p.payload_bytes != p.frame[1] * 80u64 {
+    let condition: bool8 = |transport|::failed(p) || p.frame[1] > 51u64 || p.payload_bytes != p.frame[1] * 80u64;
+    transition condition {
         true -> unavailable(s, p),
         _ -> scan(s, p, 0u64)
     }
+
     machine scan(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -69,6 +77,7 @@ public machine listed(
             _ -> complete(s, p)
         }
     }
+
     machine row(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -89,6 +98,7 @@ public machine listed(
             _ -> background(s, p, i, id)
         }
     }
+
     machine copy_metadata(
         s: @mutable |local_state|::State,
         p: @|operations|::Exchange,
@@ -103,6 +113,7 @@ public machine listed(
             _ -> done()
         }
     }
+
     machine field(
         s: @mutable |local_state|::State,
         p: @|operations|::Exchange,
@@ -117,6 +128,7 @@ public machine listed(
             _ -> copy_metadata(s, p, i, j + 1u64)
         }
     }
+
     machine template(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -131,6 +143,7 @@ public machine listed(
             _ -> background(s, p, i, id)
         }
     }
+
     machine background(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -145,6 +158,7 @@ public machine listed(
             _ -> executable(s, p, i, id)
         }
     }
+
     machine mark_background(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -159,6 +173,7 @@ public machine listed(
             _ -> executable(s, p, i, id)
         }
     }
+
     machine executable(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -173,6 +188,7 @@ public machine listed(
             _ -> next(s, p, i)
         }
     }
+
     machine append(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -189,6 +205,7 @@ public machine listed(
             _ -> next(s, p, i)
         }
     }
+
     machine copy_label(
         s: @mutable |local_state|::State,
         j: u64
@@ -201,6 +218,7 @@ public machine listed(
             _ -> done()
         }
     }
+
     machine letter(
         s: @mutable |local_state|::State,
         j: u64
@@ -213,6 +231,7 @@ public machine listed(
             _ -> copy_label(s, j + 1u64)
         }
     }
+
     machine next(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -225,8 +244,10 @@ public machine listed(
             _ -> scan(s, p, i + 1u64)
         }
     }
+
     machine done() {
     }
+
     machine complete(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -238,32 +259,33 @@ public machine listed(
         }
     }
 }
+
 public machine turn_page(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange,
-    previous: bool
+    previous: bool8
 ) -> |operations|::Command {
     match previous {
         false -> {
             s.catalogue_request.start = s.entries.next_start;
         },
-        true -> {
-        }
+        true -> {}
     };
     s.selected = 1u64;
     resolve(s, p, previous)
 }
+
 machine resolve(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange,
-    previous: bool
+    previous: bool8
 ) -> |operations|::Command {
     s.catalogue_request.picker = s.picker;
     s.catalogue_request.own = s.own;
     s.catalogue_request.template = s.template;
     s.catalogue_request.background = s.background;
     s.catalogue_request.count = s.found;
-    let accepted: bool = match previous {
+    let accepted: bool8 = match previous {
         true -> |catalogue|::previous_page(@mutable s.catalogue_request, @mutable s.entries),
         false -> |catalogue|::catalogue(@s.catalogue_request, @mutable s.entries)
     };
@@ -271,26 +293,27 @@ machine resolve(
         true -> {
             s.selected = s.entries.count -| 1u64;
         },
-        _ -> {
-        }
+        _ -> {}
     };
     transition {
         accepted && s.catalogue_request.start != 0u64 && s.entries.count <= 1u64 -> first(s, p),
         accepted -> names(s, p, 0u64),
         _ -> unavailable(s, p)
     }
+
     machine first(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
     ) -> |operations|::Command {
         s.catalogue_request.start = 0u64;
         s.selected = 1u64;
-        let accepted: bool = |catalogue|::catalogue(@s.catalogue_request, @mutable s.entries);
+        let accepted: bool8 = |catalogue|::catalogue(@s.catalogue_request, @mutable s.entries);
         transition accepted {
             true -> names(s, p, 0u64),
             _ -> unavailable(s, p)
         }
     }
+
     machine names(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -303,6 +326,7 @@ machine resolve(
             _ -> finished(s, p)
         }
     }
+
     machine do_name(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -316,6 +340,7 @@ machine resolve(
             _ -> names(s, p, i + 1u64)
         }
     }
+
     machine find_name(
         s: @mutable |local_state|::State,
         i: u64,
@@ -329,6 +354,7 @@ machine resolve(
             _ -> done()
         }
     }
+
     machine match_name(
         s: @mutable |local_state|::State,
         i: u64,
@@ -342,6 +368,7 @@ machine resolve(
             _ -> find_name(s, i, j + 1u64)
         }
     }
+
     machine copy_name(
         s: @mutable |local_state|::State,
         i: u64,
@@ -356,6 +383,7 @@ machine resolve(
             _ -> done()
         }
     }
+
     machine copy_letter(
         s: @mutable |local_state|::State,
         i: u64,
@@ -370,8 +398,10 @@ machine resolve(
             _ -> copy_name(s, i, j, k + 1u64)
         }
     }
+
     machine done() {
     }
+
     machine finished(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -384,6 +414,7 @@ machine resolve(
             _ -> |session|::cycle(s, p)
         }
     }
+
     machine choose_new(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -392,6 +423,7 @@ machine resolve(
         |session|::cycle(s, p)
     }
 }
+
 public machine unavailable(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange

@@ -2,10 +2,10 @@
 // gets one retry. Owner-managed login recovery belongs to the owner instead.
 public data Startup {
     picker_attempts: u64;
-    picker_pending: bool;
-    selection_failed: bool;
-    background_pending: bool;
-    background_retry_spent: bool;
+    picker_pending: bool8;
+    selection_failed: bool8;
+    background_pending: bool8;
+    background_retry_spent: bool8;
 }
 
 public data ChildRole [copy] {
@@ -16,10 +16,10 @@ public data ChildRole [copy] {
 }
 
 public data Context {
-    login: bool;
-    entered: bool;
-    workspace: bool;
-    owner_recovers: bool;
+    login: bool8;
+    entered: bool8;
+    workspace: bool8;
+    owner_recovers: bool8;
 }
 
 public data RetirementEffect [copy] {
@@ -39,13 +39,21 @@ public data PickerMode [copy] {
 }
 
 public machine child_retired(
-    startup: @mutable Startup, role: ChildRole, failed: bool, context: @Context
+    startup: @mutable Startup,
+    role: ChildRole,
+    failed: bool8,
+    context: @Context
 ) -> RetirementEffect {
     transition failed && !(context.login && context.owner_recovers) {
         true -> local(startup, role, context),
         _ -> (RetirementEffect::KeepSelection)
     }
-    machine local(startup: @mutable Startup, role: ChildRole, context: @Context) -> RetirementEffect {
+
+    machine local(
+        startup: @mutable Startup,
+        role: ChildRole,
+        context: @Context
+    ) -> RetirementEffect {
         transition role {
             ChildRole::User -> user_retired(startup, context),
             ChildRole::Picker -> picker_retired(startup, context),
@@ -53,60 +61,92 @@ public machine child_retired(
             _ -> (RetirementEffect::KeepSelection)
         }
     }
-    machine user_retired(startup: @mutable Startup, context: @Context) -> RetirementEffect {
+
+    machine user_retired(
+        startup: @mutable Startup,
+        context: @Context
+    ) -> RetirementEffect {
         transition context.login && context.entered {
             true -> reset_picker(startup),
             _ -> (RetirementEffect::KeepSelection)
         }
     }
-    machine picker_retired(startup: @mutable Startup, context: @Context) -> RetirementEffect {
+
+    machine picker_retired(
+        startup: @mutable Startup,
+        context: @Context
+    ) -> RetirementEffect {
         transition context.login && !context.entered {
             true -> queue_picker(startup),
             _ -> (RetirementEffect::KeepSelection)
         }
     }
-    machine background_retired(startup: @mutable Startup, context: @Context) -> RetirementEffect {
+
+    machine background_retired(
+        startup: @mutable Startup,
+        context: @Context
+    ) -> RetirementEffect {
         transition context.workspace && !startup.background_retry_spent {
             true -> queue_background(startup),
             _ -> (RetirementEffect::KeepSelection)
         }
     }
-    machine queue_picker(startup: @mutable Startup) -> RetirementEffect {
+
+    machine queue_picker(
+        startup: @mutable Startup
+    ) -> RetirementEffect {
         startup.picker_pending = true;
         RetirementEffect::KeepSelection
     }
-    machine queue_background(startup: @mutable Startup) -> RetirementEffect {
+
+    machine queue_background(
+        startup: @mutable Startup
+    ) -> RetirementEffect {
         background_failed(startup);
         RetirementEffect::KeepSelection
     }
 }
 
-public machine selection_failed(startup: @mutable Startup, owner_recovers: bool) -> RetirementEffect {
+public machine selection_failed(
+    startup: @mutable Startup,
+    owner_recovers: bool8
+) -> RetirementEffect {
     transition owner_recovers {
         true -> (RetirementEffect::KeepSelection),
         _ -> reset_picker(startup)
     }
 }
 
-machine reset_picker(startup: @mutable Startup) -> RetirementEffect {
+machine reset_picker(
+    startup: @mutable Startup
+) -> RetirementEffect {
     startup.picker_attempts = 0u64;
     startup.picker_pending = true;
     startup.selection_failed = true;
     RetirementEffect::ReturnToPicker
 }
 
-public machine picker_started(startup: @mutable Startup) -> PickerMode {
+public machine picker_started(
+    startup: @mutable Startup
+) -> PickerMode {
     // Repeated host notifications must not wrap an exhausted budget.
     transition startup.picker_attempts < 2u64 {
         true -> count_attempt(startup),
         _ -> display_mode(startup)
     }
-    machine count_attempt(startup: @mutable Startup) -> PickerMode
-        requires startup.picker_attempts < 2u64 {
+
+    machine count_attempt(
+        startup: @mutable Startup
+    ) -> PickerMode
+        requires startup.picker_attempts < 2u64
+    {
         startup.picker_attempts = startup.picker_attempts + 1u64;
         display_mode(startup)
     }
-    machine display_mode(startup: @Startup) -> PickerMode {
+
+    machine display_mode(
+        startup: @Startup
+    ) -> PickerMode {
         transition startup.selection_failed {
             true -> (PickerMode::SelectionFailed),
             _ -> (PickerMode::Normal)
@@ -114,16 +154,24 @@ public machine picker_started(startup: @mutable Startup) -> PickerMode {
     }
 }
 
-public machine background_failed(startup: @mutable Startup) {
+public machine background_failed(
+    startup: @mutable Startup
+) {
     startup.background_pending = true;
 }
 
-public machine take_picker(startup: @mutable Startup, blocked: bool) -> PickerAction {
+public machine take_picker(
+    startup: @mutable Startup,
+    blocked: bool8
+) -> PickerAction {
     transition !blocked && startup.picker_pending {
         true -> consume(startup),
         _ -> (PickerAction::Wait)
     }
-    machine consume(startup: @mutable Startup) -> PickerAction {
+
+    machine consume(
+        startup: @mutable Startup
+    ) -> PickerAction {
         startup.picker_pending = false;
         transition startup.picker_attempts >= 2u64 {
             true -> (PickerAction::Exhausted),
@@ -132,12 +180,18 @@ public machine take_picker(startup: @mutable Startup, blocked: bool) -> PickerAc
     }
 }
 
-public machine take_background(startup: @mutable Startup, blocked: bool) -> bool {
+public machine take_background(
+    startup: @mutable Startup,
+    blocked: bool8
+) -> bool8 {
     transition !blocked && startup.background_pending {
         true -> consume(startup),
         _ -> (false)
     }
-    machine consume(startup: @mutable Startup) -> bool {
+
+    machine consume(
+        startup: @mutable Startup
+    ) -> bool8 {
         startup.background_pending = false;
         startup.background_retry_spent = true;
         true

@@ -18,7 +18,7 @@ data Parsed [copy] {
 }
 data Cursor [copy] {
     value: |model|::ValueState;
-    evaluated: [bool; 8];
+    evaluated: [bool8; 8];
     outer_depth: u64;
 }
 data Walk [copy] {
@@ -33,7 +33,7 @@ machine read(
     frame: @mutable |execution|::Frame,
     base: |model|::Namespace,
     start: u64,
-    sized: bool,
+    sized: bool8,
     count: u64,
     budget: u64
 ) -> Parsed {
@@ -81,7 +81,7 @@ machine walk(
     let depth: u64 = state.active.value.depth;
     let outer: u64 = state.active.outer_depth;
     let saved: u64 = state.saved_count;
-    transition {
+    let dispatch_result: Parsed = match {
         state.active.value.done && (state.active.value.outcome != |model|::Outcome::Success || saved == 0) ->
             Parsed {
                 outcome: result(state.active.value.outcome),
@@ -99,7 +99,7 @@ machine walk(
             let next: u64 = state.active.value.at;
             state.active = state.saved[saved - 1];
             state.saved_count = saved - 1;
-            transition next > state.active.value.at && next <= state.active.value.end {
+            match next > state.active.value.at && next <= state.active.value.end {
                 true -> {
                     state.active.value.at = next;
                     walk(input, store, frame, state, fuel - 1)
@@ -115,15 +115,15 @@ machine walk(
                 true -> state.active.value.frames[depth - 1].end,
                 false -> state.active.value.end
             };
-            let complete: bool = match depth > 0 && depth <= 8 {
+            let complete: bool8 = match depth > 0 && depth <= 8 {
                 true -> state.active.value.frames[depth - 1].remaining == 0,
                 false -> false
             };
-            let surplus: bool = match depth > 0 && depth <= 8 {
+            let surplus: bool8 = match depth > 0 && depth <= 8 {
                 true -> state.active.evaluated[depth - 1] && complete && state.active.value.at < end,
                 false -> false
             };
-            transition {
+            match {
                 surplus && saved < 8 -> {
                     let at: u64 = state.active.value.at;
                     state.saved[saved] = state.active;
@@ -144,14 +144,15 @@ machine walk(
                     },
                 _ -> {
                     let status: |execution|::ExecutionOutcome = advance(input, store, frame, @mutable state.active, end, complete, outer);
-                    transition status == |execution|::ExecutionOutcome::Success && frame.package_sizes.pending_end == 0 {
+                    match status == |execution|::ExecutionOutcome::Success && frame.package_sizes.pending_end == 0 {
                         true -> walk(input, store, frame, state, fuel - 1),
                         false -> Parsed { outcome: status, value: state.active.value }
                     }
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine advance(
@@ -160,18 +161,18 @@ machine advance(
     frame: @mutable |execution|::Frame,
     cursor: @mutable Cursor,
     end: u64,
-    complete: bool,
+    complete: bool8,
     outer_depth: u64
 ) -> |execution|::ExecutionOutcome {
     let value: |model|::ValueState = cursor.value;
     let token: |model|::Read = |bytes|::read_le(input, end, value.at, 1);
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         complete || value.at >= end || token.outcome != |model|::Outcome::Success -> ordinary(input, cursor),
         (token.value == 0x12 || token.value == 0x13) && (outer_depth >= 8 || value.depth >= 8 - outer_depth) -> |execution|::ExecutionOutcome::Depth,
         token.value == 0x11 || token.value == 0x13 -> {
             let body: |model|::Envelope = |bytes|::envelope(input, end, token.next);
             let count: |model|::Read = |bytes|::read_le(input, body.end, body.body, 1);
-            transition {
+            match {
                 body.outcome != |model|::Outcome::Success || count.outcome != |model|::Outcome::Success -> ordinary(input, cursor),
                 |package_size_terms|::cached(@frame.package_sizes, body.body) -> {
                     let recorded: |execution|::PackageSize = |package_size_terms|::consume(@mutable frame.package_sizes);
@@ -184,8 +185,10 @@ machine advance(
             }
         },
         _ -> ordinary(input, cursor)
-    }
+    };
+    dispatch_result
 }
+
 machine ordinary(
     input: @[u8; 1024],
     cursor: @mutable Cursor
@@ -201,6 +204,7 @@ machine ordinary(
     cursor.value = next;
     |execution|::ExecutionOutcome::Success
 }
+
 machine register_size(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -222,6 +226,7 @@ machine register_size(
         true -> operand_size(input, store, frame, cursor, opcode, body, token.next, found.operand)
     }
 }
+
 machine named_size(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -232,7 +237,7 @@ machine named_size(
 ) -> |execution|::ExecutionOutcome {
     let name: |execution_names|::NamedResult = |execution_names|::find_named(input, @store.space, frame.scope, body.end, body.body);
     let id: u64 = name.object_id;
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         name.outcome != |execution|::ExecutionOutcome::Success -> name.outcome,
         id >= 64 || id >= store.space.object_count -> |execution|::ExecutionOutcome::InvalidState,
         store.space.objects[id].value in |model|::Value::Method -> |package_size_terms|::request(@mutable frame.package_sizes, body),
@@ -245,7 +250,7 @@ machine named_size(
         },
         _ -> {
             let data: |model|::ReferenceState = |generic_values|::data_object(@store.space, id);
-            transition data.outcome == |model|::Outcome::Success {
+            match data.outcome == |model|::Outcome::Success {
                 false -> |execution_names|::decode_outcome(data.outcome),
                 true -> {
                     let status: |execution|::ExecutionOutcome = operand_size(
@@ -268,8 +273,10 @@ machine named_size(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine operand_size(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -281,7 +288,7 @@ machine operand_size(
     operand: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
     let valid: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, operand);
-    transition valid == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match valid == |execution|::ExecutionOutcome::Success {
         false -> valid,
         true -> {
             let size: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
@@ -297,8 +304,10 @@ machine operand_size(
                 false -> size.outcome
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine remember_size(
     frame: @mutable |execution|::Frame,
     cursor: @mutable Cursor,
@@ -308,11 +317,13 @@ machine remember_size(
     next: u64
 ) -> |execution|::ExecutionOutcome {
     let status: |execution|::ExecutionOutcome = |package_size_terms|::append(@mutable frame.package_sizes, body.body, next, number);
-    match status == |execution|::ExecutionOutcome::Success {
+    let outcome: |execution|::ExecutionOutcome = match status == |execution|::ExecutionOutcome::Success {
         true -> apply_size(cursor, opcode, body, number, next),
         false -> status
-    }
+    };
+    outcome
 }
+
 machine apply_size(
     cursor: @mutable Cursor,
     opcode: u64,
@@ -321,7 +332,7 @@ machine apply_size(
     next: u64
 ) -> |execution|::ExecutionOutcome {
     let depth: u64 = cursor.value.depth;
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         opcode == 0x13 && depth < 8 -> {
             let count: |model|::Read = |model|::Read {
                 outcome: |model|::Outcome::Success,
@@ -344,8 +355,10 @@ machine apply_size(
             |execution|::ExecutionOutcome::Success
         },
         _ -> |execution|::ExecutionOutcome::Depth
-    }
+    };
+    dispatch_result
 }
+
 machine result(
     status: |model|::Outcome
 ) -> |execution|::ExecutionOutcome {

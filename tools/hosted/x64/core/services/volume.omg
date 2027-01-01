@@ -16,11 +16,11 @@ public data Volume [copy] {
 }
 public data Scope {
     volume: Volume;
-    read_only: bool;
-    bound: bool;
+    read_only: bool8;
+    bound: bool8;
     serial: u64;
     grant: u64;
-    live: bool;
+    live: bool8;
 }
 
 public machine request(
@@ -29,14 +29,14 @@ public machine request(
     frame: @[u64; 8],
     id: u64,
     pages: u64,
-    attached: bool,
+    attached: bool8,
     tick: u64
 ) -> [u64; 8] {
     let op: u64 = frame[0] & 255;
     let name: u64 = frame[1];
     let n: u64 = frame[4];
-    let create: bool = name == 0 && frame[2] == 0 && frame[3] == 1;
-    transition {
+    let create: bool8 = name == 0 && frame[2] == 0 && frame[3] == 1;
+    let outcome: [u64; 8] = match {
         frame[7] <= tick || frame[5] != 0 || frame[6] != 0 -> denied(),
         frame[0] == 12 && !s.bound && !attached && name == 0 && frame[2] == 0 && frame[3] == 0 && n == 0 -> {
             s.bound = true;
@@ -48,14 +48,16 @@ public machine request(
         attached && (n == 0 || n > 244 || n > pages *| 4096) -> denied(),
         attached && create -> {
             let record: Record = read(m, n);
-            transition {
+            match {
                 _ -> add(@mutable s.volume, record)
             }
         },
         name > 0 && name <= 8 && name <= s.volume.count -> existing(m, s, frame, id, name - 1),
         _ -> failed()
-    }
+    };
+    outcome
 }
+
 machine existing(
     m: @mutable |cpu|::Cpu,
     s: @mutable Scope,
@@ -67,14 +69,14 @@ machine existing(
 {
     let op: u64 = f[0] & 255;
     let r: Record = s.volume.items[i];
-    transition {
+    let outcome: [u64; 8] = match {
         op == |protocol|::STORE_HEAD -> ([0, i + 1, r.revision, r.length, 0, 0, 0, 0]),
         op == |protocol|::STORE_READ && f[4] >= r.length && r.length <= 8 -> ([0, i + 1, r.revision, r.length, r.words[0], 0, 0, 0]),
         r.revision != f[2] -> failed(),
         op == |protocol|::STORE_COPY && f[3] == 1 -> add(@mutable s.volume, r),
         op == |protocol|::STORE_PUBLISH && f[3] == 0 && r.revision < 0xffffffffffffffff -> {
             let record: Record = read(m, f[4]);
-            transition {
+            match {
                 _ -> save(@mutable s.volume, i, record, r.revision +| 1)
             }
         },
@@ -86,16 +88,20 @@ machine existing(
             [0, i + 1, r.revision, r.length, r.length, 0, 0, 0]
         },
         _ -> failed()
-    }
+    };
+    outcome
 }
+
 machine denied(
 ) -> [u64; 8] {
     [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0]
 }
+
 machine failed(
 ) -> [u64; 8] {
     [|protocol|::IO_ERROR, 0, 0, 0, 0, 0, 0, 0]
 }
+
 machine list(
     v: @Volume,
     after: u64
@@ -116,21 +122,24 @@ machine list(
         after +| 6
     ]
 }
+
 machine add(
     v: @mutable Volume,
     r: Record
 ) -> [u64; 8] {
     let i: u64 = v.count;
-    transition i < 8 {
+    let outcome: [u64; 8] = match i < 8 {
         true -> {
             v.count = i + 1;
-            transition {
+            match {
                 _ -> save(v, i, r, 1)
             }
         },
         false -> failed()
-    }
+    };
+    outcome
 }
+
 machine save(
     v: @mutable Volume,
     i: u64,
@@ -144,6 +153,7 @@ machine save(
     v.writes = v.writes +| 1;
     [0, i + 1, revision, r.length, 0, 0, 0, 0]
 }
+
 machine read(
     m: @|cpu|::Cpu,
     length: u64
@@ -152,6 +162,7 @@ machine read(
     r.length = length;
     collect(m, @mutable r, 0);
     r
+
     machine collect(
         m: @|cpu|::Cpu,
         r: @mutable Record,
@@ -160,17 +171,18 @@ machine read(
         terminates by i -> |nat|::Nat::IncreasingTo(31u64)
     {
         let left: u64 = r.length -| (i *| 8);
-        transition i < 31 && left > 0 {
+        match i < 31 && left > 0 {
             true -> {
                 r.words[i] = |cpu|::frozen_word(m, i, left);
-                transition {
+                match {
                     _ -> collect(m, r, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
+
 machine publish(
     m: @mutable |cpu|::Cpu,
     r: @Record,
@@ -178,13 +190,13 @@ machine publish(
 )
     terminates by i -> |nat|::Nat::IncreasingTo(31u64)
 {
-    transition i < 31 {
+    match i < 31 {
         true -> {
             |cpu|::publish(m, 9, i, r.words[i]);
-            transition {
+            match {
                 _ -> publish(m, r, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }

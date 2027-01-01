@@ -32,12 +32,13 @@ public data Step [copy] {
     case Integer(value: u64);
     case Buffer(length: u64, bytes: [u8; 256]);
 }
+
 public machine begin(
     request: @|fields|::Request,
     size: |integers|::IntegerSize,
     correlation: u64
 ) -> Start {
-    transition request {
+    let outcome: Start = match request {
         |fields|::Request::Bank { selector, bank_value, payload, access } ->
             match access in |fields|::Access::Read {
                 false -> Start::Unsupported,
@@ -53,8 +54,10 @@ public machine begin(
                     }
             },
         _ -> Start::Unsupported
-    }
+    };
+    outcome
 }
+
 machine prepare(
     selector: |fields|::Register,
     bank: u64,
@@ -67,7 +70,7 @@ machine prepare(
         field: payload.field,
         access: |fields|::Access::Read
     };
-    transition |stores|::register_word(selector, bank, size, correlation) {
+    let outcome: Start = match |stores|::register_word(selector, bank, size, correlation) {
         |stores|::Pass::Ready { transfer as selection,.. } ->
             match |reads|::begin(@read, size, correlation) {
                 |reads|::Admission::Ready { transfer,.. } ->
@@ -82,12 +85,14 @@ machine prepare(
                 _ -> Start::InvalidGeometry
             },
         _ -> Start::InvalidGeometry
-    }
+    };
+    outcome
 }
+
 public machine step(
     pass: @Pass
 ) -> Step {
-    transition |reads|::step(@pass.reader) {
+    let outcome: Step = match |reads|::step(@pass.reader) {
         |reads|::Step::Integer { value } -> Step::Integer { value: value },
         |reads|::Step::Buffer { length, bytes } -> Step::Buffer { length: length, bytes: bytes },
         |reads|::Step::Pending { request as pending } ->
@@ -101,28 +106,32 @@ public machine step(
                     }
             },
         _ -> Step::Invalid
-    }
+    };
+    outcome
 }
+
 public machine complete_selector(
     pass: @mutable Pass,
     datum: u64,
     reply: |tx|::Completion
 ) -> |tx|::Acceptance {
-    transition step(pass) {
+    let outcome: |tx|::Acceptance = match step(pass) {
         Step::Select { datum as active,.. } ->
             match active == datum {
                 true -> |write|::complete(@mutable pass.selector, reply),
                 false -> |tx|::Acceptance::Rejected
             },
         _ -> |tx|::Acceptance::Rejected
-    }
+    };
+    outcome
 }
+
 public machine supply_word(
     pass: @mutable Pass,
     request: |reads|::WordRequest,
     value: u64
-) -> bool {
-    transition pass.selector.state == |tx|::TransferState::Finished {
+) -> bool8 {
+    let outcome: bool8 = match pass.selector.state == |tx|::TransferState::Finished {
         false -> (false),
         true ->
             match |reads|::accept(@mutable pass.reader, request, value) {
@@ -132,5 +141,6 @@ public machine supply_word(
                     true
                 }
             }
-    }
+    };
+    outcome
 }

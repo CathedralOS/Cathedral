@@ -9,8 +9,8 @@ public data Region [copy] {
     start: u64;
     length: u64;
     initialized: u64;
-    executable: bool;
-    writable: bool;
+    executable: bool8;
+    writable: bool8;
 }
 public data Program {
     requirements: |requirements|::Requirements;
@@ -32,17 +32,20 @@ public data Result [copy] {
     case InvalidEntry;
     case InvalidDeclaration;
 }
+
 public machine load(
     out: @mutable Program,
     bytes: @[u8]
 ) -> Result
     terminates?
 {
-    transition |decoder|::parse(bytes, false) {
+    let outcome: Result = match |decoder|::parse(bytes, false) {
         |geometry|::ImageOutcome::Err { err } -> reason(err),
         |geometry|::ImageOutcome::Ok { image } -> prepare(out, bytes, @image)
-    }
+    };
+    outcome
 }
+
 machine reason(
     error: |geometry|::ImageError
 ) -> Result {
@@ -54,6 +57,7 @@ machine reason(
         |geometry|::ImageError::Entry -> (Result::InvalidEntry)
     }
 }
+
 // Keep the decoder's file offsets out of the published representation.
 // All possible rejections precede any change to an existing image.
 machine prepare(
@@ -63,11 +67,11 @@ machine prepare(
 ) -> Result
     terminates?
 {
-    transition image.count > 0 && image.count <= 8 && image.file_len == bytes.length && image.stack_pages > 0 && image.stack_pages <= |geometry|::MAX_STACK_PAGES
+    let outcome: Result = match image.count > 0 && image.count <= 8 && image.file_len == bytes.length && image.stack_pages > 0 && image.stack_pages <= |geometry|::MAX_STACK_PAGES
             && fits(image, 0) {
         true -> {
             mutable metadata: |requirements|::Requirements;
-            transition |requirements|::scan(@mutable metadata, bytes) {
+            match |requirements|::scan(@mutable metadata, bytes) {
                 true -> {
                     clear(out, 0);
                     out.requirements = metadata;
@@ -82,36 +86,40 @@ machine prepare(
             }
         },
         false -> (Result::InvalidRegion)
-    }
+    };
+    outcome
 }
+
 machine fits(
     image: @|geometry|::ProgramImage,
     i: u64
-) -> bool
+) -> bool8
     terminates by i -> |nat|::Nat::IncreasingTo(8u64)
 {
-    transition i < image.count && i < 8 {
+    let outcome: bool8 = match i < image.count && i < 8 {
         true -> {
             let seg: |geometry|::UserSegment = image.segments[i];
-            transition seg.address >= |geometry|::USER_CODE && seg.address < |geometry|::USER_IMAGE_END && seg.memory_size <= |geometry|::USER_IMAGE_END -| seg.address
+            match seg.address >= |geometry|::USER_CODE && seg.address < |geometry|::USER_IMAGE_END && seg.memory_size <= |geometry|::USER_IMAGE_END -| seg.address
                     && seg.file_size <= seg.memory_size && seg.file_offset <= image.file_len && seg.file_size <= image.file_len -| seg.file_offset {
                 true -> fits(image, i + 1),
                 false -> (false)
             }
         },
         false -> (i == image.count)
-    }
+    };
+    outcome
 }
+
 machine clear(
     out: @mutable Program,
     i: u64
 )
     terminates?
 {
-    transition i < 2097152 {
+    match i < 2097152 {
         true -> {
             out.bytes[i] = 0;
-            transition {
+            match {
                 _ -> clear(out, i + 1)
             }
         },
@@ -119,8 +127,9 @@ machine clear(
             let none: [Region; 8];
             out.regions = none;
         }
-    }
+    };
 }
+
 machine populate(
     out: @mutable Program,
     bytes: @[u8],
@@ -129,7 +138,7 @@ machine populate(
 )
     terminates?
 {
-    transition i < image.count && i < 8 {
+    match i < image.count && i < 8 {
         true -> {
             let seg: |geometry|::UserSegment = image.segments[i];
             out.geometry.segments[i].file_offset = seg.address -| |geometry|::USER_CODE;
@@ -141,13 +150,14 @@ machine populate(
                 writable: seg.writable
             };
             copy_bytes(out, bytes, seg.file_offset, seg.address -| |geometry|::USER_CODE, seg.file_size);
-            transition {
+            match {
                 _ -> populate(out, bytes, image, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
+
 machine copy_bytes(
     out: @mutable Program,
     bytes: @[u8],
@@ -157,13 +167,13 @@ machine copy_bytes(
 )
     terminates?
 {
-    transition n > 0 && at < bytes.length && to < 2097152 {
+    match n > 0 && at < bytes.length && to < 2097152 {
         true -> {
             out.bytes[to] = bytes[at];
-            transition {
+            match {
                 _ -> copy_bytes(out, bytes, at + 1, to + 1, n - 1)
             }
         },
         false -> {}
-    }
+    };
 }

@@ -1,9 +1,9 @@
 // Stock image identity belongs to the trusted launcher. Only those exact
 // bytes may acquire a stock app's backing. The picker and installed shelves
 // are separate entry points, even if the selected filename or title matches.
-use {system}/arguments.omg as args;
-use {system}/filesystem.omg as fs;
-use {system}/filesystem_host.omg as paths;
+use {system}/arguments/arguments.omg as args;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
 use {omega}/language/core/cryptography/blake3.omg;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {contracts}/executable.omg;
@@ -28,14 +28,15 @@ const NOTES: u64 = 3;
 
 public data Library {
     images: [|packages|::Package; 2];
-    ready: bool;
+    ready: bool8;
     shell: [|packages|::Package; 2];
-    shell_ready: bool;
+    shell_ready: bool8;
     files: |packages|::Package;
-    files_ready: bool;
+    files_ready: bool8;
     folio: |packages|::Package;
-    folio_ready: bool;
+    folio_ready: bool8;
 }
+
 // New owners get the pinned executable bytes, never a live volume.
 public machine copy_images(
     source: @Library,
@@ -51,6 +52,7 @@ public machine copy_images(
     image(@source.shell[1], @mutable target.shell[1]);
     image(@source.files, @mutable target.files);
     image(@source.folio, @mutable target.folio);
+
     machine image(
         from: @|packages|::Package,
         to: @mutable |packages|::Package
@@ -59,11 +61,12 @@ public machine copy_images(
         to.bytes = from.bytes;
     }
 }
+
 public data Pair {
     apps: [|runner|::Process; 2];
-    uncertain: [bool; 2];
-    pending: [bool; 2];
-    final_save: [bool; 2];
+    uncertain: [bool8; 2];
+    pending: [bool8; 2];
+    final_save: [bool8; 2];
 }
 
 // Parse all options before reading files. A malformed or duplicated option
@@ -72,11 +75,11 @@ public data Pair {
 data Options {
     stock: [u8; 137];
     shell: [u8; 137];
-    has_stock: bool;
-    has_shell: bool;
+    has_stock: bool8;
+    has_shell: bool8;
     files: [u8; 137];
-    has_files: bool;
-    has_folio: bool;
+    has_files: bool8;
+    has_folio: bool8;
 }
 data Role [copy] {
     case Background;
@@ -85,14 +88,15 @@ data Role [copy] {
     case Colors;
     case Files;
 }
+
 public machine mount(
     lib: @mutable Library
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     mutable opt: Options;
-    let ok: bool = (blocks? collect(@mutable opt, 1)) && (!opt.has_stock || !opt.has_shell || distinct(@opt, 72)) && (!opt.has_files || ((blocks? read(
+    let ok: bool8 = (blocks? collect(@mutable opt, 1)) && (!opt.has_stock || !opt.has_shell || distinct(@opt, 72)) && (!opt.has_files || ((blocks? read(
         @mutable lib.files,
         "build/apps/Files.cxe",
         @opt.files[8..72],
@@ -118,12 +122,13 @@ public machine mount(
     lib.ready = ok && opt.has_stock;
     lib.shell_ready = ok && opt.has_shell;
     ok
+
     // Colors and Chooser have the same imports. Reject a duplicated digest
     // in those two slots. Check the other matching declarations separately.
     machine distinct(
         opt: @Options,
         i: u64
-    ) -> bool
+    ) -> bool8
         terminates?
     {
         transition {
@@ -140,7 +145,7 @@ machine different(
     a: @[u8],
     b: @[u8],
     i: u64
-) -> bool
+) -> bool8
     terminates?
 {
     transition {
@@ -149,23 +154,24 @@ machine different(
         _ -> different(a, b, i + 1)
     }
 }
+
 machine collect(
     opt: @mutable Options,
     i: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     mutable flag: [u8; 137];
-    transition |args|::ProcessArgumentReader::read_argument(i, @mutable flag[..]) {
+    let outcome: bool8 = match |args|::ProcessArgumentReader::read_argument(i, @mutable flag[..]) {
         |args|::ArgumentRead::End -> (true),
         |args|::ArgumentRead::Ok { length } -> {
-            let prefix: bool = length >= 7 && flag[0] == 45 && flag[1] == 45 && flag[2] == 115;
-            let stock: bool = prefix && flag[3] == 116 && flag[4] == 111 && flag[5] == 99 && flag[6] == 107;
-            let shell: bool = prefix && flag[3] == 104 && flag[4] == 101 && flag[5] == 108 && flag[6] == 108;
-            let files: bool = length >= 7 && flag[0] == 45 && flag[1] == 45 && flag[2] == 102 && flag[3] == 105 && flag[4] == 108 && flag[5] == 101
+            let prefix: bool8 = length >= 7 && flag[0] == 45 && flag[1] == 45 && flag[2] == 115;
+            let stock: bool8 = prefix && flag[3] == 116 && flag[4] == 111 && flag[5] == 99 && flag[6] == 107;
+            let shell: bool8 = prefix && flag[3] == 104 && flag[4] == 101 && flag[5] == 108 && flag[6] == 108;
+            let files: bool8 = length >= 7 && flag[0] == 45 && flag[1] == 45 && flag[2] == 102 && flag[3] == 105 && flag[4] == 108 && flag[5] == 101
                 && flag[6] == 115;
-            transition {
+            match {
                 i > 5 || (files && ((length != 72 && length != 136) || flag[7] != 61 || opt.has_files)) || ((stock || shell) && (length != 136 || flag[7] != 61)) || (stock && opt.has_stock) || (shell && opt.has_shell) ->
                     (false),
                 _ -> {
@@ -185,14 +191,15 @@ machine collect(
                         },
                         _ -> {}
                     };
-                    transition {
+                    match {
                         _ -> blocks? collect(opt, i +| 1)
                     }
                 }
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
 
 machine read(
@@ -200,28 +207,30 @@ machine read(
     path: @[u8],
     pin: @[u8],
     role: Role
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition |bytes|::no_nul(path) {
+    let condition: bool8 = |bytes|::no_nul(path);
+    transition condition {
         true -> blocks? snapshot(file, path, pin, role),
         false -> (false)
     }
+
     machine snapshot(
         file: @mutable |packages|::Package,
         path: @[u8],
         pin: @[u8],
         role: Role
-    ) -> bool
+    ) -> bool8
         requires |bytes|::no_nul(path)
         blocks?
         terminates?
     {
         file.length = 0;
-        transition blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable file.bytes[..], 2097152) {
+        let outcome: bool8 = match blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable file.bytes[..], 2097152) {
             |fs|::IoResult::Ok { count } -> {
-                transition count >= 64 && count < 2097152 && check(@file.bytes[0..count], pin, role) {
+                match count >= 64 && count < 2097152 && check(@file.bytes[0..count], pin, role) {
                     true -> {
                         file.length = count;
                         true
@@ -230,7 +239,8 @@ machine read(
                 }
             },
             _ -> (false)
-        }
+        };
+        outcome
     }
 }
 
@@ -238,40 +248,45 @@ machine check(
     data_bytes: @[u8],
     pin: @[u8],
     role: Role
-) -> bool
+) -> bool8
     terminates?
 {
     let digest: [u8; 32] = |blake3|::hash_slice(data_bytes);
     mutable req: |requirements|::Requirements;
     pin.length == 64 && pinned(@digest, pin, 0) && |executable|::recognizes(data_bytes) && |decoder|::parse(data_bytes, false) in |geometry|::ImageOutcome::Ok
         && |requirements|::scan(@mutable req, data_bytes) && req.declared && profile(@req.declaration, role)
+
     machine pinned(
         digest: @[u8; 32],
         pin: @[u8],
         i: u64
-    ) -> bool
+    ) -> bool8
         terminates?
     {
         let at: u64 = i *| 2;
         let next: u64 = at +| 1;
-        transition {
+        let outcome: bool8 = match {
             i == 32 -> (true),
             i < 32 && at < pin.length && next < pin.length && hex(digest[i] >> 4) == pin[at] && hex(digest[i] & 15) == pin[next] -> pinned(digest, pin, i + 1),
             _ -> (false)
-        }
+        };
+        outcome
     }
+
     machine hex(
         v: u8
     ) -> u8 {
-        match v < 10 {
+        let outcome: u8 = match v < 10 {
             true -> 48 +| v,
             false -> 87 +| v
-        }
+        };
+        outcome
     }
+
     machine profile(
         d: @|types|::Declaration,
         role: Role
-    ) -> bool {
+    ) -> bool8 {
         let count: u64 = match role {
             Role::Background -> 1,
             Role::Files -> 1,
@@ -286,7 +301,7 @@ machine check(
 public machine available(
     lib: @Library,
     id: u64
-) -> bool {
+) -> bool8 {
     lib.ready && (id == COLORS || id == NOTES)
 }
 
@@ -296,23 +311,23 @@ public machine launch(
     id: u64,
     notes: @|documents|::Files,
     colors: @|swatches|::Task,
-    storage: bool,
+    storage: bool8,
     s: @mutable |screen|::Screen,
-    zoom: bool
+    zoom: bool8
 )
     terminates?
 {
     let k: u64 = id -| COLORS;
-    transition available(lib, id) && k < 2 && pair.apps[k].state == |runner|::EMPTY {
+    match available(lib, id) && k < 2 && pair.apps[k].state == |runner|::EMPTY {
         true -> {
             |guest|::launch(@mutable pair.apps[k], @lib.images[k], storage, s, zoom);
-            transition pair.apps[k].state == |runner|::ACTIVE && pair.apps[k].session.storage.enabled {
+            match pair.apps[k].state == |runner|::ACTIVE && pair.apps[k].session.storage.enabled {
                 true -> seed(@mutable pair.apps[k].session.storage.scope.volume, id, notes, colors),
                 false -> {}
             }
         },
         false -> {}
-    }
+    };
 }
 
 // A confirmed publication after the final edit clears the guard directly.
@@ -323,18 +338,18 @@ public machine deliver(
     id: u64,
     s: @mutable |screen|::Screen,
     event: |screen|::Event,
-    focus: bool,
-    zoom: bool
+    focus: bool8,
+    zoom: bool8
 )
     terminates?
 {
     let k: u64 = id -| COLORS;
-    transition id >= COLORS && k < 2 {
+    match id >= COLORS && k < 2 {
         true -> {
             |guest|::deliver(@mutable pair.apps[k], s, event, focus, zoom);
             let e: |screen|::Event = |guest|::project(@pair.apps[k], s, event, zoom);
-            let press: bool = (e.kind & 255) == |protocol|::KEY && e.b == |protocol|::PRESS;
-            let change: bool = match id == COLORS {
+            let press: bool8 = (e.kind & 255) == |protocol|::KEY && e.b == |protocol|::PRESS;
+            let change: bool8 = match id == COLORS {
                 true -> press && e.a == |protocol|::ENTER,
                 false -> (e.kind & 255) == |protocol|::KEY && e.b != 0 && (e.a == |protocol|::ENTER || (e.a >= 15 && e.a <= 52))
             };
@@ -347,16 +362,16 @@ public machine deliver(
             };
             // Share Notes' geometry, including the close button's priority
             // on narrow views. A pointer hit alone cannot settle a draft.
-            let click: bool = id == NOTES && (e.kind & 0x1ff) == 0x101;
+            let click: bool8 = id == NOTES && (e.kind & 0x1ff) == 0x101;
             let tool: u64 = match click {
                 true -> |editor|::toolbar(pair.apps[k].view.width, e.a, e.b),
                 false -> 0
             };
-            let save: bool = match id == COLORS {
+            let save: bool8 = match id == COLORS {
                 true -> change,
                 false -> (press && e.a == 6) || tool == 6
             };
-            let other: bool = id == NOTES && ((press && e.a == 9) || tool == 9 || (click && e.a >= 10 && e.a < 190 && e.b >= 36 && e.b < 52));
+            let other: bool8 = id == NOTES && ((press && e.a == 9) || tool == 9 || (click && e.a >= 10 && e.a < 190 && e.b >= 36 && e.b < 52));
             match save || other {
                 true -> {
                     pair.final_save[k] = save && !pair.pending[k];
@@ -366,7 +381,7 @@ public machine deliver(
             };
         },
         false -> {}
-    }
+    };
 }
 
 public machine turn(
@@ -374,20 +389,20 @@ public machine turn(
     id: u64,
     notes: @mutable |documents|::Files,
     colors: @mutable |swatches|::Task,
-    read_only: bool,
+    read_only: bool8,
     s: @mutable |screen|::Screen,
-    zoom: bool
-) -> bool
+    zoom: bool8
+) -> bool8
     terminates?
 {
     let k: u64 = id -| COLORS;
-    transition id >= COLORS && k < 2 && pair.apps[k].state == |runner|::ACTIVE {
+    let outcome: bool8 = match id >= COLORS && k < 2 && pair.apps[k].state == |runner|::ACTIVE {
         true -> {
             let before: u64 = pair.apps[k].session.storage.scope.volume.writes;
             |guest|::advance(@mutable pair.apps[k], read_only, s, zoom);
             let after: u64 = pair.apps[k].session.storage.scope.volume.writes;
-            let changed: bool = pair.apps[k].session.storage.enabled && after > before;
-            let saved: bool = changed && !read_only && publish(@pair.apps[k].session.storage.scope.volume, id, notes, colors, after -| before);
+            let changed: bool8 = pair.apps[k].session.storage.enabled && after > before;
+            let saved: bool8 = changed && !read_only && publish(@pair.apps[k].session.storage.scope.volume, id, notes, colors, after -| before);
             match {
                 changed && !saved -> {
                     pair.apps[k].state = |runner|::FAULT;
@@ -409,7 +424,8 @@ public machine turn(
             saved
         },
         false -> (false)
-    }
+    };
+    outcome
 }
 
 public machine retire(
@@ -417,7 +433,7 @@ public machine retire(
     id: u64
 ) {
     let k: u64 = id -| COLORS;
-    transition id >= COLORS && k < 2 {
+    match id >= COLORS && k < 2 {
         true -> {
             pair.apps[k].state = |runner|::EMPTY;
             pair.uncertain[k] = false;
@@ -425,7 +441,7 @@ public machine retire(
             pair.final_save[k] = false;
         },
         false -> {}
-    }
+    };
 }
 
 // Only committed, app-format records cross the stock storage boundary.
@@ -440,10 +456,10 @@ public machine seed(
 {
     mutable empty: |volume|::Volume;
     $v = empty;
-    transition {
+    match {
         id == NOTES && notes.count <= 8 -> {
             v.count = notes.count;
-            transition {
+            match {
                 _ -> rows(v, notes, 0)
             }
         },
@@ -451,12 +467,13 @@ public machine seed(
             v.count = 1;
             v.items[0].length = 6;
             v.items[0].revision = colors.revision;
-            transition {
+            match {
                 _ -> pack(@mutable v.items[0], @colors.bytes[..], 6, 0)
             }
         },
         _ -> {}
-    }
+    };
+
     machine rows(
         v: @mutable |volume|::Volume,
         notes: @|documents|::Files,
@@ -464,20 +481,21 @@ public machine seed(
     )
         terminates?
     {
-        transition i < v.count && i < 8 {
+        match i < v.count && i < 8 {
             true -> {
                 let n: u64 = notes.records[i].length;
                 v.items[i].length = n;
                 v.items[i].revision = notes.revisions[i];
                 pack(@mutable v.items[i], @notes.records[i].bytes[..], n, 0);
-                transition {
+                match {
                     _ -> rows(v, notes, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
+
 machine pack(
     r: @mutable |volume|::Record,
     src: @[u8],
@@ -487,15 +505,15 @@ machine pack(
     terminates?
 {
     let index: u64 = i / 8;
-    transition i < n && i < src.length && index < 31 {
+    match i < n && i < src.length && index < 31 {
         true -> {
             r.words[index] = r.words[index] | ((src[i] as u64) <<% ((i & 7) * 8));
-            transition {
+            match {
                 _ -> pack(r, src, n, i +| 1)
             }
         },
         false -> {}
-    }
+    };
 }
 
 public machine publish(
@@ -504,15 +522,15 @@ public machine publish(
     notes: @mutable |documents|::Files,
     colors: @mutable |swatches|::Task,
     writes: u64
-) -> bool
+) -> bool8
     terminates?
 {
-    transition {
+    let outcome: bool8 = match {
         id == NOTES && writes > 0 && v.count >= notes.count && v.count > 0 && v.count <= 8 -> {
             mutable next: |documents|::Files;
             next.count = v.count;
             next.writes = notes.writes +% writes;
-            transition unpack_notes(v, notes, @mutable next, 0, writes) {
+            match unpack_notes(v, notes, @mutable next, 0, writes) {
                 true -> {
                     $notes = next;
                     true
@@ -523,7 +541,7 @@ public machine publish(
         id == COLORS && writes > 0 && v.count == 1 && v.items[0].length == 6 && v.items[0].revision -| colors.revision == writes -> {
             mutable data_bytes: [u8; 6];
             unpack(@v.items[0], @mutable data_bytes[..], 0);
-            transition |color|::valid(6, @data_bytes) {
+            match |color|::valid(6, @data_bytes) {
                 true -> {
                     colors.bytes = data_bytes;
                     colors.revision = v.items[0].revision;
@@ -533,17 +551,19 @@ public machine publish(
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
+
     machine unpack_notes(
         v: @|volume|::Volume,
         old: @|documents|::Files,
         out: @mutable |documents|::Files,
         i: u64,
         remaining: u64
-    ) -> bool
+    ) -> bool8
         terminates?
     {
-        transition i < v.count && i < 8 {
+        let outcome: bool8 = match i < v.count && i < 8 {
             true -> {
                 let previous: u64 = match i < old.count {
                     true -> old.revisions[i],
@@ -561,15 +581,17 @@ public machine publish(
                         unpack(@v.items[i], @mutable out.records[i].bytes[..], 0);
                     }
                 };
-                transition current != 0 && current >= previous && delta <= remaining && |encoding|::valid(@out.records[i]) {
+                match current != 0 && current >= previous && delta <= remaining && |encoding|::valid(@out.records[i]) {
                     true -> unpack_notes(v, old, out, i + 1, remaining -| delta),
                     false -> (false)
                 }
             },
             false -> (remaining == 0)
-        }
+        };
+        outcome
     }
 }
+
 machine unpack(
     r: @|volume|::Record,
     dst: @mutable [u8],
@@ -578,13 +600,13 @@ machine unpack(
     terminates?
 {
     let index: u64 = i / 8;
-    transition i < r.length && i < dst.length && index < 31 {
+    match i < r.length && i < dst.length && index < 31 {
         true -> {
             dst[i] = ((r.words[index] >>((i & 7) * 8)) & 255) as u8;
-            transition {
+            match {
                 _ -> unpack(r, dst, i +| 1)
             }
         },
         false -> {}
-    }
+    };
 }

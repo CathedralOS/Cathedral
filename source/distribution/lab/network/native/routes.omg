@@ -19,17 +19,18 @@ data Routes {
     link: |binding|::Binding;
     root: u64;
     old: u64;
-    remote: bool;
-    refused: bool;
-    local: bool;
-    discarded: bool;
-    answered: bool;
+    remote: bool8;
+    refused: bool8;
+    local: bool8;
+    discarded: bool8;
+    answered: bool8;
 }
+
 public machine run(
     g: @|kernel|::Gate,
     rx: u64,
     tx: u64
-) -> bool
+) -> bool8
     blocks?
 {
     mutable r: Routes;
@@ -44,13 +45,14 @@ public machine run(
         flow: 0
     };
     let clock: u64 = |kernel|::Kernel::clock(g);
-    let ok: bool = match |time|::read(g, clock) {
+    let ok: bool8 = match |time|::read(g, clock) {
         |time|::Tick::Read { value } -> blocks? drive(g, rx, tx, @mutable r, clock, |time|::after(value, 10000), 32),
         _ -> false
     };
     |service|::disconnect(@mutable r.broker, 2);
     ok
 }
+
 machine drive(
     g: @|kernel|::Gate,
     rx: u64,
@@ -59,23 +61,23 @@ machine drive(
     clock: u64,
     end: u64,
     fuel: u64
-) -> bool
+) -> bool8
     blocks?
     terminates by fuel
 {
     mutable m: |channel|::Message;
-    transition {
+    let outcome: bool8 = match {
         fuel == 0 -> false,
         _ ->
             match blocks? |rpc|::step(g, rx, tx, @mutable r.broker, @mutable r.link, clock, end, @mutable m) {
                 |rpc|::Event::Message { flow } -> {
-                    transition {
+                    match {
                         !(blocks? deliver(g, r, rx, tx, flow, clock, end, @mutable m)) -> false,
                         _ -> blocks? drive(g, rx, tx, r, clock, end, fuel - 1)
                     }
                 },
                 |rpc|::Event::Control { op, accepted } -> {
-                    transition {
+                    match {
                         op == |control|::CLOSE && accepted -> r.answered && r.discarded && (blocks? finish(g, rx, end)),
                         _ -> {
                             policy(g, r, op, accepted);
@@ -89,25 +91,28 @@ machine drive(
                 },
                 _ -> false
             }
-    }
+    };
+    outcome
 }
+
 machine finish(
     g: @|kernel|::Gate,
     rx: u64,
     end: u64
-) -> bool
+) -> bool8
     blocks?
 {
     mutable ack: [u64; 8];
     (blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable ack, end)) == 64 && ack[0] == 1
 }
+
 machine policy(
     g: @|kernel|::Gate,
     r: @mutable Routes,
     op: u64,
-    accepted: bool
+    accepted: bool8
 ) {
-    transition {
+    match {
         !r.remote || r.local || accepted -> {},
         op == |control|::CHECK -> {
             r.refused = true;
@@ -120,8 +125,9 @@ machine policy(
             r.local = true;
         },
         _ -> {}
-    }
+    };
 }
+
 machine deliver(
     g: @|kernel|::Gate,
     r: @mutable Routes,
@@ -131,10 +137,10 @@ machine deliver(
     clock: u64,
     end: u64,
     m: @mutable |channel|::Message
-) -> bool
+) -> bool8
     blocks?
 {
-    transition {
+    let outcome: bool8 = match {
         r.local -> {
             r.answered = flow != r.old && !(blocks? |rpc|::respond(g, tx, @mutable r.broker, @r.link, r.old, clock, m)) && |chat|::respond(m)
                 && (blocks? |rpc|::respond(g, tx, @mutable r.broker, @r.link, flow, clock, m));
@@ -153,5 +159,6 @@ machine deliver(
             )) && (blocks? |rpc|::respond(g, tx, @mutable r.broker, @r.link, flow, clock, m)) && |service|::revoke(@mutable r.broker, 1, r.root, leaf);
             r.remote
         }
-    }
+    };
+    outcome
 }

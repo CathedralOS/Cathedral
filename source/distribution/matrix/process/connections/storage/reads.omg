@@ -26,6 +26,7 @@ public machine begin(
         true -> scoped(context, now, requester, object, expected, stamp),
         _ -> (|kernel|::BUSY)
     }
+
     machine scoped(
         context: @mutable |shared_state|::State,
         now: u64,
@@ -42,12 +43,13 @@ public machine begin(
         work.words[2] = expected;
         let limit: u64 = |exchange|::budget(|exchange|::link_of(context, 0u64), work.words[0]);
         work.words[7] = |scope|::deadline(now, 0u64, limit);
-        let fits: bool = |scope|::stamp(@mutable work.words, stamp);
+        let fits: bool8 = |scope|::stamp(@mutable work.words, stamp);
         transition fits && work.words[7] != 0u64 {
             true -> queued(context, requester, work),
             _ -> (|kernel|::DENIED)
         }
     }
+
     machine queued(
         context: @mutable |shared_state|::State,
         requester: u64,
@@ -64,11 +66,13 @@ public machine begin(
         0u64
     }
 }
+
 public machine ready(
     context: @|shared_state|::State
-) -> bool {
+) -> bool8 {
     context.store.read.phase == 3u64
 }
+
 public machine take(
     context: @mutable |shared_state|::State
 ) -> |storage|::Outcome {
@@ -77,6 +81,7 @@ public machine take(
     context.store.read = empty;
     answer
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -91,6 +96,7 @@ public machine step(
         true -> blocks? progress(gate, context, now, index),
         _ -> done()
     }
+
     machine progress(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -103,7 +109,7 @@ public machine step(
         terminates?
     {
         let owner: u64 = |exchange|::READ + |bounds|::child_slot(context.store.read.requester);
-        transition {
+        match {
             context.store.read.phase == 3u64 -> done(),
             context.store.read.phase == 2u64 && |exchange|::ready(context, index, owner) -> completed(context, index),
             context.store.read.phase == 2u64 -> done(),
@@ -111,8 +117,9 @@ public machine step(
             |time|::reached(now, context.store.read.words[7]) -> refused(context, |kernel|::TIMED_OUT),
             |exchange|::idle(context, index) -> blocks? started(gate, context, now, owner),
             _ -> done()
-        }
+        };
     }
+
     machine started(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -132,11 +139,13 @@ public machine step(
             _ -> refused(context, status)
         }
     }
+
     machine waiting(
         context: @mutable |shared_state|::State
     ) {
         context.store.read.phase = 2u64;
     }
+
     machine completed(
         context: @mutable |shared_state|::State,
         index: u64
@@ -147,6 +156,7 @@ public machine step(
         context.store.read.answer = answer;
         context.store.read.phase = 3u64;
     }
+
     machine refused(
         context: @mutable |shared_state|::State,
         code: u64
@@ -155,6 +165,7 @@ public machine step(
         context.store.read.phase = 3u64;
     }
 }
+
 public machine cancel(
     context: @mutable |shared_state|::State
 ) {
@@ -166,6 +177,7 @@ public machine cancel(
         _ -> done()
     }
 }
+
 public machine watch(
     context: @|shared_state|::State,
     set: @mutable |waiting|::Set
@@ -175,6 +187,7 @@ public machine watch(
         true -> watched(context, set, index),
         _ -> done()
     }
+
     machine watched(
         context: @|shared_state|::State,
         set: @mutable |waiting|::Set,
@@ -183,14 +196,15 @@ public machine watch(
         requires index <= 2u64
     {
         let owner: u64 = |exchange|::READ + |bounds|::child_slot(context.store.read.requester);
-        transition {
+        match {
             |exchange|::ready(context, index, owner) -> |waiting|::expire_by(set, 0u64),
             context.store.read.phase == 1u64 && (|exchange|::idle(context, index) || context.store.read.cancelled) -> |waiting|::expire_by(set, 0u64),
             context.store.read.phase == 1u64 -> |waiting|::expire_by(set, context.store.read.words[7]),
             _ -> done()
-        }
+        };
     }
 }
+
 public machine close(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -203,5 +217,6 @@ public machine close(
     let empty: |storage|::Read;
     context.store.read = empty;
 }
+
 machine done() {
 }

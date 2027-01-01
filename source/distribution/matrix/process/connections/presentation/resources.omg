@@ -36,6 +36,7 @@ public machine resource_set(
         _ -> (|present_submission|::Submission::Answer { words: words })
     }
 }
+
 machine prepare_resource_set(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -59,12 +60,14 @@ machine prepare_resource_set(
     let rh: u64 = frame.payload[5];
     let stride: u64 = frame.payload[6];
     let in_scope: u64 = frame.payload[7];
-    transition {
+    let outcome: [u64; 8] = match {
         view[0] != 0u64 || view[1] != frame.payload[1] -> blocks? rejected(gate, object, |kernel|::DENIED),
         res_id == 0u64 || gen == 0u64 || rw == 0u64 || rh == 0u64 || (in_scope >> 52u64) != 0u64 || !|present_images|::valid_image(rw, rh, stride, pages) ->
             blocks? rejected(gate, object, |kernel|::INVALID_ARGUMENT),
         _ -> blocks? forward_set(gate, context, slot, ticket, frame, object, in_scope)
-    }
+    };
+    outcome
+
     machine forward_set(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -86,6 +89,7 @@ machine prepare_resource_set(
         let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, object);
         |present_submission|::error(status)
     }
+
     machine rejected(
         gate: @|kernel|::Gate,
         object: u64,
@@ -99,6 +103,7 @@ machine prepare_resource_set(
         |present_submission|::error(code)
     }
 }
+
 // Forward an explicit single-resource or subtree drop upstream with namespace scoping.
 public machine resource_drop(
     gate: @|kernel|::Gate,
@@ -119,6 +124,7 @@ public machine resource_drop(
         _ -> (|present_submission|::Submission::Answer { words: words })
     }
 }
+
 machine prepare_resource_drop(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -137,14 +143,16 @@ machine prepare_resource_drop(
     let res_id: u64 = frame.payload[2];
     let in_mask: u64 = frame.payload[3];
     let in_scope: u64 = frame.payload[7];
-    let zeros_mid: bool = frame.payload[4] == 0u64 && frame.payload[5] == 0u64 && frame.payload[6] == 0u64;
-    let valid_single: bool = res_id != 0u64 && in_mask == 0u64 && (in_scope >> 52u64) == 0u64;
-    let valid_subtree: bool = res_id == 0u64 && (in_mask >> 52u64) == 0u64 && (in_scope >> 52u64) == 0u64 && (in_scope & ~in_mask) == 0u64;
-    transition {
+    let zeros_mid: bool8 = frame.payload[4] == 0u64 && frame.payload[5] == 0u64 && frame.payload[6] == 0u64;
+    let valid_single: bool8 = res_id != 0u64 && in_mask == 0u64 && (in_scope >> 52u64) == 0u64;
+    let valid_subtree: bool8 = res_id == 0u64 && (in_mask >> 52u64) == 0u64 && (in_scope >> 52u64) == 0u64 && (in_scope & ~in_mask) == 0u64;
+    let outcome: [u64; 8] = match {
         view[0] != 0u64 || view[1] != frame.payload[1] -> (|present_submission|::error(|kernel|::DENIED)),
         !zeros_mid || (!valid_single && !valid_subtree) -> (|present_submission|::error(|kernel|::INVALID_ARGUMENT)),
         _ -> blocks? forward_drop(gate, context, slot, ticket, frame, res_id, in_mask, in_scope)
-    }
+    };
+    outcome
+
     machine forward_drop(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -171,6 +179,7 @@ machine prepare_resource_drop(
         let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, 0u64);
         |present_submission|::error(status)
     }
+
     machine next_mask(
         res_id: u64,
         in_mask: u64
@@ -181,6 +190,7 @@ machine prepare_resource_drop(
         }
     }
 }
+
 // Retire all registered drawing image resources owned by a departing slot and its subtree.
 public machine drop_slot_resources(
     gate: @|kernel|::Gate,
@@ -192,12 +202,14 @@ public machine drop_slot_resources(
     blocks?
     terminates?
 {
-    transition {
+    let outcome: u64 = match {
         context.presentation_work.active -> (0u64),
         context.has_parent && |geometry|::valid_grant(context.world.parent) -> blocks? drop_nested(gate, context, slot),
         !context.has_parent && context.has_scene -> blocks? drop_root(gate, context, slot),
         _ -> (0u64)
-    }
+    };
+    outcome
+
     machine drop_nested(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -217,6 +229,7 @@ public machine drop_slot_resources(
         let reply: [u64; 8] = blocks? |upstream|::exchange(gate, context, packet);
         reply[0]
     }
+
     machine drop_root(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,

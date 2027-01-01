@@ -28,11 +28,13 @@ public machine initial(
 ) -> Record {
     Record { revision: 1, margin: 8, height: 80 }
 }
+
 public machine valid(
     r: Record
-) -> bool {
+) -> bool8 {
     r.revision != 0 && r.margin >= 8 && r.margin <= 40 && r.height >= 80 && r.height <= 128 && r.margin % 16 == 8 && r.height % 16 == 0
 }
+
 public machine full(
     size: |viewport|::Size
 ) -> |placement|::Rectangle {
@@ -44,8 +46,8 @@ public machine apply(
     r: Record,
     epoch: u64,
     f: @[u64; 8]
-) -> bool {
-    let authorized: bool = valid(r) && epoch == f[1] && f[2] == r.margin && f[3] == r.height && f[4] == 8;
+) -> bool8 {
+    let authorized: bool8 = valid(r) && epoch == f[1] && f[2] == r.margin && f[3] == r.height && f[4] == 8;
     let facts: |config|::Facts = |config|::Facts {
         authorized: authorized,
         busy: false,
@@ -58,7 +60,7 @@ public machine apply(
     // would have fewer than 64 rows. Still reject malformed requests.
     let request: |config|::Request = match |wire|::decode(f) {
         |config|::Request::Layout { geometry } -> {
-            let small: bool = view.bounds.height < r.height +| (r.margin *| 2) +| 8 +| 64;
+            let small: bool8 = view.bounds.height < r.height +| (r.margin *| 2) +| 8 +| 64;
             let compact: Record = initial();
             |config|::Request::Layout {
                 geometry: match small {
@@ -69,15 +71,17 @@ public machine apply(
         },
         _ -> |config|::Request::Malformed
     };
-    transition |config|::prepare(@facts, request) {
+    let outcome: bool8 = match |config|::prepare(@facts, request) {
         |config|::Decision::Ready { plan } -> {
             view.app = plan.apps[0];
             view.bar = plan.chrome;
             true
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 public machine absolute(
     view: Layout,
     rect: |placement|::Rectangle
@@ -104,6 +108,7 @@ public machine within(
 // The two install cards already occupy local directory objects 5 and 6.
 // Keep the configuration outside the executable namespace.
 public const OBJECT: u64 = 7;
+
 public machine serve(
     r: @mutable Record,
     p: @mutable |op|::Exchange
@@ -145,6 +150,7 @@ machine record(
     |encoding|::set_word(@mutable bytes, 96, |protocol|::VALID_KEY_MASK);
     bytes
 }
+
 machine read(
     r: @Record,
     p: @mutable |op|::Exchange,
@@ -163,6 +169,7 @@ machine read(
         |encoding|::word(@bytes, at +| 24)
     )
 }
+
 machine publish(
     r: @mutable Record,
     p: @mutable |op|::Exchange
@@ -173,7 +180,7 @@ machine publish(
         height: p.payload[9]
     };
     let bytes: [u8; 104] = record(desired);
-    transition valid(desired) && desired.revision > r.revision && matches(p, @bytes, 0) {
+    match valid(desired) && desired.revision > r.revision && matches(p, @bytes, 0) {
         true -> {
             r.revision = desired.revision;
             r.margin = desired.margin;
@@ -181,18 +188,20 @@ machine publish(
             |op|::message(p, 0, OBJECT, desired.revision, 104, 0, 0, 0, 0)
         },
         false -> deny(p)
-    }
+    };
 }
+
 machine matches(
     p: @|op|::Exchange,
     bytes: @[u8; 104],
     i: u64
-) -> bool
+) -> bool8
     terminates by i -> |nat|::Nat::IncreasingTo(13u64)
 {
-    transition {
+    let outcome: bool8 = match {
         i >= 13 -> (true),
         p.payload[i] != |encoding|::word(bytes, i * 8) -> (false),
         _ -> matches(p, bytes, i + 1)
-    }
+    };
+    outcome
 }

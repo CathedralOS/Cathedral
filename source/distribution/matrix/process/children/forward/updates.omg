@@ -12,7 +12,7 @@ use forward/reply.omg as forward_reply;
 public machine settled_update(
     context: @mutable |shared_state|::State,
     slot: u64,
-    live: bool,
+    live: bool8,
     words: [u64; 8]
 )
     requires slot <= 4u64
@@ -22,17 +22,18 @@ public machine settled_update(
         true -> apply_outcome(context, slot, cur, live, words),
         _ -> done()
     }
+
     machine apply_outcome(
         context: @mutable |shared_state|::State,
         slot: u64,
         cur: |shared_state|::UpdateNotice,
-        live: bool,
+        live: bool8,
         words: [u64; 8]
     )
         requires slot <= 4u64
     {
-        let same_inc: bool = live && context.slots[slot].listener.incarnation == cur.incarnation;
-        let bound: bool = same_inc && words[0] == 0u64 && words[2] == cur.request_id && words[3] == cur.incarnation && words[5] == 0u64 && words[6] == 0u64
+        let same_inc: bool8 = live && context.slots[slot].listener.incarnation == cur.incarnation;
+        let bound: bool8 = same_inc && words[0] == 0u64 && words[2] == cur.request_id && words[3] == cur.incarnation && words[5] == 0u64 && words[6] == 0u64
             && words[7] == 0u64;
         transition {
             !live || words[0] == |kernel|::PEER_CLOSED -> record(context, slot, cur, |matrix|::UPDATE_STATE_EXITED, 0u64),
@@ -43,6 +44,7 @@ public machine settled_update(
             _ -> record(context, slot, cur, |matrix|::UPDATE_STATE_INVALID, 0u64)
         }
     }
+
     machine record(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -58,6 +60,7 @@ public machine settled_update(
         context.updates[slot] = next;
     }
 }
+
 // Owner-only non-blocking update notification: submits UPDATE_PREPARE on the
 // target child's authenticated owner-control link and immediately answers the
 // owner without waiting for the child's reply.
@@ -76,11 +79,13 @@ public machine notify_update(
     let target_ver: u64 = frame.payload[3];
     let target_obj: u64 = frame.payload[4];
     let flags: u64 = frame.payload[5];
-    transition frame.bytes == 64u64 && slot < 5u64 && req_id != 0u64 && target_ver != 0u64 && flags <= |matrix|::UPDATE_FLAG_RESTART && frame.payload[6] == 0u64
-            && frame.payload[7] == 0u64 {
+    let outcome: u64 = match frame.bytes == 64u64 && slot < 5u64 && req_id != 0u64 && target_ver != 0u64 && flags <= |matrix|::UPDATE_FLAG_RESTART
+            && frame.payload[6] == 0u64 && frame.payload[7] == 0u64 {
         true -> blocks? checked_slot(gate, context, now, slot, req_id, target_ver, target_obj, flags),
         _ -> blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::DENIED))
-    }
+    };
+    outcome
+
     machine checked_slot(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -96,14 +101,16 @@ public machine notify_update(
         blocks?
         terminates?
     {
-        transition {
+        let outcome: u64 = match {
             !context.slots[slot].live || context.controls[slot].fault != 0u64 ->
                 blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::PEER_CLOSED)),
             |shared_state|::unserved(context, slot) || context.retire_after_present[slot] || context.opening[slot] != 0u64 || context.forwards[slot].live ->
                 blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::BUSY)),
             _ -> blocks? submit_notice(gate, context, now, slot, req_id, target_ver, target_obj, flags)
-        }
+        };
+        outcome
     }
+
     machine submit_notice(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -131,11 +138,13 @@ public machine notify_update(
             0u64
         ];
         let status: u64 = blocks? |connection_main|::begin(gate, @mutable context.controls[slot], @req);
-        transition status == 0u64 {
+        let outcome: u64 = match status == 0u64 {
             true -> blocks? submitted(gate, context, now, slot, req_id, target_ver, target_obj, incarnation),
             _ -> blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::PEER_CLOSED))
-        }
+        };
+        outcome
     }
+
     machine submitted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -177,6 +186,7 @@ public machine notify_update(
         blocks? |forward_reply|::reply(gate, context, ans)
     }
 }
+
 // Owner-only non-blocking status read of the latest update notice on a slot.
 public machine update_status(
     gate: @|kernel|::Gate,
@@ -188,10 +198,12 @@ public machine update_status(
     terminates?
 {
     let slot: u64 = frame.payload[1];
-    transition frame.bytes == 64u64 && slot < 5u64 && |geometry|::zeros_from(@frame.payload, 2u64) {
+    let outcome: u64 = match frame.bytes == 64u64 && slot < 5u64 && |geometry|::zeros_from(@frame.payload, 2u64) {
         true -> blocks? read_slot(gate, context, slot),
         _ -> blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::DENIED))
-    }
+    };
+    outcome
+
     machine read_slot(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -203,7 +215,7 @@ public machine update_status(
         terminates?
     {
         let u: |shared_state|::UpdateNotice = context.updates[slot];
-        let stale: bool = context.slots[slot].live && u.incarnation != 0u64 && u.incarnation != context.slots[slot].listener.incarnation;
+        let stale: bool8 = context.slots[slot].live && u.incarnation != 0u64 && u.incarnation != context.slots[slot].listener.incarnation;
         let ans: [u64; 8] = match stale {
             true -> [
                     0u64,

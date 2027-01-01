@@ -47,9 +47,9 @@ public machine efi_main(
 {
     mutable prefix: [u8; 4096];
     mutable dsdt: [u8; 16384];
-    let chain: bool = |guest_tables|::snapshot(@session, system_table, @mutable prefix, @mutable dsdt);
+    let chain: bool8 = |guest_tables|::snapshot(@session, system_table, @mutable prefix, @mutable dsdt);
     let stack_page: u64 = (address_of(@prefix) as u64) & 0xfffffffffffff000;
-    let ram: bool = |gcd|::query(@session, system_table, stack_page) in |descriptor|::Cache::WriteBackRam;
+    let ram: bool8 = |gcd|::query(@session, system_table, stack_page) in |descriptor|::Cache::WriteBackRam;
     probe(@session, system_table, chain && ram && damaged_dsdt(@mutable dsdt), @mutable prefix, @dsdt);
     |firmware|::return_to_firmware(session, 0u64)
 }
@@ -57,9 +57,9 @@ public machine efi_main(
 // Exercise the checksum failure on the owned copy after firmware access has ended.
 machine damaged_dsdt(
     dsdt: @mutable [u8; 16384]
-) -> bool {
+) -> bool8 {
     let length: u64 = |bytes|::load_u32_le(@dsdt[..], 4) as u64;
-    transition length > 36 && length <= 16384 {
+    let outcome: bool8 = match length > 36 && length <= 16384 {
         true -> {
             let last: u8 = dsdt[length - 1];
             dsdt[length - 1] = last +% 1;
@@ -68,13 +68,14 @@ machine damaged_dsdt(
             damaged.error == |headers|::ERROR_CHECKSUM
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine probe(
     active: @|firmware|::EfiBootSession in |session|::EfiBootSession::Active,
     st: @|firmware|::EfiSystemTable in |session|::FirmwareArrival,
-    read: bool,
+    read: bool8,
     prefix: @mutable [u8; 4096],
     dsdt: @[u8; 16384]
 )
@@ -97,12 +98,12 @@ machine probe(
     prefix[8] = prefix[8] -% 1;
     let extended: |headers|::RsdpResult = |parser|::parse_rsdp(prefix, 36);
     let length: u64 = |bytes|::load_u32_le(@dsdt[..], 4) as u64;
-    transition read && length > 36 && length <= 16384 && checked.error == |headers|::ERROR_OK && checked.value.revision >= 2 && checked.value.xsdt_address != 0
+    match read && length > 36 && length <= 16384 && checked.error == |headers|::ERROR_OK && checked.value.revision >= 2 && checked.value.xsdt_address != 0
             && legacy.error == |headers|::ERROR_CHECKSUM && extended.error == |headers|::ERROR_CHECKSUM {
         true -> {
             let input: @[u8] = @dsdt[0..length];
             let packages: |interrupt_model|::Packages = |board_methods|::selected(input);
-            transition packages {
+            match packages {
                 |interrupt_model|::Packages::Selected { apic_start, apic_end, pic_start, pic_end } ->
                     match apic_start < apic_end && apic_end <= length && |table_methods|::checked(input, packages, false) {
                         true -> probe_endpoint(active, st, input),
@@ -112,7 +113,7 @@ machine probe(
             }
         },
         false -> |hw_io|::qemu_debug_exit(0x12u32)
-    }
+    };
 }
 
 machine probe_endpoint(
@@ -138,13 +139,13 @@ machine probe_endpoint(
         |edu_discovery|::InterruptSource::Found { device, function, pin } -> |board_endpoint|::interrupt(dsdt, device, pin),
         _ -> |link_current|::Current::Unavailable
     };
-    let untouched: bool = |config_snapshot|::matches(@before, 0, 256);
+    let untouched: bool8 = |config_snapshot|::matches(@before, 0, 256);
     let endpoint: |edu_discovery|::Endpoint = |edu_discovery|::root_bus();
-    transition endpoint {
+    match endpoint {
         |edu_discovery|::Endpoint::Found { device, function, base, pin } ->
             match device < 32 && function < 8 {
                 true -> {
-                    let same: bool = match source {
+                    let same: bool8 = match source {
                         |edu_discovery|::InterruptSource::Found { device as slot, function as fn_number, pin as irq_pin } ->
                             slot == device && fn_number == function && irq_pin == pin,
                         _ -> false
@@ -153,7 +154,7 @@ machine probe_endpoint(
                     let command: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
                     let id: u32 = |config|::read32(0, device, function, |pci|::REG_VENDOR_DEVICE);
                     let index: u64 = (device as u64) * 8 + (function as u64);
-                    transition irq {
+                    match irq {
                         |link_current|::Current::Interrupt { gsi } ->
                             match untouched && same && gsi < 256 && index < 256 && |edu|::is_edu(id) && base == restored && (command & |pci|::CMD_BUS_MASTER) == 0
                                     && (|gcd|::query(active, st, base as u64) in |descriptor|::Cache::UncachedMmio) && |guest_intx|::matches(
@@ -189,5 +190,5 @@ machine probe_endpoint(
                 false -> |hw_io|::qemu_debug_exit(0x11u32)
             },
         |edu_discovery|::Endpoint::Unavailable -> |hw_io|::qemu_debug_exit(0x11u32)
-    }
+    };
 }

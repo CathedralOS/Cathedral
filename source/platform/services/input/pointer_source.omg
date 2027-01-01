@@ -22,13 +22,13 @@ public data PointerSource [copy] {
     mouse: |mouse|::Mouse;
     keys: |keyboard|::Decoder;
     batch: |wire|::SourceBatch;
-    online: bool;
+    online: bool8;
 }
 
 public data SourceStep [copy] {
     emit_count: u64;
     emit: [[u64; 6]; 2];
-    exit_requested: bool;
+    exit_requested: bool8;
 }
 
 public data SeedSequence [copy] {
@@ -37,9 +37,9 @@ public data SeedSequence [copy] {
 }
 
 public data ControlResult [copy] {
-    reconnect: bool;
+    reconnect: bool8;
     seed: SeedSequence;
-    online: bool;
+    online: bool8;
 }
 
 machine zero_words(
@@ -119,6 +119,7 @@ public machine build_reconnect_seed(
             _ -> done()
         }
     }
+
     machine check_key(
         seed_sequence: @mutable SeedSequence,
         held: u64,
@@ -134,10 +135,11 @@ public machine build_reconnect_seed(
         maybe_push(seed_sequence, key_code, (held & held_key_mask) != 0u64);
         seed_keys(seed_sequence, held, key_code + 1u64)
     }
+
     machine maybe_push(
         seed_sequence: @mutable SeedSequence,
         key_code: u64,
-        is_held: bool
+        is_held: bool8
     )
         requires key_code >= 1u64 && key_code <= 5u64 && seed_sequence.count <= key_code
         ensures seed_sequence.count <= key_code + 1u64
@@ -148,6 +150,7 @@ public machine build_reconnect_seed(
             _ -> done()
         }
     }
+
     machine push_one(
         seed_sequence: @mutable SeedSequence,
         key_code: u64
@@ -167,6 +170,7 @@ public machine build_reconnect_seed(
         ];
         seed_sequence.count = seed_packet_index + 1u64;
     }
+
     machine append_reset(
         seed_sequence: @mutable SeedSequence
     )
@@ -184,6 +188,7 @@ public machine build_reconnect_seed(
         ];
         seed_sequence.count = seed_packet_index + 1u64;
     }
+
     machine done()
         reaches none
     {
@@ -197,10 +202,12 @@ public machine pointer_source_control(
 ) -> ControlResult
     reaches none
 {
-    transition req_bytes.length == 1u64 && req_bytes[0u64] == RECONNECT_REQUEST {
+    let outcome: ControlResult = match req_bytes.length == 1u64 && req_bytes[0u64] == RECONNECT_REQUEST {
         true -> do_reconnect(src),
         _ -> (ControlResult { reconnect: false, seed: empty_seed(), online: src.online })
-    }
+    };
+    outcome
+
     machine do_reconnect(
         src: @mutable PointerSource
     ) -> ControlResult
@@ -222,10 +229,12 @@ public machine pointer_source_flush(
 ) -> SourceStep
     reaches none
 {
-    transition |wire|::is_empty(@src.batch) {
+    let condition: bool8 = |wire|::is_empty(@src.batch);
+    transition condition {
         true -> empty_step(),
         _ -> emit_batch(src)
     }
+
     machine emit_batch(
         src: @mutable PointerSource
     ) -> SourceStep
@@ -279,10 +288,11 @@ public machine pointer_source_feed(
     ) -> SourceStep
         reaches none
     {
-        transition |wire|::is_empty(@src.batch) {
+        let outcome: SourceStep = match |wire|::is_empty(@src.batch) {
             true -> (SourceStep { emit_count: 1u64, emit: [pkt, zero_words()], exit_requested: false }),
             _ -> emit_two(src, pkt)
-        }
+        };
+        outcome
     }
 
     machine emit_two(
@@ -340,7 +350,8 @@ public machine pointer_source_feed(
     {
         let rep: |wire|::SourceReport = |wire|::SourceReport { dx: m.dx, dy: m.dy, buttons: m.buttons, reset: m.reset };
         _ = |wire|::push_report(@mutable src.batch, rep);
-        transition |wire|::is_full(@src.batch) {
+        let condition: bool8 = |wire|::is_full(@src.batch);
+        transition condition {
             true -> pointer_source_flush(src),
             _ -> empty_step()
         }

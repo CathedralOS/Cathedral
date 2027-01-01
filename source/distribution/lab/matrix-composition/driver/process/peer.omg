@@ -17,14 +17,15 @@ public machine run(
     terminates?
 {
     mutable dinfo: [u64; 6];
-    let no_launch: bool = |kernel|::Kernel::launch_at(gate, 0u64) >= |kernel|::ERROR_BASE;
-    let no_link: bool = |kernel|::Kernel::link_handle(gate, 0u64) >= |kernel|::ERROR_BASE;
-    let no_display: bool = |kernel|::Kernel::display_info(gate, @mutable dinfo) >= |kernel|::ERROR_BASE;
-    let no_kbd: bool = blocks? |kernel|::Kernel::keyboard_read(gate, 0u64) >= |kernel|::ERROR_BASE;
-    transition no_launch && no_link && no_display && no_kbd {
+    let no_launch: bool8 = |kernel|::Kernel::launch_at(gate, 0u64) >= |kernel|::ERROR_BASE;
+    let no_link: bool8 = |kernel|::Kernel::link_handle(gate, 0u64) >= |kernel|::ERROR_BASE;
+    let no_display: bool8 = |kernel|::Kernel::display_info(gate, @mutable dinfo) >= |kernel|::ERROR_BASE;
+    let no_kbd: bool8 = blocks? |kernel|::Kernel::keyboard_read(gate, 0u64) >= |kernel|::ERROR_BASE;
+    let outcome: u64 = match no_launch && no_link && no_display && no_kbd {
         true -> blocks? load_env(gate, mode),
         _ -> (|util|::fail(gate, 1001u64))
-    }
+    };
+    outcome
 }
 
 machine load_env(
@@ -36,10 +37,11 @@ machine load_env(
     terminates?
 {
     let startup: |runtime_main|::Startup = |runtime_main|::start(gate);
-    transition startup {
+    let outcome: u64 = match startup {
         |runtime_main|::Startup::Ready { environment } -> blocks? check_env(gate, mode, environment),
         _ -> (|util|::fail(gate, 1002u64))
-    }
+    };
+    outcome
 }
 
 machine check_env(
@@ -53,10 +55,12 @@ machine check_env(
 {
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition environment.count == 0u64 && |services_main|::has_connector(gate) && clock < |kernel|::ERROR_BASE {
+    let outcome: u64 = match environment.count == 0u64 && |services_main|::has_connector(gate) && clock < |kernel|::ERROR_BASE {
         true -> blocks? with_tick(gate, mode, @environment, clock, tick),
         _ -> (|util|::fail(gate, 1003u64))
-    }
+    };
+    outcome
+
     machine with_tick(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -68,10 +72,11 @@ machine check_env(
         blocks?
         terminates?
     {
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? open_broker(gate, mode, environment, clock, |time|::after(value, 300u64)),
             _ -> (|util|::fail(gate, 1004u64))
-        }
+        };
+        outcome
     }
 }
 
@@ -88,10 +93,11 @@ machine open_broker(
 {
     mutable bindings: |services_main|::Services;
     let status: u64 = blocks? |services_main|::open(gate, @mutable bindings, environment, deadline);
-    transition status == 0u64 {
+    let outcome: u64 = match status == 0u64 {
         true -> blocks? acquire_services(gate, mode, @mutable bindings, clock),
         _ -> (|util|::fail(gate, 1005u64))
-    }
+    };
+    outcome
 }
 
 machine acquire_services(
@@ -108,10 +114,12 @@ machine acquire_services(
     mutable nbefore: [u64; 8];
     let r0: u64 = |kernel|::Kernel::resource_budget(gate, @mutable before);
     let n0: u64 = |kernel|::Kernel::notification_budget(gate, @mutable nbefore);
-    transition r0 == 0u64 && n0 == 0u64 {
+    let outcome: u64 = match r0 == 0u64 && n0 == 0u64 {
         true -> blocks? by_mode(gate, mode, bindings, clock, @before, @nbefore),
         _ -> (|util|::fail(gate, 1006u64))
-    }
+    };
+    outcome
+
     machine by_mode(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -144,10 +152,12 @@ machine acquire_interaction(
     terminates?
 {
     let status: u64 = blocks? |services_main|::interaction(gate, bindings, clock, 1u64, 1u64);
-    transition status == 0u64 && bindings.wake != 0u64 {
+    let outcome: u64 = match status == 0u64 && bindings.wake != 0u64 {
         true -> blocks? check_wait_rights(gate, mode, bindings, clock, before, nbefore),
         _ -> (|util|::fail(gate, 1007u64))
-    }
+    };
+    outcome
+
     machine check_wait_rights(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -163,10 +173,11 @@ machine acquire_interaction(
         let sig: u64 = |kernel|::Kernel::notify_signal(gate, bindings.wake);
         let ctl: u64 = |kernel|::Kernel::notify_control(gate, bindings.wake, 0u64);
         let polled: u64 = blocks? |kernel|::Kernel::notify_wait(gate, bindings.wake, 0u64, 1u64);
-        transition sig == |kernel|::DENIED && ctl == |kernel|::DENIED && polled == |kernel|::NOTIFY_TIMED_OUT {
+        let outcome: u64 = match sig == |kernel|::DENIED && ctl == |kernel|::DENIED && polled == |kernel|::NOTIFY_TIMED_OUT {
             true -> blocks? handle_storage(gate, mode, bindings, clock, before, nbefore),
             _ -> (|util|::fail(gate, 1008u64))
-        }
+        };
+        outcome
     }
 }
 
@@ -187,6 +198,7 @@ machine handle_storage(
         mode == 2u64 -> blocks? full_storage(gate, mode, bindings, clock, before, nbefore),
         _ -> blocks? check_unavailable(gate, mode, bindings, clock, before, nbefore, 0u64)
     }
+
     machine partial_storage(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -200,11 +212,13 @@ machine handle_storage(
         terminates?
     {
         let part: |services_endpoints|::Part = blocks? |services_endpoints|::acquire(gate, bindings, clock, |services|::STORAGE, 0u64);
-        transition part {
+        let outcome: u64 = match part {
             |services_endpoints|::Part::Granted { endpoint } -> blocks? check_nonzero(gate, mode, bindings, clock, before, nbefore, endpoint),
             _ -> (|util|::fail(gate, 1009u64))
-        }
+        };
+        outcome
     }
+
     machine check_nonzero(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -218,11 +232,13 @@ machine handle_storage(
         blocks?
         terminates?
     {
-        transition endpoint != 0u64 {
+        let outcome: u64 = match endpoint != 0u64 {
             true -> blocks? verify_budgets(gate, mode, bindings, clock, before, nbefore),
             _ -> (|util|::fail(gate, 1010u64))
-        }
+        };
+        outcome
     }
+
     machine full_storage(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -236,11 +252,13 @@ machine handle_storage(
         terminates?
     {
         let p0: |services_endpoints|::Part = blocks? |services_endpoints|::acquire(gate, bindings, clock, |services|::STORAGE, 0u64);
-        transition p0 {
+        let outcome: u64 = match p0 {
             |services_endpoints|::Part::Granted { endpoint } -> blocks? got_first(gate, mode, bindings, clock, before, nbefore, endpoint),
             _ -> (|util|::fail(gate, 1011u64))
-        }
+        };
+        outcome
     }
+
     machine got_first(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -255,11 +273,13 @@ machine handle_storage(
         terminates?
     {
         let p1: |services_endpoints|::Part = blocks? |services_endpoints|::acquire(gate, bindings, clock, |services|::STORAGE, 1u64);
-        transition p1 {
+        let outcome: u64 = match p1 {
             |services_endpoints|::Part::Granted { endpoint } -> blocks? check_both(gate, mode, bindings, clock, before, nbefore, first_ep, endpoint),
             _ -> (|util|::fail(gate, 1012u64))
-        }
+        };
+        outcome
     }
+
     machine check_both(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -274,11 +294,13 @@ machine handle_storage(
         blocks?
         terminates?
     {
-        transition ep0 != 0u64 && ep1 != 0u64 {
+        let outcome: u64 = match ep0 != 0u64 && ep1 != 0u64 {
             true -> blocks? verify_cached_loop(gate, mode, bindings, clock, before, nbefore, 0u64),
             _ -> (|util|::fail(gate, 1013u64))
-        }
+        };
+        outcome
     }
+
     machine verify_cached_loop(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -298,6 +320,7 @@ machine handle_storage(
             _ -> blocks? verify_budgets(gate, mode, bindings, clock, before, nbefore)
         }
     }
+
     machine cached_step(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -313,11 +336,13 @@ machine handle_storage(
         terminates?
     {
         let again: u64 = blocks? |services_main|::interaction(gate, bindings, clock, 1u64, 1u64);
-        transition again == 0u64 {
+        let outcome: u64 = match again == 0u64 {
             true -> blocks? verify_cached_loop(gate, mode, bindings, clock, before, nbefore, iter + 1u64),
             _ -> (|util|::fail(gate, 1014u64))
-        }
+        };
+        outcome
     }
+
     machine check_unavailable(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -337,6 +362,7 @@ machine handle_storage(
             _ -> blocks? verify_budgets(gate, mode, bindings, clock, before, nbefore)
         }
     }
+
     machine unavail_step(
         gate: @|kernel|::Gate,
         mode: u64,
@@ -353,14 +379,16 @@ machine handle_storage(
     {
         let again: u64 = blocks? |services_main|::interaction(gate, bindings, clock, 1u64, 1u64);
         let p: |services_endpoints|::Part = blocks? |services_endpoints|::acquire(gate, bindings, clock, |services|::STORAGE, 0u64);
-        transition again == 0u64 && is_unavail(p) {
+        let outcome: u64 = match again == 0u64 && is_unavail(p) {
             true -> blocks? check_unavailable(gate, mode, bindings, clock, before, nbefore, iter + 1u64),
             _ -> (|util|::fail(gate, 1015u64))
-        }
+        };
+        outcome
     }
+
     machine is_unavail(
         part: |services_endpoints|::Part
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition part {
@@ -387,11 +415,13 @@ machine verify_budgets(
     let r1: u64 = |kernel|::Kernel::resource_budget(gate, @mutable after);
     let n1: u64 = |kernel|::Kernel::notification_budget(gate, @mutable nafter);
     let delta: u64 = wait_delta(mode);
-    let n_ok: bool = nafter[0] == nbefore[0] && nafter[1] == nbefore[1] && nafter[2] == nbefore[2] && nafter[3] == (nbefore[3] +% delta);
-    transition r1 == 0u64 && n1 == 0u64 && |util|::eq6(@after, before) && n_ok {
+    let n_ok: bool8 = nafter[0] == nbefore[0] && nafter[1] == nbefore[1] && nafter[2] == nbefore[2] && nafter[3] == (nbefore[3] +% delta);
+    let outcome: u64 = match r1 == 0u64 && n1 == 0u64 && |util|::eq6(@after, before) && n_ok {
         true -> blocks? open_control(gate, bindings, clock),
         _ -> (|util|::fail(gate, 1016u64))
-    }
+    };
+    outcome
+
     machine wait_delta(
         m: u64
     ) -> u64
@@ -415,10 +445,11 @@ machine open_control(
 {
     let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition rx < |kernel|::ERROR_BASE && tx < |kernel|::ERROR_BASE {
+    let outcome: u64 = match rx < |kernel|::ERROR_BASE && tx < |kernel|::ERROR_BASE {
         true -> blocks? relay_loop(gate, bindings, clock, rx, tx),
         _ -> (|util|::fail(gate, 1017u64))
-    }
+    };
+    outcome
 }
 
 machine relay_loop(
@@ -434,10 +465,12 @@ machine relay_loop(
 {
     mutable request_words: [u64; 8];
     let request_byte_count: u64 = blocks? |kernel|::Kernel::receive(gate, request_receiver, @mutable request_words);
-    transition request_byte_count <= 64u64 {
+    let outcome: u64 = match request_byte_count <= 64u64 {
         true -> blocks? forward_request(gate, bindings, clock, request_receiver, reply_sender, @request_words, request_byte_count),
         _ -> (|util|::fail(gate, 1018u64))
-    }
+    };
+    outcome
+
     machine forward_request(
         gate: @|kernel|::Gate,
         bindings: @mutable |services_main|::Services,
@@ -453,12 +486,14 @@ machine relay_loop(
         terminates?
     {
         let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, @mutable bindings.broker, clock, request_words, request_byte_count);
-        transition reply {
+        let outcome: u64 = match reply {
             |call|::CallReply::Received { frame, notification } ->
                 blocks? return_reply(gate, bindings, clock, request_receiver, reply_sender, frame.payload, frame.bytes),
             _ -> (|util|::fail(gate, 1019u64))
-        }
+        };
+        outcome
     }
+
     machine return_reply(
         gate: @|kernel|::Gate,
         bindings: @mutable |services_main|::Services,
@@ -472,11 +507,13 @@ machine relay_loop(
         blocks?
         terminates?
     {
-        transition bytes <= 64u64 {
+        let outcome: u64 = match bytes <= 64u64 {
             true -> blocks? send_reply(gate, bindings, clock, request_receiver, reply_sender, @payload, bytes),
             _ -> (|util|::fail(gate, 1020u64))
-        }
+        };
+        outcome
     }
+
     machine send_reply(
         gate: @|kernel|::Gate,
         bindings: @mutable |services_main|::Services,
@@ -492,9 +529,10 @@ machine relay_loop(
         terminates?
     {
         let send_result: u64 = |kernel|::Kernel::send(gate, reply_sender, payload, bytes);
-        transition send_result < |kernel|::ERROR_BASE {
+        let outcome: u64 = match send_result < |kernel|::ERROR_BASE {
             true -> blocks? relay_loop(gate, bindings, clock, request_receiver, reply_sender),
             _ -> (|util|::fail(gate, 1021u64))
-        }
+        };
+        outcome
     }
 }

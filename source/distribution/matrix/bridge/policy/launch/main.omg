@@ -15,8 +15,10 @@ const COMPLETE: u64 = 2u64;
 const CANCEL: u64 = 3u64;
 const ACCEPTS: u64 = 4u64;
 
-public machine launch_decision(packet: @mutable [u64; 128]) -> u64 {
-    transition {
+public machine launch_decision(
+    packet: @mutable [u64; 128]
+) -> u64 {
+    let outcome: u64 = match {
         packet[1] == BEGIN -> workflow(packet),
         packet[1] == NEXT -> workflow(packet),
         packet[1] == COMPLETE -> workflow(packet),
@@ -32,17 +34,22 @@ public machine launch_decision(packet: @mutable [u64; 128]) -> u64 {
         packet[1] == 12u64 -> |image|::import_image(packet),
         packet[1] == 13u64 -> |image|::import_image(packet),
         _ -> (0u64)
-    }
+    };
+    outcome
 }
 
-machine workflow(packet: @mutable [u64; 128]) -> u64 {
+machine workflow(
+    packet: @mutable [u64; 128]
+) -> u64 {
     // Refuse corrupt opaque state instead of decoding it as a fresh operation.
-    transition packet[16] == 0u64 || (packet[16] >= 1u64 && packet[16] <= 10u64)
-        || (packet[16] >= 33u64 && packet[16] <= 42u64) {
+    transition packet[16] == 0u64 || (packet[16] >= 1u64 && packet[16] <= 10u64) || (packet[16] >= 33u64 && packet[16] <= 42u64) {
         true -> decoded(packet),
         _ -> (0u64)
     }
-    machine decoded(packet: @mutable [u64; 128]) -> u64 {
+
+    machine decoded(
+        packet: @mutable [u64; 128]
+    ) -> u64 {
         mutable launch: |operation|::Launch;
         launch.phase = decode_phase(packet[16]);
         launch.ticket = packet[17];
@@ -61,64 +68,99 @@ machine workflow(packet: @mutable [u64; 128]) -> u64 {
     }
 }
 
-machine apply(packet: @[u64; 128], launch: @mutable |operation|::Launch) -> u64 {
-    transition {
+machine apply(
+    packet: @[u64; 128],
+    launch: @mutable |operation|::Launch
+) -> u64 {
+    let outcome: u64 = match {
         packet[1] == BEGIN -> begin(packet, launch),
         packet[1] == NEXT -> next(launch),
         packet[1] == COMPLETE -> completion(packet, launch),
         packet[1] == CANCEL -> |wire_word|::boolean(|main|::cancel(launch, packet[2])),
         packet[1] == ACCEPTS -> completion(packet, launch),
         _ -> (0u64)
-    }
-    machine begin(packet: @[u64; 128], launch: @mutable |operation|::Launch) -> u64 {
+    };
+    outcome
+
+    machine begin(
+        packet: @[u64; 128],
+        launch: @mutable |operation|::Launch
+    ) -> u64 {
         let plan: |operation|::Plan = decode_plan(packet[3]);
-        let accepted: bool = |main|::begin(launch, packet[2], plan);
+        let accepted: bool8 = |main|::begin(launch, packet[2], plan);
         |wire_word|::boolean(accepted)
     }
-    machine next(launch: @mutable |operation|::Launch) -> u64 {
+
+    machine next(
+        launch: @mutable |operation|::Launch
+    ) -> u64 {
         let dispatch: |operation|::Dispatch = |main|::next(launch);
         encode_dispatch(dispatch)
     }
 }
 
-machine completion(packet: @[u64; 128], launch: @mutable |operation|::Launch) -> u64 {
+machine completion(
+    packet: @[u64; 128],
+    launch: @mutable |operation|::Launch
+) -> u64 {
     transition packet[3] >= 1u64 && packet[3] <= 10u64 {
         true -> decoded(packet, launch),
         _ -> (0u64)
     }
-    machine decoded(packet: @[u64; 128], launch: @mutable |operation|::Launch) -> u64
-        requires packet[3] >= 1u64 && packet[3] <= 10u64 {
+
+    machine decoded(
+        packet: @[u64; 128],
+        launch: @mutable |operation|::Launch
+    ) -> u64
+        requires packet[3] >= 1u64 && packet[3] <= 10u64
+    {
         let completion: |operation|::Completion = |operation|::Completion {
-            ticket: packet[2], command: decode_command(packet[3]),
-            status: packet[4], requires_storage: packet[5] != 0u64
+            ticket: packet[2],
+            command: decode_command(packet[3]),
+            status: packet[4],
+            requires_storage: packet[5] != 0u64
         };
-        transition packet[1] == COMPLETE {
+        let outcome: u64 = match packet[1] == COMPLETE {
             true -> |wire_word|::boolean(|main|::complete(launch, completion)),
             _ -> |wire_word|::boolean(|main|::accepts(launch, completion.ticket, completion.command))
-        }
+        };
+        outcome
     }
 }
 
-machine role_plan(packet: @[u64; 128]) -> u64 {
+machine role_plan(
+    packet: @[u64; 128]
+) -> u64 {
     let context: |roles|::Context = |roles|::Context {
-        login: packet[2] != 0u64, entered: packet[3] != 0u64,
-        target: packet[4], desktop: packet[5] != 0u64,
+        login: packet[2] != 0u64,
+        entered: packet[3] != 0u64,
+        target: packet[4],
+        desktop: packet[5] != 0u64,
         requester: decode_requester(packet[6])
     };
     encode_plan(|roles|::plan(@context))
 }
 
-machine decode_requester(value: u64) -> |roles|::Requester {
+machine decode_requester(
+    value: u64
+) -> |roles|::Requester {
     transition value != 0u64 {
         true -> child(value),
         _ -> (|roles|::Requester::Owner)
     }
-    machine child(value: u64) -> |roles|::Requester requires value != 0u64 {
+
+    machine child(
+        value: u64
+    ) -> |roles|::Requester
+        requires value != 0u64
+    {
         |roles|::Requester::Child { slot: value - 1u64 }
     }
 }
 
-machine decode_plan(flags: u64) -> |operation|::Plan {
+machine decode_plan(
+    flags: u64
+) -> |operation|::Plan {
     |operation|::Plan {
         retire_picker: (flags & 1u64) != 0u64,
         place_child: (flags & 2u64) != 0u64,
@@ -126,31 +168,51 @@ machine decode_plan(flags: u64) -> |operation|::Plan {
     }
 }
 
-machine encode_plan(plan: |operation|::Plan) -> u64 {
-    |wire_word|::boolean(plan.retire_picker) | (|wire_word|::boolean(plan.place_child) << 1u64)
-        | (|wire_word|::boolean(plan.activate_desktop) << 2u64)
+machine encode_plan(
+    plan: |operation|::Plan
+) -> u64 {
+    |wire_word|::boolean(plan.retire_picker) | (|wire_word|::boolean(plan.place_child) << 1u64) | (|wire_word|::boolean(plan.activate_desktop) << 2u64)
 }
 
-machine decode_phase(value: u64) -> |operation|::Phase {
+machine decode_phase(
+    value: u64
+) -> |operation|::Phase {
     transition value >= 1u64 && value <= 10u64 {
         true -> ready(value),
         _ -> waiting_or_dormant(value)
     }
-    machine ready(value: u64) -> |operation|::Phase requires value >= 1u64 && value <= 10u64 {
+
+    machine ready(
+        value: u64
+    ) -> |operation|::Phase
+        requires value >= 1u64 && value <= 10u64
+    {
         |operation|::Phase::Ready { command: decode_command(value) }
     }
-    machine waiting_or_dormant(value: u64) -> |operation|::Phase {
+
+    machine waiting_or_dormant(
+        value: u64
+    ) -> |operation|::Phase {
         transition value >= 33u64 && value <= 42u64 {
             true -> waiting(value),
             _ -> (|operation|::Phase::Dormant)
         }
     }
-    machine waiting(value: u64) -> |operation|::Phase requires value >= 33u64 && value <= 42u64 {
+
+    machine waiting(
+        value: u64
+    ) -> |operation|::Phase
+        requires value >= 33u64 && value <= 42u64
+    {
         |operation|::Phase::Waiting { command: decode_command(value - 32u64) }
     }
 }
 
-machine decode_command(value: u64) -> |operation|::Command requires value >= 1u64 && value <= 10u64 {
+machine decode_command(
+    value: u64
+) -> |operation|::Command
+    requires value >= 1u64 && value <= 10u64
+{
     transition value {
         1u64 -> (|operation|::Command::Read),
         2u64 -> (|operation|::Command::RetirePicker),
@@ -165,14 +227,18 @@ machine decode_command(value: u64) -> |operation|::Command requires value >= 1u6
     }
 }
 
-machine encode_dispatch(dispatch: |operation|::Dispatch) -> u64 {
+machine encode_dispatch(
+    dispatch: |operation|::Dispatch
+) -> u64 {
     transition dispatch {
         |operation|::Dispatch::Issue { command } -> encode_command(command),
         |operation|::Dispatch::Wait -> (0u64)
     }
 }
 
-machine encode_phase(phase: |operation|::Phase) -> u64 {
+machine encode_phase(
+    phase: |operation|::Phase
+) -> u64 {
     transition phase {
         |operation|::Phase::Ready { command } -> encode_command(command),
         |operation|::Phase::Waiting { command } -> encode_waiting(command),
@@ -180,7 +246,9 @@ machine encode_phase(phase: |operation|::Phase) -> u64 {
     }
 }
 
-machine encode_command(command: |operation|::Command) -> u64 {
+machine encode_command(
+    command: |operation|::Command
+) -> u64 {
     transition command {
         |operation|::Command::Read -> (1u64),
         |operation|::Command::RetirePicker -> (2u64),
@@ -195,7 +263,9 @@ machine encode_command(command: |operation|::Command) -> u64 {
     }
 }
 
-machine encode_waiting(command: |operation|::Command) -> u64 {
+machine encode_waiting(
+    command: |operation|::Command
+) -> u64 {
     transition command {
         |operation|::Command::Read -> (33u64),
         |operation|::Command::RetirePicker -> (34u64),

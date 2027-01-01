@@ -36,9 +36,9 @@ data LeafState {
     loss_delay: u64;
     next_loss: u64;
     loss_reserved: u64;
-    hold_loss: bool;
-    drop_loss_reply: bool;
-    exit_on_loss: bool;
+    hold_loss: bool8;
+    drop_loss_reply: bool8;
+    exit_on_loss: bool8;
 }
 
 public ProgramProvider satisfies |entry|::Program {
@@ -67,6 +67,7 @@ machine write_line(
         true -> emit(gate, @out, n),
         _ -> done()
     }
+
     machine copy_bytes(
         out: @mutable [u8; 256],
         src: @[u8],
@@ -82,6 +83,7 @@ machine write_line(
             _ -> (i)
         }
     }
+
     machine step(
         out: @mutable [u8; 256],
         src: @[u8],
@@ -95,6 +97,7 @@ machine write_line(
         out[i] = src[i];
         copy_bytes(out, src, i + 1u64)
     }
+
     machine emit(
         gate: @|kernel|::Gate,
         out: @[u8; 256],
@@ -105,6 +108,7 @@ machine write_line(
     {
         let ignored: u64 = |kernel|::Kernel::write_bytes(gate, out, len);
     }
+
     machine done()
         reaches none
     {
@@ -139,8 +143,9 @@ machine run_leaf(
         let disp_res: u64 = |kernel|::Kernel::display_info(gate, @mutable disp_info);
         let kbd_res: u64 = blocks? |kernel|::Kernel::keyboard_read(gate, 0u64);
         let disk_res: u64 = |kernel|::Kernel::disk_register_read(gate, 7u64);
-        transition env.count == 0u64 && |services|::has_connector(gate) && launch_res == |kernel|::DENIED && link_res >= |kernel|::ERROR_BASE
-                && disp_res == |kernel|::DENIED && kbd_res == |kernel|::DENIED && disk_res == |kernel|::DENIED {
+        let condition: bool8 = env.count == 0u64 && |services|::has_connector(gate) && launch_res == |kernel|::DENIED && link_res >= |kernel|::ERROR_BASE
+            && disp_res == |kernel|::DENIED && kbd_res == |kernel|::DENIED && disk_res == |kernel|::DENIED;
+        transition condition {
             true -> blocks? open_clock(gate, env),
             _ -> (2u64)
         }
@@ -171,10 +176,11 @@ machine run_leaf(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? setup(gate, env, clock, |time|::after(value, 300u64)),
             |time|::Tick::Failed { code } -> (4u64)
-        }
+        };
+        outcome
     }
 
     machine setup(
@@ -281,10 +287,11 @@ machine run_leaf(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, state.clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? do_connect(gate, state, sender, receiver, |time|::after(value, 300u64)),
             |time|::Tick::Failed { code } -> (10u64)
-        }
+        };
+        outcome
     }
 
     machine do_connect(
@@ -384,7 +391,7 @@ machine serve(
 
 machine rest_zero(
     w: @[u64; 8]
-) -> bool
+) -> bool8
     reaches none
 {
     w[1] == 0u64 && w[2] == 0u64 && w[3] == 0u64 && w[4] == 0u64 && w[5] == 0u64 && w[6] == 0u64 && w[7] == 0u64
@@ -400,7 +407,7 @@ machine dispatch(
     terminates?
 {
     let op: u64 = words[0];
-    let z: bool = rest_zero(@words);
+    let z: bool8 = rest_zero(@words);
     let last_val: [u64; 8] = state.last;
     transition {
         op == EXIT_PROBE && z -> (0u64),
@@ -457,6 +464,7 @@ machine drop_control(
         true -> blocks? close_and_spin(gate, state),
         _ -> (1u64)
     }
+
     machine close_and_spin(
         gate: @|kernel|::Gate,
         state: @mutable LeafState
@@ -559,10 +567,11 @@ machine handle_loss(
     {
         state.hold_loss = false;
         let tick: |time|::Tick = |time|::read(gate, state.clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? hold_until(gate, state, |time|::after(value, 1000u64)),
             |time|::Tick::Failed { code } -> (1u64)
-        }
+        };
+        outcome
     }
 
     machine hold_until(
@@ -608,7 +617,8 @@ machine handle_loss(
         blocks?
         terminates?
     {
-        transition |time|::reached(now, until) {
+        let condition: bool8 = |time|::reached(now, until);
+        transition condition {
             true -> blocks? finish_hold(gate, state),
             _ -> blocks? park_hold(gate, state, until)
         }
@@ -717,10 +727,11 @@ machine handle_loss(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, state.clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? wait_delay(gate, state, |time|::after(value, delay), answer),
             |time|::Tick::Failed { code } -> (1u64)
-        }
+        };
+        outcome
     }
 
     machine wait_delay(
@@ -751,7 +762,8 @@ machine handle_loss(
         blocks?
         terminates?
     {
-        transition |time|::reached(now, until) {
+        let condition: bool8 = |time|::reached(now, until);
+        transition condition {
             true -> blocks? reply_and_continue(gate, state, answer),
             _ -> blocks? yield_delay(gate, state, until, answer)
         }
@@ -787,6 +799,7 @@ machine handle_detached(
         true -> blocks? do_detached(gate, state, words),
         _ -> (1u64)
     }
+
     machine do_detached(
         gate: @|kernel|::Gate,
         state: @mutable LeafState,
@@ -803,6 +816,7 @@ machine handle_detached(
             |services|::Reply::Failed { code } -> (1u64)
         }
     }
+
     machine store_last(
         gate: @|kernel|::Gate,
         state: @mutable LeafState,
@@ -827,7 +841,7 @@ machine handle_relay(
     terminates?
 {
     let op: u64 = words[0];
-    let stored: bool = op >= |matrix|::STORAGE_BASE && op < |matrix|::STORAGE_BASE + 256u64;
+    let stored: bool8 = op >= |matrix|::STORAGE_BASE && op < |matrix|::STORAGE_BASE + 256u64;
     transition {
         stored && op == |matrix|::STORAGE_BASE + |store|::PUBLISH -> blocks? relay_publish(gate, state, words),
         stored -> blocks? relay_storage(gate, state, words, 0u64, false),
@@ -928,7 +942,7 @@ machine handle_relay(
         state: @mutable LeafState,
         words: [u64; 8],
         attachment: u64,
-        is_info: bool
+        is_info: bool8
     ) -> u64
         reaches none
         blocks?
@@ -946,7 +960,7 @@ machine handle_relay(
         state: @mutable LeafState,
         words: [u64; 8],
         attachment: u64,
-        is_info: bool
+        is_info: bool8
     ) -> u64
         reaches none
         blocks?
@@ -962,7 +976,7 @@ machine handle_relay(
         state: @mutable LeafState,
         req: [u64; 8],
         attachment: u64,
-        is_info: bool
+        is_info: bool8
     ) -> u64
         reaches none
         blocks?
@@ -989,6 +1003,7 @@ machine handle_relay(
             true -> blocks? do_release(gate, handle),
             _ -> noop()
         }
+
         machine do_release(
             gate: @|kernel|::Gate,
             handle: u64
@@ -998,6 +1013,7 @@ machine handle_relay(
         {
             let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
         }
+
         machine noop()
             reaches none
         {
@@ -1009,7 +1025,7 @@ machine handle_relay(
         state: @mutable LeafState,
         frame: |conn|::Frame,
         notification: u64,
-        is_info: bool
+        is_info: bool8
     ) -> u64
         reaches none
         blocks?
@@ -1026,7 +1042,7 @@ machine handle_relay(
         state: @mutable LeafState,
         frame: |conn|::Frame,
         object: u64,
-        is_info: bool
+        is_info: bool8
     ) -> u64
         reaches none
         blocks?
@@ -1053,7 +1069,7 @@ machine handle_relay(
         gate: @|kernel|::Gate,
         state: @mutable LeafState,
         reply: [u64; 8],
-        is_info: bool
+        is_info: bool8
     ) -> u64
         reaches none
         blocks?

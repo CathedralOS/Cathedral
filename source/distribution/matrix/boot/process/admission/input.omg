@@ -26,11 +26,12 @@ public machine input_start(
     let w: u64 = admitted.width & 0xffffffffu64;
     let h: u64 = admitted.height & 0xffffffffu64;
     let arg: u64 = |probes|::bootstrap_argument(probe, |protocol|::STAGE_INPUT, number, w | (h << 32u64));
-    transition {
+    let outcome: u64 = match {
         |probes|::bootstrap_refused(probe, arg) -> (|kernel|::NO_MEMORY),
         admitted.source_send == 0u64 || admitted.source_recv == 0u64 -> (|kernel|::DENIED),
         _ -> blocks? spawn_input(gate, clock, admitted, arg)
-    }
+    };
+    outcome
 
     machine spawn_input(
         gate: @|kernel|::Gate,
@@ -43,10 +44,11 @@ public machine input_start(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? do_spawn_input(gate, clock, admitted, arg, |time|::after(value, |protocol|::READY_TICKS)),
             |time|::Tick::Failed { code } -> (code)
-        }
+        };
+        outcome
     }
 
     machine do_spawn_input(
@@ -82,30 +84,18 @@ public machine input_start(
         let route: u64 = |handoff|::open(gate, @mutable admitted.input_route);
         let moved: [u64; 5] = [admitted.source_send, admitted.source_recv, route, 0u64, 0u64];
         let empty_loans: [u64; 14] = [
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64
+            0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64
         ];
         let child: u64 = blocks? |task|::spawn(gate, launch1, arg, @moved, 3u64, @empty_loans, 0u64);
-        transition child < |kernel|::ERROR_BASE {
+        let outcome: u64 = match child < |kernel|::ERROR_BASE {
             true -> blocks? connect_input(gate, clock, admitted, launch1, child, deadline),
             _ -> {
                 _ = |kernel|::Kernel::close(gate, route);
                 |handoff|::close(gate, @mutable admitted.input_route);
                 child
             }
-        }
+        };
+        outcome
     }
 
     machine connect_input(
@@ -229,24 +219,21 @@ public machine restart_input(
                 admitted.input_task = 0u64;
                 blocks? |attempt|::retire_task(gate, child);
             },
-            false -> {
-            }
+            false -> {}
         };
         match admitted.source_send != 0u64 {
             true -> {
                 let i1: u64 = |kernel|::Kernel::close(gate, admitted.source_send);
                 admitted.source_send = 0u64;
             },
-            false -> {
-            }
+            false -> {}
         };
         match admitted.source_recv != 0u64 {
             true -> {
                 let i2: u64 = |kernel|::Kernel::close(gate, admitted.source_recv);
                 admitted.source_recv = 0u64;
             },
-            false -> {
-            }
+            false -> {}
         };
         code
     }

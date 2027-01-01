@@ -21,7 +21,7 @@ public machine retire(
 ) -> |execution|::ExecutionOutcome {
     let src: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[0]);
     let position: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[1]);
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         src.outcome != |execution|::ExecutionOutcome::Success -> src.outcome,
         src.value in |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
         !src.has_object -> |execution|::ExecutionOutcome::UnsupportedValue,
@@ -39,14 +39,16 @@ public machine retire(
                             }
                     }
             };
-            transition index {
+            match index {
                 |convert|::ImplicitResult::Integer { number } -> stage(input, store, frame, src, number, op.first_target),
                 |convert|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
                 _ -> |execution|::ExecutionOutcome::InvalidState
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine stage(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -56,7 +58,7 @@ machine stage(
     target: |execution|::Target
 ) -> |execution|::ExecutionOutcome {
     let admitted: |execution|::ExecutionOutcome = |targets|::original_target(store, frame, target, false);
-    transition admitted == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match admitted == |execution|::ExecutionOutcome::Success {
         false -> admitted,
         true -> {
             mutable staged: |model|::ObjectStore = $store;
@@ -81,7 +83,7 @@ machine stage(
                         operand: |execution|::Operand::Uninitialized
                     }
             };
-            transition selected.outcome == |execution|::ExecutionOutcome::Success {
+            match selected.outcome == |execution|::ExecutionOutcome::Success {
                 false -> selected.outcome,
                 true -> {
                     let wrote: |execution|::ExecutionOutcome = |targets|::write_generic_target(
@@ -96,7 +98,7 @@ machine stage(
                         true -> contribute_index(@mutable next, selected.operand, !(src.value in |model|::Value::Package)),
                         false -> wrote
                     };
-                    transition status == |execution|::ExecutionOutcome::Success {
+                    match status == |execution|::ExecutionOutcome::Success {
                         true -> {
                             $store = staged;
                             $frame = next;
@@ -107,8 +109,10 @@ machine stage(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine byte_index(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -134,10 +138,10 @@ machine byte_index(
 machine contribute_index(
     frame: @mutable |execution|::Frame,
     operand: |execution|::Operand,
-    byte_field: bool
+    byte_field: bool8
 ) -> |execution|::ExecutionOutcome {
     let parent: |execution|::Operation = |operands|::current_operation(frame);
-    transition |operator_specs|::computed_destination(@parent, 0x88) {
+    let outcome: |execution|::ExecutionOutcome = match |operator_specs|::computed_destination(@parent, 0x88) {
         false -> |operands|::contribute_operand(frame, operand),
         true ->
             match operand {
@@ -145,5 +149,6 @@ machine contribute_index(
                     |operands|::contribute_target(frame, |execution|::Target::Indexed { reference: object_id, byte_field: byte_field }),
                 _ -> |execution|::ExecutionOutcome::InvalidState
             }
-    }
+    };
+    outcome
 }

@@ -8,10 +8,10 @@ use {broker}/service.omg;
 use {transport}/bus.omg;
 
 public machine check(
-) -> bool {
+) -> bool8 {
     mutable bus: |bus|::Bus;
     mutable b: |service|::Broker;
-    transition {
+    let outcome: bool8 = match {
         !|bus|::start(@mutable bus) || !|bus|::enter(@mutable bus, 1) -> false,
         _ -> {
             let client: u64 = |bus|::current_link(@bus);
@@ -26,22 +26,24 @@ public machine check(
                 serve: serve,
                 flow: 0
             };
-            let ok: bool = exercise(@mutable bus, @mutable b, @mutable link, root);
+            let ok: bool8 = exercise(@mutable bus, @mutable b, @mutable link, root);
             |bus|::leave(@mutable bus);
             ok && !bus.failed
         }
-    }
+    };
+    outcome
 }
+
 machine exercise(
     bus: @mutable |bus|::Bus,
     b: @mutable |service|::Broker,
     link: @mutable |binding|::Binding,
     root: u64
-) -> bool {
+) -> bool8 {
     mutable bad: [u64; 8] = |wire|::request(|wire|::OPEN, 0);
     bad[3] = 63;
     let denied: [u64; 8] = |binding|::dispatch(b, link, @bad);
-    let refused: bool = (|wire|::decode(@denied, |wire|::OPEN, 0) in |wire|::Result::Denied) && link.flow == 0;
+    let refused: bool8 = (|wire|::decode(@denied, |wire|::OPEN, 0) in |wire|::Result::Denied) && link.flow == 0;
     let opened: |wire|::Result = call(bus, b, link, |wire|::OPEN, 0);
     let h: u64 = link.flow;
     mutable msg: |channel|::Message;
@@ -49,7 +51,7 @@ machine exercise(
     msg.bytes[0] = 99;
     let caller: u64 = link.caller;
     let cap: u64 = link.reach;
-    transition {
+    let outcome: bool8 = match {
         !refused || !(opened in |wire|::Result::Ready) || h == 0 -> false,
         !(call(bus, b, link, |wire|::OPEN, 0) in |wire|::Result::Denied) -> false,
         !(call(bus, b, link, |wire|::CLOSE, h +| 1) in |wire|::Result::Denied) -> false,
@@ -62,8 +64,10 @@ machine exercise(
                 && (call(bus, b, link, |wire|::OPEN, 0) in |wire|::Result::Denied) && |service|::receive(b, caller, fresh, @mutable msg) == |channel|::DENIED
                 && msg.size == 0 && msg.bytes[0] == 0
         }
-    }
+    };
+    outcome
 }
+
 machine call(
     bus: @mutable |bus|::Bus,
     b: @mutable |service|::Broker,
@@ -72,14 +76,15 @@ machine call(
     h: u64
 ) -> |wire|::Result {
     mutable w: [u64; 8] = |wire|::request(op, h);
-    transition {
+    let outcome: |wire|::Result = match {
         |bus|::current_link(bus) != link.caller || !|bus|::request(bus, @mutable w) || |bus|::current_link(bus) != link.caller +| 1 -> |wire|::Result::Invalid,
         _ -> {
             w = |binding|::dispatch(b, link, @w);
-            transition {
+            match {
                 !|bus|::reply(bus, @mutable w) || |bus|::current_link(bus) != link.caller -> |wire|::Result::Invalid,
                 _ -> |wire|::decode(@w, op, h)
             }
         }
-    }
+    };
+    outcome
 }

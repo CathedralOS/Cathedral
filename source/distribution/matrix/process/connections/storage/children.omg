@@ -39,6 +39,7 @@ public machine advance(
     blocks? progress(gate, context, 3u64, now);
     blocks? progress(gate, context, 4u64, now);
 }
+
 machine progress(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -56,6 +57,7 @@ machine progress(
         true -> blocks? active(gate, context, slot, index, now, phase),
         _ -> done()
     }
+
     machine active(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -69,31 +71,33 @@ machine progress(
         blocks?
         terminates?
     {
-        transition {
+        match {
             phase == CHECK_WAIT || phase == FORWARD_WAIT -> blocks? waiting(gate, context, slot, index, now, phase == CHECK_WAIT),
             context.store.relays[slot].cancelled -> blocks? finish(gate, context, slot, |exchange|::failed(|kernel|::PEER_CLOSED)),
             |time|::reached(now, context.store.relays[slot].deadline) -> blocks? finish(gate, context, slot, |exchange|::failed(|kernel|::TIMED_OUT)),
             !authorized(context, slot) -> blocks? finish(gate, context, slot, |exchange|::failed(|kernel|::DENIED)),
             |exchange|::idle(context, index) -> blocks? starting(gate, context, slot, now, phase == CHECK),
             _ -> done()
-        }
+        };
     }
 }
+
 machine authorized(
     context: @|shared_state|::State,
     slot: u64
-) -> bool
+) -> bool8
     requires slot <= 4u64
 {
     let bound: |scopes|::Bound = |scopes|::authorize(@context.store.scopes, slot, context.store.relays[slot].incarnation, context.store.relays[slot].revision);
     bound.status == 0u64 && context.store.listeners[slot].incarnation == context.store.relays[slot].incarnation
 }
+
 machine starting(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     slot: u64,
     now: u64,
-    check: bool
+    check: bool8
 )
     reaches none
     requires slot <= 4u64
@@ -108,6 +112,7 @@ machine starting(
         _ -> blocks? submitted(gate, context, slot, now, request_words, obj, false)
     }
 }
+
 machine submitted(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -115,7 +120,7 @@ machine submitted(
     now: u64,
     request: [u64; 8],
     object: u64,
-    check: bool
+    check: bool8
 )
     reaches none
     requires slot <= 4u64
@@ -128,15 +133,16 @@ machine submitted(
     let incarnation: u64 = context.store.relays[slot].incarnation;
     let revision: u64 = context.store.relays[slot].revision;
     let status: u64 = blocks? |exchange|::start(gate, context, now, source, words, object, slot + 1u64, incarnation, revision, false);
-    transition {
+    match {
         status == 0u64 -> started(context, slot, check),
         status == |kernel|::BUSY -> done(),
         _ -> blocks? finish(gate, context, slot, |exchange|::failed(status))
-    }
+    };
+
     machine started(
         context: @mutable |shared_state|::State,
         slot: u64,
-        check: bool
+        check: bool8
     )
         requires slot <= 4u64
     {
@@ -146,6 +152,7 @@ machine submitted(
             _ -> done()
         }
     }
+
     machine checking(
         context: @mutable |shared_state|::State,
         slot: u64
@@ -155,30 +162,33 @@ machine submitted(
         context.store.relays[slot].phase = CHECK_WAIT;
     }
 }
+
 machine waiting(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     slot: u64,
     index: u64,
     now: u64,
-    check: bool
+    check: bool8
 )
     reaches none
     requires slot <= 4u64 && index <= 2u64
     blocks?
     terminates?
 {
-    transition |exchange|::ready(context, index, slot + 1u64) {
+    let condition: bool8 = |exchange|::ready(context, index, slot + 1u64);
+    transition condition {
         true -> blocks? received(gate, context, slot, index, now, check),
         _ -> done()
     }
+
     machine received(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         slot: u64,
         index: u64,
         now: u64,
-        check: bool
+        check: bool8
     )
         reaches none
         requires slot <= 4u64 && index <= 2u64
@@ -191,6 +201,7 @@ machine waiting(
             _ -> blocks? finish(gate, context, slot, outcome)
         }
     }
+
     machine confirmed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -205,11 +216,12 @@ machine waiting(
     {
         blocks? |exchange|::release(gate, attachment);
         let status: u64 = |scopes|::confirm(@mutable context.store.scopes, context.store.relays[slot].proof);
-        transition status == 0u64 {
+        match status == 0u64 {
             true -> blocks? following(gate, context, slot, now),
             _ -> blocks? finish(gate, context, slot, |exchange|::failed(status))
-        }
+        };
     }
+
     machine following(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -227,6 +239,7 @@ machine waiting(
         }
     }
 }
+
 machine trace_child(
     gate: @|kernel|::Gate,
     context: @|shared_state|::State,
@@ -236,14 +249,16 @@ machine trace_child(
 )
     reaches none
 {
-    transition |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE) {
+    let condition: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE);
+    transition condition {
         true -> emit_kind(gate, context.clock, context.store.root, slot, op, kind),
         _ -> done()
     }
+
     machine emit_kind(
         gate: @|kernel|::Gate,
         clock: u64,
-        root: bool,
+        root: bool8,
         slot: u64,
         op: u64,
         kind: u64
@@ -259,6 +274,7 @@ machine trace_child(
             _ -> emit_np(gate, clock, slot, op)
         }
     }
+
     machine emit_rr(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -270,6 +286,7 @@ machine trace_child(
         let lbl: [u8; 12] = "root-receive";
         |probe|::storage_trace(gate, clock, @lbl[..], slot, op);
     }
+
     machine emit_nr(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -281,6 +298,7 @@ machine trace_child(
         let lbl: [u8; 14] = "nested-receive";
         |probe|::storage_trace(gate, clock, @lbl[..], slot, op);
     }
+
     machine emit_ra(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -292,6 +310,7 @@ machine trace_child(
         let lbl: [u8; 10] = "root-admit";
         |probe|::storage_trace(gate, clock, @lbl[..], slot, op);
     }
+
     machine emit_na(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -303,6 +322,7 @@ machine trace_child(
         let lbl: [u8; 12] = "nested-admit";
         |probe|::storage_trace(gate, clock, @lbl[..], slot, op);
     }
+
     machine emit_rp(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -314,6 +334,7 @@ machine trace_child(
         let lbl: [u8; 10] = "root-reply";
         |probe|::storage_trace(gate, clock, @lbl[..], slot, op);
     }
+
     machine emit_np(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -326,6 +347,7 @@ machine trace_child(
         |probe|::storage_trace(gate, clock, @lbl[..], slot, op);
     }
 }
+
 machine finish(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -339,8 +361,8 @@ machine finish(
 {
     let ticket: |main|::Ticket = context.store.relays[slot].ticket;
     let object: u64 = context.store.relays[slot].object;
-    let cancelled: bool = context.store.relays[slot].cancelled;
-    let admitted: bool = context.store.relays[slot].phase != 0u64;
+    let cancelled: bool8 = context.store.relays[slot].cancelled;
+    let admitted: bool8 = context.store.relays[slot].phase != 0u64;
     let op: u64 = context.store.relays[slot].request[0] & 0xffffu64;
     let empty: |storage|::Relay;
     context.store.relays[slot] = empty;
@@ -349,6 +371,7 @@ machine finish(
         _ -> blocks? discarded(gate, outcome.attachment, object)
     }
 }
+
 machine answer(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -356,7 +379,7 @@ machine answer(
     ticket: |main|::Ticket,
     outcome: |storage|::Outcome,
     unused: u64,
-    admitted: bool,
+    admitted: bool8,
     op: u64
 )
     reaches none
@@ -368,11 +391,12 @@ machine answer(
     let words: [u64; 8] = outcome.words;
     let status: u64 = blocks? |main|::reply_object_to(gate, @mutable context.store.listeners[slot], ticket, @words, outcome.attachment);
     blocks? discarded(gate, outcome.attachment, unused);
+
     machine maybe_trace_reply(
         gate: @|kernel|::Gate,
         context: @|shared_state|::State,
         slot: u64,
-        admitted: bool,
+        admitted: bool8,
         op: u64
     )
         reaches none
@@ -383,6 +407,7 @@ machine answer(
         }
     }
 }
+
 machine discarded(
     gate: @|kernel|::Gate,
     attachment: u64,
@@ -395,6 +420,7 @@ machine discarded(
     blocks? |exchange|::release(gate, attachment);
     blocks? |exchange|::release(gate, unused);
 }
+
 public machine receive(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -410,6 +436,7 @@ public machine receive(
     blocks? slot_receive(gate, context, 3u64, now);
     blocks? slot_receive(gate, context, 4u64, now);
 }
+
 machine slot_receive(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -421,7 +448,7 @@ machine slot_receive(
     blocks?
     terminates?
 {
-    transition {
+    match {
         |shared_state|::unserved(context, slot) -> done(),
         |shared_state|::binding_pending(context, slot) && context.store.listeners[slot].ready -> done(),
         context.retire_after_present[slot] -> done(),
@@ -429,7 +456,8 @@ machine slot_receive(
         context.store.relays[slot].phase != 0u64 || context.store.listeners[slot].pending != 0u64 -> blocks? held(gate, context, slot, now),
         |shared_state|::server_idle_on_wake(context, @context.store.listeners[slot]) -> done(),
         _ -> blocks? polled(gate, context, slot, now)
-    }
+    };
+
     machine held(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -443,6 +471,7 @@ machine slot_receive(
     {
         let status: u64 = blocks? |main|::maintain(gate, @mutable context.store.listeners[slot], now);
     }
+
     machine polled(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -461,6 +490,7 @@ machine slot_receive(
             |main|::Event::Failed { code } -> lost(gate, context, slot, code)
         }
     }
+
     machine on_req(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -476,6 +506,7 @@ machine slot_receive(
         trace_child(gate, context, slot, frame.payload[0] & 0xffffu64, 0u64);
         blocks? serve(gate, context, slot, now, frame);
     }
+
     machine lost(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -489,6 +520,7 @@ machine slot_receive(
         let ignored: u64 = |scopes|::revoke(@mutable context.store.scopes, slot);
     }
 }
+
 machine serve(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -505,12 +537,13 @@ machine serve(
     let incarnation: u64 = context.store.listeners[slot].incarnation;
     let obj: u64 = context.store.listeners[slot].object;
     context.store.listeners[slot].object = 0u64;
-    let held: bool = blocks? |host_probe|::HostProbe::on_storage(gate, context, now, slot, frame, ticket, incarnation, obj);
+    let held: bool8 = blocks? |host_probe|::HostProbe::on_storage(gate, context, now, slot, frame, ticket, incarnation, obj);
     transition held {
         true -> done(),
         _ -> blocks? serve_held(gate, context, slot, now, frame, ticket, incarnation, obj)
     }
 }
+
 public machine serve_held(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -532,11 +565,12 @@ public machine serve_held(
     work.revision = |scope|::revision(frame.payload[0]);
     work.object = obj;
     context.store.relays[slot] = work;
-    transition frame.bytes == 64u64 {
+    match frame.bytes == 64u64 {
         true -> blocks? prepared(gate, context, slot, now, frame.payload),
         _ -> blocks? finish(gate, context, slot, |exchange|::failed(|kernel|::DENIED))
-    }
+    };
 }
+
 machine prepared(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -550,12 +584,13 @@ machine prepared(
     terminates?
 {
     let prepared: |scopes|::Prepared = |scopes|::prepare(@context.store.scopes, slot, context.store.relays[slot].incarnation, request, context.store.realm);
-    transition prepared {
+    match prepared {
         |scopes|::Prepared::Reply { words } -> blocks? finish(gate, context, slot, |storage|::Outcome { words: words, attachment: 0u64 }),
         |scopes|::Prepared::Refused { code } -> blocks? finish(gate, context, slot, |exchange|::failed(code)),
         |scopes|::Prepared::Forward { source, words } -> queued(gate, context, slot, now, source, words, false),
         |scopes|::Prepared::Validate { source, check, words, proof } -> validated(gate, context, slot, now, source, check, words, proof)
-    }
+    };
+
     machine validated(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -574,6 +609,7 @@ machine prepared(
         queued(gate, context, slot, now, source, words, true);
     }
 }
+
 machine queued(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -581,7 +617,7 @@ machine queued(
     now: u64,
     source: u64,
     words: [u64; 8],
-    check: bool
+    check: bool8
 )
     reaches none
     requires slot <= 4u64
@@ -592,9 +628,10 @@ machine queued(
     context.store.relays[slot].deadline = |scope|::deadline(now, words[7], limit);
     context.store.relays[slot].phase = phase_of(check);
     trace_child(gate, context, slot, words[0] & 0xffffu64, 1u64);
+
     // The shared turn resumes queued work after all arrivals are retained.
     machine phase_of(
-        check: bool
+        check: bool8
     ) -> u64 {
         transition check {
             true -> (CHECK),
@@ -602,6 +639,7 @@ machine queued(
         }
     }
 }
+
 public machine cancel(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -618,6 +656,7 @@ public machine cancel(
         true -> cancelled(context, slot, index),
         _ -> done()
     }
+
     machine cancelled(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -629,6 +668,7 @@ public machine cancel(
         |exchange|::cancel(context, index, slot + 1u64);
     }
 }
+
 public machine close(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -642,6 +682,7 @@ public machine close(
     blocks? close_slot(gate, context, 2u64);
     blocks? close_slot(gate, context, 3u64);
     blocks? close_slot(gate, context, 4u64);
+
     machine close_slot(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -657,6 +698,7 @@ public machine close(
         context.store.relays[slot] = empty;
     }
 }
+
 public machine watch(
     context: @|shared_state|::State,
     set: @mutable |waiting|::Set
@@ -666,6 +708,7 @@ public machine watch(
     slot_watch(context, set, 2u64);
     slot_watch(context, set, 3u64);
     slot_watch(context, set, 4u64);
+
     machine slot_watch(
         context: @|shared_state|::State,
         set: @mutable |waiting|::Set,
@@ -673,11 +716,13 @@ public machine watch(
     )
         requires slot <= 4u64
     {
-        transition |shared_state|::unserved(context, slot) || (|shared_state|::binding_pending(context, slot) && context.store.listeners[slot].ready) {
+        let condition: bool8 = |shared_state|::unserved(context, slot) || (|shared_state|::binding_pending(context, slot) && context.store.listeners[slot].ready);
+        transition condition {
             true -> done(),
             _ -> watched(context, set, slot)
         }
     }
+
     machine watched(
         context: @|shared_state|::State,
         set: @mutable |waiting|::Set,
@@ -693,6 +738,7 @@ public machine watch(
         }
     }
 }
+
 machine immediate(
     context: @|shared_state|::State,
     set: @mutable |waiting|::Set,
@@ -706,6 +752,7 @@ machine immediate(
         true -> runnable(context, set, slot, index),
         _ -> done()
     }
+
     machine runnable(
         context: @|shared_state|::State,
         set: @mutable |waiting|::Set,
@@ -714,11 +761,13 @@ machine immediate(
     )
         requires slot <= 4u64 && index <= 2u64
     {
-        transition context.store.relays[slot].cancelled || |exchange|::idle(context, index) {
+        let condition: bool8 = context.store.relays[slot].cancelled || |exchange|::idle(context, index);
+        transition condition {
             true -> |waiting|::expire_by(set, 0u64),
             _ -> done()
         }
     }
 }
+
 machine done() {
 }

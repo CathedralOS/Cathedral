@@ -49,6 +49,7 @@ public BackgroundProvider satisfies |entry|::Program {
             true -> blocks? round(gate, clock, RESIZE),
             _ -> (1u64)
         }
+
         machine round(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -61,13 +62,15 @@ public BackgroundProvider satisfies |entry|::Program {
             let before: |common|::Budgets = |common|::snapshot_budgets(gate);
             let st: u64 = blocks? exercise(gate, clock, mode);
             let after: |common|::Budgets = |common|::snapshot_budgets(gate);
-            transition {
+            let outcome: u64 = match {
                 st != 0u64 -> (|common|::fail_code(gate, SUITE, st, mode, st)),
                 !|common|::budgets_equal(@before, @after) -> (|common|::fail_code(gate, SUITE, 2u64, mode, 2u64)),
                 mode < UNCHANGED -> blocks? round(gate, clock, mode + 1u64),
                 _ -> finish(gate)
-            }
+            };
+            outcome
         }
+
         machine finish(
             gate: @|kernel|::Gate
         ) -> u64
@@ -117,6 +120,7 @@ machine expect_refusal(
         |task|::Exit::Failed { code } -> blocks? |application|::finish(gate, @mutable s.child, @mutable s.owner, @mutable s.unused, 33u64),
         _ -> blocks? release(gate, s, outcome)
     }
+
     machine release(
         gate: @|kernel|::Gate,
         s: @mutable Session,
@@ -130,7 +134,7 @@ machine expect_refusal(
         s.child.task = 0u64;
         blocks? |admission|::release(gate, @mutable s.child);
         _ = blocks? |conn_main|::close(gate, @mutable s.owner);
-        let refused: bool = match outcome {
+        let refused: bool8 = match outcome {
             |task|::Exit::Returned { status } -> status == |kernel|::DENIED,
             _ -> false
         };
@@ -152,10 +156,10 @@ machine scenario(
     blocks?
     terminates?
 {
-    let retire: bool = mode == RETIRE_OWNER;
+    let retire: bool8 = mode == RETIRE_OWNER;
     let first: View = View { epoch: 77u64, surface: 11u64, width: 640u64, height: 480u64 };
     let second: View = View { epoch: 78u64, surface: 12u64, width: 320u64, height: 200u64 };
-    transition {
+    let outcome: u64 = match {
         s.child.granted != |services|::INTERACTION || s.child.storage.sender != 0u64 || s.child.storage.receiver != 0u64 || s.child.offers[0] != 0u64 || s.child.offers[1] != 0u64 ->
             (22u64),
         !(blocks? acquire(gate, s, |services|::INTERACTION)) -> (23u64),
@@ -165,7 +169,7 @@ machine scenario(
         !(blocks? first_view(gate, s, first, mode)) -> (27u64),
         !(blocks? hold_poll(gate, s, true)) -> (28u64),
         mode == UNCHANGED -> {
-            let same: bool = blocks? grant(gate, s, first);
+            let same: bool8 = blocks? grant(gate, s, first);
             match same {
                 true -> 0u64,
                 false -> 32u64
@@ -173,31 +177,33 @@ machine scenario(
         },
         _ -> {
             blocks? |application|::retire_if_requested(gate, @mutable s.owner, retire);
-            transition {
+            match {
                 !(blocks? grant(gate, s, second)) -> (29u64),
                 !(blocks? paint_and_wake(gate, s, second)) -> (30u64),
                 !(blocks? hold_poll(gate, s, !retire)) -> (31u64),
                 _ -> (0u64)
             }
         }
-    }
+    };
+    outcome
 }
 
 machine expect(
     gate: @|kernel|::Gate,
     s: @mutable Session,
     words: @[u64; 8]
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let deadline: u64 = |time|::after(|common|::read_now(gate, s.clock), 600u64);
     let event: |common|::MuxEvent = blocks? |common|::wait_servers(gate, s.clock, @mutable s.child.listener, false, @mutable s.unused, true, deadline);
-    transition event {
+    let outcome: bool8 = match event {
         |common|::MuxEvent::Client0 { frame } -> (frame.bytes == 64u64 && |common|::words_equal(@frame.payload, words)),
         _ -> (false)
-    }
+    };
+    outcome
 }
 
 // Use the runtime's actual selection and refusal path. Only interaction
@@ -206,33 +212,34 @@ machine acquire(
     gate: @|kernel|::Gate,
     s: @mutable Session,
     service: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let words: [u64; 8] = |services|::request(service, 1u64, 1u64, 0u64);
-    transition blocks? expect(gate, s, @words) {
+    let outcome: bool8 = match blocks? expect(gate, s, @words) {
         true -> {
             let ticket: |server_main|::Ticket = |server_main|::ticket(@s.child.listener);
             let code: u64 = blocks? |offer|::reply(gate, @mutable s.child, ticket, @words);
             code == 0u64 && |admission|::interaction_ready(@s.child)
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
 
 machine hold_poll(
     gate: @|kernel|::Gate,
     s: @mutable Session,
-    connected: bool
-) -> bool
+    connected: bool8
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let poll: [u64; 8] = [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    transition {
+    let outcome: bool8 = match {
         !(blocks? expect(gate, s, @poll)) -> (false),
         !connected -> (true),
         _ ->
@@ -244,14 +251,15 @@ machine hold_poll(
                 0u64,
                 0u64
             )) == 0u64 && (blocks? owner_check(gate, s.clock, @mutable s.owner, |matrix|::LOSS, 1u64, |kernel|::DENIED)) == 0u64)
-    }
+    };
+    outcome
 }
 
 machine grant(
     gate: @|kernel|::Gate,
     s: @mutable Session,
     view: View
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -276,22 +284,24 @@ machine first_view(
     s: @mutable Session,
     view: View,
     mode: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
-    transition {
+    let outcome: bool8 = match {
         mode == REFUSE_CREATE -> blocks? create(gate, s, view, true),
         mode == UNCHANGED -> ((blocks? create(gate, s, view, false)) && (blocks? paint(gate, s, view, |kernel|::DENIED))),
         mode == REFUSE_PAINT -> blocks? withdraw(gate, s, view),
         _ -> blocks? paint_and_wake(gate, s, view)
-    }
+    };
+    outcome
+
     machine withdraw(
         gate: @|kernel|::Gate,
         s: @mutable Session,
         view: View
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -309,7 +319,7 @@ machine paint_and_wake(
     gate: @|kernel|::Gate,
     s: @mutable Session,
     view: View
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -321,8 +331,8 @@ machine create(
     gate: @|kernel|::Gate,
     s: @mutable Session,
     view: View,
-    refuse: bool
-) -> bool
+    refuse: bool8
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -349,7 +359,7 @@ machine paint(
     s: @mutable Session,
     view: View,
     status: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -371,7 +381,7 @@ machine paint(
 machine idle_and_wake(
     gate: @|kernel|::Gate,
     s: @mutable Session
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -396,17 +406,20 @@ machine owner_check(
     let req: [u64; 8] = [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, tail];
     let exp: [u64; 8] = [expected_status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
     let reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @req, 0u64, 1000u64);
-    transition reply {
+    let outcome: u64 = match reply {
         |conn_call|::CallReply::Received { frame, notification } -> check_frame(frame, notification, @exp),
         |conn_call|::CallReply::Failed { code } -> (|common|::fail_code(gate, SUITE, 32u64, code, 32u64)),
         _ -> (33u64)
-    }
+    };
+    outcome
+
     machine check_frame(
         frame: |conn_main|::Frame,
         notification: u64,
         exp: @[u64; 8]
     ) -> u64 {
-        transition notification == 0u64 && frame.bytes == 64u64 && |common|::words_equal(@frame.payload, exp) {
+        let condition: bool8 = notification == 0u64 && frame.bytes == 64u64 && |common|::words_equal(@frame.payload, exp);
+        transition condition {
             true -> (0u64),
             _ -> (34u64)
         }

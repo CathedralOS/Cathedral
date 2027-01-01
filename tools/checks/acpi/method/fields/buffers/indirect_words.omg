@@ -18,8 +18,8 @@ machine store(
     words: @[|trace|::Word],
     used: @mutable u64,
     correlation: u64
-) -> bool {
-    transition request {
+) -> bool8 {
+    let outcome: bool8 = match request {
         |fields|::Request::Bank { .. } ->
             match |bank_write|::begin(request, size, 0, correlation) {
                 |bank_write|::Start::Ready { total, pass } -> {
@@ -37,26 +37,29 @@ machine store(
                 _ -> false
             },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine accepts(
     word: |trace|::Word,
     region: |regions|::Descriptor,
     request: |tx|::Request
-) -> bool {
-    let writing: bool = request.kind in |tx|::RequestKind::Write;
+) -> bool8 {
+    let writing: bool8 = request.kind in |tx|::RequestKind::Write;
     request.offset <= 0xffffffffffffffff - region.base && |trace|::matches(word, region.space, writing, region.base + request.offset, request.width)
         && (!writing || word.value == request.value)
 }
+
 machine reply(
     word: |trace|::Word,
     request: |tx|::Request
 ) -> |tx|::Completion {
-    match word.writing {
+    let outcome: |tx|::Completion = match word.writing {
         true -> |tx|::Completion::Written { request: request },
         false -> |tx|::Completion::Word { request: request, value: word.value }
-    }
+    };
+    outcome
 }
 
 machine read(
@@ -66,7 +69,7 @@ machine read(
     used: @mutable u64,
     correlation: u64
 ) -> |reads|::Step {
-    transition request {
+    let outcome: |reads|::Step = match request {
         |fields|::Request::Bank { .. } ->
             match |bank_read|::begin(request, size, correlation) {
                 |bank_read|::Start::Ready { pass } -> {
@@ -84,7 +87,8 @@ machine read(
                 _ -> |reads|::Step::Invalid
             },
         _ -> |reads|::Step::Invalid
-    }
+    };
+    outcome
 }
 
 machine send_bank(
@@ -92,18 +96,18 @@ machine send_bank(
     words: @[|trace|::Word],
     used: @mutable u64,
     left: u64
-) -> bool
+) -> bool8
     terminates by left
 {
     let at: u64 = $used;
-    transition |bank_write|::progress(pass) {
+    let outcome: bool8 = match |bank_write|::progress(pass) {
         |bank_write|::Progress::Finished -> true,
         |bank_write|::Progress::Pending { stage, datum, region, request } ->
             match at < words.length && left > 0 {
                 false -> false,
                 true -> {
                     let word: |trace|::Word = words[at];
-                    transition accepts(word, region, request) && |bank_write|::complete(pass, stage, datum, reply(word, request)) == |tx|::Acceptance::Accepted {
+                    match accepts(word, region, request) && |bank_write|::complete(pass, stage, datum, reply(word, request)) == |tx|::Acceptance::Accepted {
                         false -> false,
                         true -> {
                             $used = at + 1;
@@ -113,7 +117,8 @@ machine send_bank(
                 }
             },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine collect_bank(
@@ -126,7 +131,7 @@ machine collect_bank(
 {
     let at: u64 = $used;
     let step: |bank_read|::Step = |bank_read|::step(pass);
-    transition step {
+    let outcome: |reads|::Step = match step {
         |bank_read|::Step::Integer { value } -> |reads|::Step::Integer { value: value },
         |bank_read|::Step::Buffer { length, bytes } -> |reads|::Step::Buffer { length: length, bytes: bytes },
         _ ->
@@ -134,14 +139,14 @@ machine collect_bank(
                 false -> |reads|::Step::Invalid,
                 true -> {
                     let word: |trace|::Word = words[at];
-                    let ok: bool = match step {
+                    let ok: bool8 = match step {
                         |bank_read|::Step::Select { datum, region, request } ->
                             accepts(word, region, request) && |bank_read|::complete_selector(pass, datum, reply(word, request)) == |tx|::Acceptance::Accepted,
                         |bank_read|::Step::Read { region, request } ->
                             |trace|::matches(word, region.space, false, request.address, request.width) && |bank_read|::supply_word(pass, request, word.value),
                         _ -> false
                     };
-                    transition ok {
+                    match ok {
                         false -> |reads|::Step::Invalid,
                         true -> {
                             $used = at + 1;
@@ -150,7 +155,8 @@ machine collect_bank(
                     }
                 }
             }
-    }
+    };
+    outcome
 }
 
 machine send_index(
@@ -158,18 +164,18 @@ machine send_index(
     words: @[|trace|::Word],
     used: @mutable u64,
     left: u64
-) -> bool
+) -> bool8
     terminates by left
 {
     let at: u64 = $used;
-    transition |index_write|::progress(pass) {
+    let outcome: bool8 = match |index_write|::progress(pass) {
         |index_write|::Progress::Finished -> true,
         |index_write|::Progress::Pending { stage, operation, region, request } ->
             match at < words.length && left > 0 {
                 false -> false,
                 true -> {
                     let word: |trace|::Word = words[at];
-                    transition accepts(word, region, request) && |index_write|::complete(pass, stage, operation, reply(word, request)) == |tx|::Acceptance::Accepted {
+                    match accepts(word, region, request) && |index_write|::complete(pass, stage, operation, reply(word, request)) == |tx|::Acceptance::Accepted {
                         false -> false,
                         true -> {
                             $used = at + 1;
@@ -179,7 +185,8 @@ machine send_index(
                 }
             },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine collect_index(
@@ -192,7 +199,7 @@ machine collect_index(
 {
     let at: u64 = $used;
     let step: |index_read|::Step = |index_read|::step(pass);
-    transition step {
+    let outcome: |reads|::Step = match step {
         |index_read|::Step::Integer { value } -> |reads|::Step::Integer { value: value },
         |index_read|::Step::Buffer { length, bytes } -> |reads|::Step::Buffer { length: length, bytes: bytes },
         _ ->
@@ -200,7 +207,7 @@ machine collect_index(
                 false -> |reads|::Step::Invalid,
                 true -> {
                     let word: |trace|::Word = words[at];
-                    let ok: bool = match step {
+                    let ok: bool8 = match step {
                         |index_read|::Step::Select { datum, region, request } ->
                             accepts(word, region, request) && |index_read|::complete_selector(pass, datum, reply(word, request)) == |tx|::Acceptance::Accepted,
                         |index_read|::Step::Read { datum, region, request } ->
@@ -212,7 +219,7 @@ machine collect_index(
                             ),
                         _ -> false
                     };
-                    transition ok {
+                    match ok {
                         false -> |reads|::Step::Invalid,
                         true -> {
                             $used = at + 1;
@@ -221,5 +228,6 @@ machine collect_index(
                     }
                 }
             }
-    }
+    };
+    outcome
 }

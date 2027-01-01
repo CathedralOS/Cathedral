@@ -28,22 +28,23 @@ public machine resize(
     v.indicator.width = 0;
     |batch|::reset(@mutable v.batch);
     hide(v, 0)
+
     machine hide(
         v: @mutable |mail|::View,
         rank: u64
     )
         terminates by rank -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition rank < 8 {
+        match rank < 8 {
             true -> {
                 v.layers[rank].width = 0;
                 v.names[rank] = 0;
-                transition {
+                match {
                     _ -> hide(v, rank + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -56,7 +57,7 @@ public machine request(
     // A View belongs to a single Process and its lifetime ends on start().
     let epoch: u64 = v.epoch;
     |batch|::bind(@mutable v.batch, 1, epoch);
-    transition {
+    let outcome: [u64; 8] = match {
         epoch == 0 || f[1] != epoch -> |geometry|::error(|protocol|::DENIED),
         f[0] == |protocol|::SURFACE_CREATE -> create(v, f),
         f[0] == |protocol|::SURFACE_IMAGE || f[0] == |protocol|::MATRIX_PAINT || f[0] == |matrix|::MATRIX_ERASE -> |geometry|::error(update(v, m, o, f)),
@@ -66,7 +67,8 @@ public machine request(
         f[0] == |matrix|::PRESENT_ABORT -> |geometry|::error(|batch|::abort(@mutable v.batch, f[2])),
         f[0] == |matrix|::PRESENT_COMMIT -> commit(v, f[2]),
         _ -> |geometry|::error(|protocol|::DENIED)
-    }
+    };
+    outcome
 }
 
 // A rank can be recreated after ERASE. Issue a fresh local name so an
@@ -76,10 +78,10 @@ machine create(
     f: @[u64; 8]
 ) -> [u64; 8] {
     let rank: u64 = f[2];
-    transition {
+    let outcome: [u64; 8] = match {
         v.batch.active -> {
             |batch|::poison(@mutable v.batch, |protocol|::DENIED);
-            transition {
+            match {
                 _ -> |geometry|::error(|protocol|::DENIED)
             }
         },
@@ -91,7 +93,8 @@ machine create(
             v.surfaces = v.surfaces +| 1;
             [0, v.issued, 0, 0, 0, 0, 0, 0]
         }
-    }
+    };
+    outcome
 }
 
 machine rank_of(
@@ -115,17 +118,17 @@ machine update(
     f: @[u64; 8]
 ) -> u64 {
     let rank: u64 = rank_of(v, f[2], 0);
-    let image: bool = f[0] == |protocol|::SURFACE_IMAGE;
-    let valid: bool = match {
+    let image: bool8 = f[0] == |protocol|::SURFACE_IMAGE;
+    let valid: bool8 = match {
         f[0] == |matrix|::MATRIX_ERASE -> |geometry|::zeros_from(f, 3),
         image -> f[3] < v.width && f[4] < v.height && f[5] <= |protocol|::MAX_EXTENT && f[6] <= |protocol|::MAX_EXTENT,
         _ -> rank == 0 && f[3] == 0 && f[4] == 0 && f[5] == v.width && f[6] == v.height && f[7] <= 0xffffff
     };
-    transition {
+    let outcome: u64 = match {
         rank >= 8 || !valid -> reject(v),
         v.batch.active -> {
             let status: u64 = |batch|::stage(@mutable v.batch, $f, rank);
-            transition {
+            match {
                 status != 0 -> (status),
                 image && !|objects|::retain(@mutable v.staged[rank], m, o, f) -> reject(v),
                 _ -> (0)
@@ -136,7 +139,9 @@ machine update(
             publish(v, f, rank);
             0
         }
-    }
+    };
+    outcome
+
     machine reject(
         v: @mutable |mail|::View
     ) -> u64 {
@@ -187,14 +192,14 @@ machine publish(
         false -> {
             v.layers[rank].width = 0;
         }
-    }
+    };
 }
 
 machine commit(
     v: @mutable |mail|::View,
     revision: u64
 ) -> [u64; 8] {
-    transition |batch|::prepare(@v.batch, revision) {
+    let outcome: [u64; 8] = match |batch|::prepare(@v.batch, revision) {
         |batch|::Commit::Repeat -> |geometry|::ok(),
         |batch|::Commit::Refused { code } -> |geometry|::error(code),
         |batch|::Commit::Publish -> {
@@ -206,14 +211,16 @@ machine commit(
             |batch|::committed(@mutable v.batch, revision);
             |geometry|::ok()
         }
-    }
+    };
+    outcome
+
     machine apply(
         v: @mutable |mail|::View,
         i: u64
     )
         terminates by i -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition i < 8 && v.batch.entries[i].used {
+        match i < 8 && v.batch.entries[i].used {
             true -> {
                 let words: [u64; 8] = v.batch.entries[i].words;
                 let rank: u64 = v.batch.entries[i].payload;
@@ -221,12 +228,12 @@ machine commit(
                     true -> publish(v, @words, rank),
                     false -> {}
                 };
-                transition {
+                match {
                     _ -> apply(v, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -239,7 +246,7 @@ machine rectangles(
     let y: u64 = f[6] >> 48;
     let w: u64 = f[7] & 65535;
     let h: u64 = (f[7] >> 16) & 65535;
-    transition {
+    let outcome: [u64; 8] = match {
         v.batch.active -> |geometry|::error(|protocol|::BUSY),
         f[2] == 0 || f[3] == 0 || f[3] != v.names[0] || (f[4] & 0xffffffff) != 0 || ((f[4] >> 32) & 65535) != v.width || (f[4] >> 48) != v.height || v.names[1] == 0 || ((f[5] >> 32) | ((f[6] & 0xffffffff) <<% 32)) != v.names[1] || (f[5] & 0xffffffff) > 0xffffff || (f[7] >> 32) > 0xffffff ->
             |geometry|::error(|protocol|::DENIED),
@@ -255,5 +262,6 @@ machine rectangles(
             |geometry|::ok()
         },
         _ -> |geometry|::error(|protocol|::DENIED)
-    }
+    };
+    outcome
 }

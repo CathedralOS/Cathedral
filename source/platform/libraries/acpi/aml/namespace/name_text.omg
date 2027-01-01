@@ -22,6 +22,7 @@ public data TextResult [copy] {
     case Text(length: u64, bytes: [u8; 256]);
     case Failure(error: |model|::Outcome);
 }
+
 machine upper(
     value: u64
 ) -> u64 {
@@ -53,6 +54,7 @@ public machine parse(
                 offset: 0
             })
     }
+
     machine nonempty(
         input: @[u8; 256],
         length: u64
@@ -73,6 +75,7 @@ public machine parse(
                 })
         }
     }
+
     machine scan(
         input: @[u8; 256],
         length: u64
@@ -111,6 +114,7 @@ public machine parse(
         }
     }
 }
+
 machine text_loop(
     input: @[u8; 256],
     current: Scan,
@@ -125,6 +129,7 @@ machine text_loop(
         _ -> (current)
     }
 }
+
 machine fail(
     current: Scan,
     error: |model|::Outcome,
@@ -137,6 +142,7 @@ machine fail(
         offset: error_byte_index
     }
 }
+
 machine text_step(
     input: @[u8; 256],
     current: Scan,
@@ -147,6 +153,7 @@ machine text_step(
         true -> phase(current, input[index] as u64, index),
         _ -> (current)
     }
+
     machine phase(
         current: Scan,
         byte: u64,
@@ -158,6 +165,7 @@ machine text_step(
             Phase::Segment { word, width } -> segment(current, byte, index, word, width)
         }
     }
+
     machine prefix(
         current: Scan,
         byte: u64,
@@ -169,15 +177,18 @@ machine text_step(
             _ -> start(current, byte, index)
         }
     }
+
     machine root(
         current: Scan,
         index: u64
     ) -> Scan {
-        transition index == 0 {
+        let outcome: Scan = match index == 0 {
             true -> rooted(current),
             _ -> (fail(current, |model|::Outcome::InvalidName, index))
-        }
+        };
+        outcome
     }
+
     machine rooted(
         current: Scan
     ) -> Scan {
@@ -185,6 +196,7 @@ machine text_step(
         updated_scan.path.absolute = true;
         updated_scan
     }
+
     machine parent(
         current: Scan,
         index: u64
@@ -195,16 +207,19 @@ machine text_step(
             _ -> prefix_error(current, index, parents)
         }
     }
+
     machine prefix_error(
         current: Scan,
         index: u64,
         parents: u64
     ) -> Scan {
-        transition current.path.absolute {
+        let outcome: Scan = match current.path.absolute {
             true -> (fail(current, |model|::Outcome::InvalidName, index)),
             _ -> (fail(current, |model|::Outcome::Capacity, index))
-        }
+        };
+        outcome
     }
+
     machine add_parent(
         current: Scan,
         parents: u64
@@ -215,17 +230,20 @@ machine text_step(
         updated_scan.path.parents = parents + 1;
         updated_scan
     }
+
     machine start(
         current: Scan,
         byte: u64,
         index: u64
     ) -> Scan {
         let upper_byte: u64 = upper(byte);
-        transition upper_byte <= 255 && |names|::lead_char(upper_byte) {
+        let outcome: Scan = match upper_byte <= 255 && |names|::lead_char(upper_byte) {
             true -> first(current, upper_byte),
             _ -> (fail(current, |model|::Outcome::InvalidName, index))
-        }
+        };
+        outcome
     }
+
     machine first(
         current: Scan,
         byte: u64
@@ -234,6 +252,7 @@ machine text_step(
         updated_scan.phase = Phase::Segment { word: ((0x5f5f5f00 | byte) & 0xffffffff) as u32, width: 1 };
         updated_scan
     }
+
     machine segment(
         current: Scan,
         byte: u64,
@@ -247,6 +266,7 @@ machine text_step(
             _ -> more(current, upper_byte, index, word, width)
         }
     }
+
     machine dot(
         current: Scan,
         index: u64,
@@ -256,6 +276,7 @@ machine text_step(
         updated_scan.phase = Phase::AfterDot;
         updated_scan
     }
+
     machine more(
         current: Scan,
         byte: u64,
@@ -263,11 +284,13 @@ machine text_step(
         word: u32,
         width: u64
     ) -> Scan {
-        transition width < 4 && byte <= 255 && |names|::name_char(byte) {
+        let outcome: Scan = match width < 4 && byte <= 255 && |names|::name_char(byte) {
             true -> append_char(current, byte, word, width),
             _ -> (fail(current, |model|::Outcome::InvalidName, index))
-        }
+        };
+        outcome
     }
+
     machine append_char(
         current: Scan,
         byte: u64,
@@ -284,16 +307,19 @@ machine text_step(
         updated_scan
     }
 }
+
 machine text_append(
     current: Scan,
     word: u32,
     index: u64
 ) -> Scan {
     let count: u64 = current.path.count;
-    transition count < 16 {
+    let outcome: Scan = match count < 16 {
         true -> put(current, word, count),
         _ -> (fail(current, |model|::Outcome::Capacity, index))
-    }
+    };
+    outcome
+
     machine put(
         current: Scan,
         word: u32,
@@ -307,6 +333,7 @@ machine text_append(
         updated_scan
     }
 }
+
 machine text_finish(
     current: Scan,
     length: u64
@@ -315,16 +342,19 @@ machine text_finish(
         true -> phase(current, length),
         _ -> (current)
     }
+
     machine phase(
         current: Scan,
         length: u64
     ) -> Scan {
-        transition current.phase {
+        let outcome: Scan = match current.phase {
             Phase::Segment { word, width } -> append(current, word, length),
             Phase::Prefix -> (current),
             Phase::AfterDot -> (fail(current, |model|::Outcome::InvalidName, length))
-        }
+        };
+        outcome
     }
+
     machine append(
         current: Scan,
         word: u32,
@@ -346,17 +376,19 @@ public machine format(
         true -> bounded(path, count, parents),
         _ -> (TextResult::Failure { error: |model|::Outcome::InvalidName })
     }
+
     machine bounded(
         path: |model|::Path,
         count: u64,
         parents: u64
     ) -> TextResult {
-        let is_valid: bool = |names|::path_valid(path);
+        let is_valid: bool8 = |names|::path_valid(path);
         transition is_valid && (path.absolute || parents > 0 || count > 0) {
             true -> valid(path),
             _ -> (TextResult::Failure { error: |model|::Outcome::InvalidName })
         }
     }
+
     machine valid(
         path: |model|::Path
     ) -> TextResult {
@@ -367,6 +399,7 @@ public machine format(
             _ -> (TextResult::Failure { error: |model|::Outcome::InvalidName })
         }
     }
+
     machine render(
         path: |model|::Path,
         prefix: u64,
@@ -380,6 +413,7 @@ public machine format(
         TextResult::Text { length: length, bytes: bytes }
     }
 }
+
 machine prefix_length(
     path: |model|::Path
 ) -> u64 {
@@ -388,6 +422,7 @@ machine prefix_length(
         _ -> (path.parents)
     }
 }
+
 machine separator_count(
     count: u64
 ) -> u64 {
@@ -396,6 +431,7 @@ machine separator_count(
         _ -> (0)
     }
 }
+
 machine text_output(
     path: |model|::Path,
     bytes: @mutable [u8; 256],
@@ -406,11 +442,12 @@ machine text_output(
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
     output_one(path, bytes, index, count, prefix);
-    transition index < count {
+    match index < count {
         true -> text_output(path, bytes, index + 1, count, prefix),
         _ -> {}
-    }
+    };
 }
+
 machine output_one(
     path: |model|::Path,
     bytes: @mutable [u8; 256],
@@ -418,10 +455,11 @@ machine output_one(
     count: u64,
     prefix: u64
 ) {
-    transition index < count && index < 256 {
+    match index < count && index < 256 {
         true -> write(path, bytes, index, prefix),
         _ -> {}
-    }
+    };
+
     machine write(
         path: |model|::Path,
         bytes: @mutable [u8; 256],
@@ -433,6 +471,7 @@ machine output_one(
         bytes[index] = output_byte(path, index, prefix);
     }
 }
+
 machine output_byte(
     path: |model|::Path,
     index: u64,
@@ -442,6 +481,7 @@ machine output_byte(
         true -> head(path),
         _ -> segment(path, index - prefix)
     }
+
     machine head(
         path: |model|::Path
     ) -> u8 {
@@ -450,6 +490,7 @@ machine output_byte(
             _ -> (94)
         }
     }
+
     machine segment(
         path: |model|::Path,
         position: u64
@@ -461,6 +502,7 @@ machine output_byte(
             _ -> (46)
         }
     }
+
     machine letter(
         path: |model|::Path,
         part: u64,
@@ -482,12 +524,13 @@ data ComponentText [copy] {
     length: u64;
     bytes: [u8; 256];
 }
+
 public machine format_components(
     parts: @[|components|::Component]
 ) -> TextResult {
     mutable output: ComponentText;
     output.outcome = |model|::Outcome::Success;
-    transition parts.length <= 1024 {
+    let dispatch_result: TextResult = match parts.length <= 1024 {
         true -> {
             emit_components(parts, @mutable output, 0);
             match output.outcome == |model|::Outcome::Success {
@@ -496,8 +539,10 @@ public machine format_components(
             }
         },
         false -> TextResult::Failure { error: |model|::Outcome::WorkLimit }
-    }
+    };
+    dispatch_result
 }
+
 machine emit_components(
     parts: @[|components|::Component],
     output: @mutable ComponentText,
@@ -506,21 +551,22 @@ machine emit_components(
     requires at <= parts.length
     terminates by parts.length - at
 {
-    transition at < parts.length && output.outcome == |model|::Outcome::Success {
+    match at < parts.length && output.outcome == |model|::Outcome::Success {
         false -> {},
         true -> {
             append_component(output, parts[at], at + 1 == parts.length);
             emit_components(parts, output, at + 1)
         }
-    }
+    };
 }
+
 machine append_component(
     output: @mutable ComponentText,
     part: |components|::Component,
-    last: bool
+    last: bool8
 ) {
     let used: u64 = output.length;
-    transition used < 256 {
+    match used < 256 {
         false -> {
             output.outcome = |model|::Outcome::Capacity;
         },
@@ -539,7 +585,7 @@ machine append_component(
                         true -> 4,
                         false -> 5
                     };
-                    transition {
+                    match {
                         !|names|::segment_valid(value) -> {
                             output.outcome = |model|::Outcome::InvalidName;
                         },
@@ -562,5 +608,5 @@ machine append_component(
                     }
                 }
             }
-    }
+    };
 }

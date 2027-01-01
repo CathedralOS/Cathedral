@@ -13,7 +13,7 @@ public data Source {
     length: u64;
 }
 public data Card [copy] {
-    present: bool;
+    present: bool8;
     title: [u64; 4];
     icon: [u64; 4];
 }
@@ -45,7 +45,7 @@ public data Result [copy] {
 
 public machine binding(
     p: @Package,
-    storage: bool
+    storage: bool8
 ) -> |types|::Binding
     terminates?
 {
@@ -55,14 +55,16 @@ public machine binding(
         false -> (|types|::Binding { status: |types|::MALFORMED, mask: 0, contract: 0 })
     }
 }
+
 public machine resolve(
     bytes: @[u8],
-    storage: bool
+    storage: bool8
 ) -> |types|::Binding
     terminates?
 {
     mutable r: |requirements|::Requirements;
-    transition bytes.length >= 64 && bytes.length <= 2097152 && |requirements|::scan(@mutable r, bytes) {
+    let condition: bool8 = bytes.length >= 64 && bytes.length <= 2097152 && |requirements|::scan(@mutable r, bytes);
+    transition condition {
         true -> |requirements|::resolve(@r, storage),
         false -> (|types|::Binding { status: |types|::MALFORMED, mask: 0, contract: 0 })
     }
@@ -74,17 +76,19 @@ public machine find(
 ) -> u64
     terminates?
 {
-    transition {
+    let outcome: u64 = match {
         bytes.length == 0 -> (2),
         s.items[0].length == bytes.length && equal(@s.items[0], bytes, 0) -> (0),
         s.items[1].length == bytes.length && equal(@s.items[1], bytes, 0) -> (1),
         _ -> (2)
-    }
+    };
+    outcome
+
     machine equal(
         p: @Package,
         bytes: @[u8],
         i: u64
-    ) -> bool
+    ) -> bool8
         terminates?
     {
         transition {
@@ -94,10 +98,11 @@ public machine find(
         }
     }
 }
+
 public machine install(
     s: @mutable Shelf,
     bytes: @[u8],
-    storage: bool
+    storage: bool8
 ) -> Result
     terminates?
 {
@@ -117,12 +122,13 @@ data Admission [copy] {
     case Review;
     case Replace;
 }
+
 public machine replace(
     s: @mutable Shelf,
     slot: u64,
     bytes: @[u8],
-    storage: bool,
-    approved: bool
+    storage: bool8,
+    approved: bool8
 ) -> Result
     terminates?
 {
@@ -136,25 +142,26 @@ public machine replace(
         _ -> (Result::Invalid)
     }
 }
+
 machine admit(
     s: @mutable Shelf,
     slot: u64,
     bytes: @[u8],
-    storage: bool,
+    storage: bool8,
     mode: Admission
 ) -> Result
     terminates?
 {
     mutable program: |image|::Program;
-    let replacing: bool = !(mode in Admission::New);
-    transition {
+    let replacing: bool8 = !(mode in Admission::New);
+    let outcome: Result = match {
         bytes.length > 2097152 -> (Result::TooLarge),
         find(s, bytes) < 2 -> (Result::Exists),
         slot >= 2 || (!replacing && s.items[slot].length != 0) -> (Result::Full),
         slot < 2 && replacing && (!|executable|::recognizes(bytes) || !|executable|::recognizes(@s.items[slot].bytes[..])) -> (Result::CxeOnly),
         slot < 2 && |image|::load(@mutable program, bytes) in |image|::Result::Loaded -> {
             let offer: |types|::Binding = |requirements|::resolve(@program.requirements, storage);
-            transition {
+            match {
                 offer.status != 0 || (offer.mask & |types|::INTERACTION) == 0 -> (Result::Unsupported),
                 replacing && !compatible(@s.items[slot], @program.requirements.declaration) -> (Result::DifferentServices),
                 mode in Admission::Review && (offer.mask & |types|::STORAGE) != 0 -> (Result::ReviewFiles),
@@ -172,7 +179,9 @@ machine admit(
             }
         },
         _ -> (Result::Invalid)
-    }
+    };
+    outcome
+
     machine copy_in(
         p: @mutable Package,
         bytes: @[u8],
@@ -180,15 +189,15 @@ machine admit(
     )
         terminates?
     {
-        transition i < 2097152 && i < bytes.length {
+        match i < 2097152 && i < bytes.length {
             true -> {
                 p.bytes[i] = bytes[i];
-                transition {
+                match {
                     _ -> copy_in(p, bytes, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -197,43 +206,47 @@ machine admit(
 machine compatible(
     old: @Package,
     next: @|types|::Declaration
-) -> bool
+) -> bool8
     terminates?
 {
     let n: u64 = old.length;
     mutable r: |requirements|::Requirements;
-    transition n >= 64 && n <= 2097152 && |requirements|::scan(@mutable r, @old.bytes[0..n]) && r.declared {
+    let condition: bool8 = n >= 64 && n <= 2097152 && |requirements|::scan(@mutable r, @old.bytes[0..n]) && r.declared;
+    transition condition {
         true -> same(@r.declaration, next),
         false -> (false)
     }
+
     machine same(
         a: @|types|::Declaration,
         b: @|types|::Declaration
-    ) -> bool
+    ) -> bool8
         terminates?
     {
         a.brokered == b.brokered && a.funded == b.funded && a.profiled == b.profiled && a.channels == b.channels && a.descendants == b.descendants
             && a.private_pages == b.private_pages && a.reader_pages == b.reader_pages && a.surfaces == b.surfaces && a.count == b.count && entries(a, b, 0)
     }
+
     machine entries(
         a: @|types|::Declaration,
         b: @|types|::Declaration,
         i: u64
-    ) -> bool
+    ) -> bool8
         terminates?
     {
-        transition {
+        let outcome: bool8 = match {
             i == a.count -> (true),
             i < 4 -> {
                 let x: |types|::Import = a.entries[i];
                 let y: |types|::Import = b.entries[i];
-                transition x.contract == y.contract && x.required == y.required && x.minimum == y.minimum && x.maximum == y.maximum {
+                match x.contract == y.contract && x.required == y.required && x.minimum == y.minimum && x.maximum == y.maximum {
                     true -> entries(a, b, i + 1),
                     false -> (false)
                 }
             },
             _ -> (false)
-        }
+        };
+        outcome
     }
 }
 
@@ -249,6 +262,7 @@ public machine card(
         false -> (blank)
     }
 }
+
 public machine describe(
     bytes: @[u8]
 ) -> Card
@@ -276,6 +290,7 @@ public machine describe(
         false -> {}
     };
     c
+
     machine tail(
         bytes: @[u8],
         frame: @mutable [u64; 8],
@@ -285,15 +300,15 @@ public machine describe(
         terminates?
     {
         let at: u64 = start +| i;
-        transition i < 32 && at < bytes.length {
+        match i < 32 && at < bytes.length {
             true -> {
                 let word: u64 = 4 + i / 8;
                 frame[word] = frame[word] | ((bytes[at] as u64) << ((i % 8) * 8));
-                transition {
+                match {
                     _ -> tail(bytes, frame, start, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }

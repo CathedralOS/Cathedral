@@ -18,12 +18,12 @@ public machine client(
 ) -> u64
     blocks?
 {
-    transition |task|::control(g, launch) {
+    let outcome: u64 = match |task|::control(g, launch) {
         |task|::Control::Ready { channel } -> {
             mutable hello: [u64; 8];
             let end: u64 = |log|::deadline_in(g, 10000);
-            let received: bool = (blocks? |kernel|::Kernel::ipc_receive_until(g, channel.receiver, @mutable hello, end)) == 64;
-            let ok: bool = received && hello[0] == 2 && (blocks? |cancellation|::check(g)) && (blocks? |nested|::start(g, channel.receiver, channel.sender));
+            let received: bool8 = (blocks? |kernel|::Kernel::ipc_receive_until(g, channel.receiver, @mutable hello, end)) == 64;
+            let ok: bool8 = received && hello[0] == 2 && (blocks? |cancellation|::check(g)) && (blocks? |nested|::start(g, channel.receiver, channel.sender));
             _ = |kernel|::Kernel::close(g, channel.sender);
             _ = |kernel|::Kernel::close(g, channel.receiver);
             match {
@@ -33,7 +33,8 @@ public machine client(
             }
         },
         _ -> 0
-    }
+    };
+    outcome
 }
 
 public machine provider(
@@ -54,14 +55,14 @@ public machine provider(
     let flow: u64 = |service|::connect(@mutable broker, 2, reach, 3, serve);
     mutable msg: |channel|::Message;
     mutable frame: |ethernet|::Frame;
-    transition {
+    let outcome: u64 = match {
         (blocks? |driver|::start(g, h)) != |link|::GUEST.mac -> 12,
         !(blocks? |page|::take_until(g, rx, 0, end, @mutable msg)) -> 13,
         |service|::send(@mutable broker, 2, flow, @msg, 1) != 1 || |service|::receive(@mutable broker, 3, flow, @mutable msg) != 1 -> 14,
         !|link|::frame(@mutable frame, @msg, true) || !(blocks? |driver|::send(g, h, @frame)) -> 15,
         _ -> {
             _ = |log|::write_line(g, "Chat sent through shared page and VirtIO-net\n");
-            transition {
+            match {
                 !(blocks? reply(g, h, @mutable frame, @mutable msg, 0)) -> 16,
                 |service|::send(@mutable broker, 3, flow, @msg, 1) != 1 || |service|::receive(@mutable broker, 2, flow, @mutable msg) != 1 -> 17,
                 !(blocks? |page|::publish(g, tx, 0, @msg)) -> 18,
@@ -75,7 +76,8 @@ public machine provider(
                 }
             }
         }
-    }
+    };
+    outcome
 }
 
 machine reply(
@@ -84,13 +86,14 @@ machine reply(
     f: @mutable |ethernet|::Frame,
     m: @mutable |channel|::Message,
     i: u64
-) -> bool
+) -> bool8
     blocks?
     terminates by (i, 50000u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    let outcome: bool8 = match {
         i >= 50000 -> false,
         (blocks? |driver|::poll(g, h, f)) && |link|::extract(f, m, true) -> true,
         _ -> blocks? reply(g, h, f, m, i + 1)
-    }
+    };
+    outcome
 }

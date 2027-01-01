@@ -37,6 +37,7 @@ public machine all(
 {
     let first: u64 = |bounds|::child_slot(context.next_child);
     blocks? visit(gate, context, now, first, 0u64)
+
     machine visit(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -54,6 +55,7 @@ public machine all(
             _ -> (0u64)
         }
     }
+
     machine one(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -73,6 +75,7 @@ public machine all(
         }
     }
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -84,7 +87,7 @@ public machine step(
     blocks?
     terminates?
 {
-    transition {
+    let outcome: u64 = match {
         |shared_state|::unserved(context, slot) && context.slots[slot].listener.ready -> (0u64),
         context.retire_after_present[slot] -> (0u64),
         context.launch.phase == 2u64 && context.launch.cancelled && |bounds|::child_slot(context.launch.slot) == slot -> (0u64),
@@ -96,8 +99,10 @@ public machine step(
         context.slots[slot].listener.pending != 0u64 -> blocks? held(gate, context, slot, now),
         |shared_state|::server_idle_on_wake(context, @context.slots[slot].listener) -> (0u64),
         _ -> blocks? receive(gate, context, slot, now)
-    }
+    };
+    outcome
 }
+
 machine departed(
     context: @mutable |shared_state|::State,
     slot: u64,
@@ -108,6 +113,7 @@ machine departed(
     |child_retirement|::request_departure(context, slot, now);
     0u64
 }
+
 // Promote a retained pending request into the vacated deferred slot on a
 // pipelined child so its second concurrent request is served rather than
 // mistaken for illegal pipelining by maintain(). A request queued in
@@ -124,13 +130,14 @@ machine held(
     blocks?
     terminates?
 {
-    let waiting_scene: bool = context.scene_children[slot].active && context.slots[slot].listener.peer.pipeline && context.slots[slot].listener.held == 0u64;
-    let promotable: bool = !context.scene_children[slot].active && context.slots[slot].listener.peer.pipeline && context.slots[slot].listener.held == 0u64;
+    let waiting_scene: bool8 = context.scene_children[slot].active && context.slots[slot].listener.peer.pipeline && context.slots[slot].listener.held == 0u64;
+    let promotable: bool8 = !context.scene_children[slot].active && context.slots[slot].listener.peer.pipeline && context.slots[slot].listener.held == 0u64;
     transition {
         waiting_scene -> (0u64),
         promotable -> blocks? promoted(gate, context, slot, now),
         _ -> blocks? maintained(gate, context, slot, now)
     }
+
     machine promoted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -149,6 +156,7 @@ machine held(
             _ -> blocks? maintained(gate, context, slot, now)
         }
     }
+
     machine maintained(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -164,6 +172,7 @@ machine held(
         0u64
     }
 }
+
 machine receive(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -183,6 +192,7 @@ machine receive(
         |server_main|::Event::Failed { code } -> departed(context, slot, now)
     }
 }
+
 machine queued(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -198,6 +208,7 @@ machine queued(
     context.scene_children[slot].active = false;
     blocks? routed(gate, context, slot, frame, now)
 }
+
 machine routed(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -216,6 +227,7 @@ machine routed(
         true -> queued(gate, context, slot, frame),
         _ -> blocks? dispatch(gate, context, slot, frame, now)
     }
+
     machine queued(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -231,6 +243,7 @@ machine routed(
         0u64
     }
 }
+
 machine dispatch(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -246,12 +259,13 @@ machine dispatch(
     control_request(gate, context, slot, 8u64, frame.payload[0]);
     let issued: |server_main|::Ticket = |server_main|::ticket(@context.slots[slot].listener);
     let incarnation: u64 = context.slots[slot].listener.incarnation;
-    let held: bool = blocks? |host_probe|::HostProbe::on_child(gate, context, now, slot, frame, issued, incarnation);
+    let held: bool8 = blocks? |host_probe|::HostProbe::on_child(gate, context, now, slot, frame, issued, incarnation);
     transition held {
         true -> (0u64),
         _ -> blocks? dispatch_held(gate, context, slot, frame, issued, incarnation, now)
     }
 }
+
 public machine dispatch_held(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -266,10 +280,10 @@ public machine dispatch_held(
     blocks?
     terminates?
 {
-    let attached: bool = frame.attachment != 0u64;
-    let batch: bool = frame.payload[0] == |matrix|::PRESENT_BEGIN || frame.payload[0] == |matrix|::PRESENT_COMMIT || frame.payload[0] == |matrix|::PRESENT_ABORT
+    let attached: bool8 = frame.attachment != 0u64;
+    let batch: bool8 = frame.payload[0] == |matrix|::PRESENT_BEGIN || frame.payload[0] == |matrix|::PRESENT_COMMIT || frame.payload[0] == |matrix|::PRESENT_ABORT
         || frame.payload[0] == |main|::PRESENT_RECTS;
-    transition {
+    let outcome: u64 = match {
         frame.bytes != 64u64 -> blocks? |request_reply|::answered(gate, context, slot, issued, |request_reply|::error(|kernel|::DENIED)),
         frame.attachment == |mailbox|::SHARED_READER && |audio_scope|::is_open(frame.payload[0]) ->
             blocks? |request_services|::audio_request(gate, context, slot, issued, frame, true),
@@ -304,8 +318,10 @@ public machine dispatch_held(
         frame.payload[0] == |desktop|::SAVE_AVAILABILITY -> blocks? |request_management|::save_query(gate, context, slot, issued, frame, incarnation, false),
         frame.payload[0] == |desktop|::RETRY_SAVES -> blocks? |request_management|::save_query(gate, context, slot, issued, frame, incarnation, true),
         _ -> blocks? |request_services|::asked(gate, context, slot, issued, frame, incarnation)
-    }
+    };
+    outcome
 }
+
 machine control_request(
     gate: @|kernel|::Gate,
     context: @|shared_state|::State,
@@ -319,6 +335,7 @@ machine control_request(
         true -> |report|::control(gate, context.clock, context.trace_origin, event, slot, op),
         _ -> done()
     }
+
     machine done() {
     }
 }

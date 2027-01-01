@@ -10,6 +10,7 @@ use storage/indexed_store.omg;
 use operands/implicit_integer_operand.omg;
 use {aml}/storage/byte_storage.omg;
 use targets/generic_values.omg;
+
 public machine read_target(
     store: @|model|::ObjectStore,
     frame: @|execution_model|::Frame,
@@ -20,6 +21,7 @@ public machine read_target(
         true -> scalar(store, frame, found.operand),
         _ -> (|execution_model|::SlotResult { outcome: found.outcome, slot: |execution_model|::Slot { initialized: false, number: 0 } })
     }
+
     machine scalar(
         store: @|model|::ObjectStore,
         frame: @|execution_model|::Frame,
@@ -29,6 +31,7 @@ public machine read_target(
         result
     }
 }
+
 // Source-backed fields require the retained AML unit, in addition to the frame.
 machine read_arithmetic_target(
     input: @[u8; 1024],
@@ -36,10 +39,10 @@ machine read_arithmetic_target(
     frame: @mutable |execution_model|::Frame,
     target: |execution_model|::Target
 ) -> |execution_model|::SlotResult {
-    transition target {
+    let dispatch_result: |execution_model|::SlotResult = match target {
         |execution_model|::Target::Indexed { reference, byte_field } -> {
             let dest: |execution_model|::OperandResult = |indexed_store|::selected(store, reference, byte_field);
-            transition {
+            match {
                 dest.outcome != |execution_model|::ExecutionOutcome::Success ->
                     |execution_model|::SlotResult {
                         outcome: dest.outcome,
@@ -68,8 +71,10 @@ machine read_arithmetic_target(
                 }
             },
         _ -> read_target(store, frame, target)
-    }
+    };
+    dispatch_result
 }
+
 // The final arithmetic target may truncate the write. Preserve the original
 // result until the service acknowledges the complete transfer.
 public machine store_result(
@@ -90,6 +95,7 @@ public machine store_result(
     };
     outcome
 }
+
 public machine store_target(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -97,7 +103,7 @@ public machine store_target(
     target: |execution_model|::Target,
     number: u64
 ) -> |execution_model|::ExecutionOutcome {
-    transition target {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match target {
         |execution_model|::Target::Indexed { reference, byte_field } ->
             |indexed_store|::write(input, store, frame, reference, byte_field, |execution_model|::Operand::Integer { number: number }),
         |execution_model|::Target::Named { object_id } ->
@@ -117,7 +123,8 @@ public machine store_target(
                 false -> |integer_target_bridge|::write_integer_target(input, store, frame, target, number, false)
             },
         _ -> |integer_target_bridge|::write_integer_target(input, store, frame, target, number, false)
-    }
+    };
+    dispatch_result
 }
 
 // Convenience wrapper for copying an integer into a target via `write_integer_target`.

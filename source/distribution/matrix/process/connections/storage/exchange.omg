@@ -36,6 +36,7 @@ public machine link_of(
         _ -> (2u64)
     }
 }
+
 // A sealed bulk reply may read an entire installed executable. Leave half
 // the normal provider window for its failure verdict to travel back upstream.
 public machine budget(
@@ -49,23 +50,26 @@ public machine budget(
         _ -> |matrix|::STORAGE_DEADLINE_TICKS
     }
 }
+
 public machine idle(
     context: @|shared_state|::State,
     index: u64
-) -> bool
+) -> bool8
     requires index <= 2u64
 {
     context.store.exchanges[index].phase == 0u64
 }
+
 public machine ready(
     context: @|shared_state|::State,
     index: u64,
     owner: u64
-) -> bool
+) -> bool8
     requires index <= 2u64
 {
     context.store.exchanges[index].phase == READY && context.store.exchanges[index].owner == owner
 }
+
 // The caller retains object, including across binding queries and retries.
 // A successful start reserves this link; a refusal leaves it and object alone.
 public machine start(
@@ -78,7 +82,7 @@ public machine start(
     owner: u64,
     incarnation: u64,
     revision: u64,
-    info: bool
+    info: bool8
 ) -> u64
     reaches none
     blocks?
@@ -86,6 +90,7 @@ public machine start(
 {
     blocks? begin(gate, context, now, source, request, object, owner, incarnation, revision, info, false)
 }
+
 // Launch reads refresh authority before reading the image, under the same
 // accepted deadline and receiver. A changed binding invalidates the caller's
 // captured grant before SEND, rather than granting a child after stale admission.
@@ -105,6 +110,7 @@ public machine refreshed(
 {
     blocks? begin(gate, context, now, source, request, 0u64, owner, incarnation, revision, false, true)
 }
+
 machine begin(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -115,8 +121,8 @@ machine begin(
     owner: u64,
     incarnation: u64,
     revision: u64,
-    info: bool,
-    fresh: bool
+    info: bool8,
+    fresh: bool8
 ) -> u64
     reaches none
     blocks?
@@ -129,6 +135,7 @@ machine begin(
         deadline == 0u64 -> (|kernel|::TIMED_OUT),
         _ -> blocks? available(gate, context, now, index, request, object, owner, incarnation, revision, info, deadline, fresh)
     }
+
     machine available(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -139,20 +146,22 @@ machine begin(
         owner: u64,
         incarnation: u64,
         revision: u64,
-        info: bool,
+        info: bool8,
         deadline: u64,
-        fresh: bool
+        fresh: bool8
     ) -> u64
         reaches none
         requires index <= 2u64
         blocks?
         terminates?
     {
-        transition idle(context, index) {
+        let condition: bool8 = idle(context, index);
+        transition condition {
             true -> blocks? connected(gate, context, now, index, request, object, owner, incarnation, revision, info, deadline, fresh),
             _ -> (|kernel|::BUSY)
         }
     }
+
     machine connected(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -163,9 +172,9 @@ machine begin(
         owner: u64,
         incarnation: u64,
         revision: u64,
-        info: bool,
+        info: bool8,
         deadline: u64,
-        fresh: bool
+        fresh: bool8
     ) -> u64
         reaches none
         requires index <= 2u64
@@ -178,6 +187,7 @@ machine begin(
             _ -> (status)
         }
     }
+
     machine reserved(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -188,9 +198,9 @@ machine begin(
         owner: u64,
         incarnation: u64,
         revision: u64,
-        info: bool,
+        info: bool8,
         deadline: u64,
-        fresh: bool
+        fresh: bool8
     ) -> u64
         reaches none
         requires index <= 2u64
@@ -215,6 +225,7 @@ machine begin(
             |time|::Tick::Failed { code } -> blocks? unavailable(gate, context, index, code)
         }
     }
+
     machine current(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -229,6 +240,7 @@ machine begin(
         blocks? step(gate, context, index, now);
         0u64
     }
+
     machine unavailable(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -244,6 +256,7 @@ machine begin(
         0u64
     }
 }
+
 // Root provider replacement can still require the transitional first-link
 // handshake; the ordinary nested binding query advances through INFO_SEND/WAIT.
 machine source_ready(
@@ -251,7 +264,7 @@ machine source_ready(
     context: @mutable |shared_state|::State,
     now: u64,
     index: u64,
-    fresh: bool
+    fresh: bool8
 ) -> u64
     reaches none
     requires index <= 2u64
@@ -263,15 +276,17 @@ machine source_ready(
         _ -> blocks? |binding|::client(gate, context, now, index)
     }
 }
+
 machine initial_phase(
     index: u64,
-    inform: bool
+    inform: bool8
 ) -> u64 {
     transition index == 2u64 && inform {
         true -> (INFO_SEND),
         _ -> (SEND)
     }
 }
+
 machine learning(
     context: @mutable |shared_state|::State,
     index: u64
@@ -280,6 +295,7 @@ machine learning(
 {
     context.store.exchanges[index].phase = INFO_SEND;
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -292,19 +308,20 @@ public machine step(
     terminates?
 {
     let phase: u64 = context.store.exchanges[index].phase;
-    transition {
+    match {
         phase == 0u64 || phase == READY -> done(),
         |time|::reached(now, context.store.exchanges[index].deadline) -> blocks? failure(gate, context, index, |kernel|::TIMED_OUT),
         phase == INFO_SEND || phase == SEND -> blocks? sending(gate, context, index, now, phase == INFO_SEND),
         _ -> blocks? receiving(gate, context, index, now)
-    }
+    };
 }
+
 machine sending(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     index: u64,
     now: u64,
-    info: bool
+    info: bool8
 )
     reaches none
     requires index <= 2u64
@@ -312,17 +329,18 @@ machine sending(
     terminates?
 {
     context.store.exchanges[index].retry_at = |time|::after(now, 1u64);
-    transition context.store.exchanges[index].cancelled || (!info && !authorized(context, index)) {
+    match context.store.exchanges[index].cancelled || (!info && !authorized(context, index)) {
         true -> finish(context, index, failed(|kernel|::DENIED)),
         _ -> blocks? encoded(gate, context, index, now, info)
-    }
+    };
 }
+
 // Recheck the captured child grant after any binding query. Learning a new
 // upstream revision revokes local grants; it must not replay a child's write.
 machine authorized(
     context: @|shared_state|::State,
     index: u64
-) -> bool
+) -> bool8
     requires index <= 2u64
 {
     let owner: u64 = context.store.exchanges[index].owner;
@@ -331,11 +349,12 @@ machine authorized(
         owner >= READ && owner <= READ + 4u64 -> child(context, index, owner - READ),
         _ -> (owner == LOCAL || owner == OWNER_READ)
     }
+
     machine child(
         context: @|shared_state|::State,
         index: u64,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires index <= 2u64 && slot <= 4u64
     {
         let bound: |scopes|::Bound = |scopes|::authorize(
@@ -347,12 +366,13 @@ machine authorized(
         bound.status == 0u64 && context.store.listeners[slot].incarnation == context.store.exchanges[index].incarnation
     }
 }
+
 machine encoded(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     index: u64,
     now: u64,
-    info: bool
+    info: bool8
 )
     reaches none
     requires index <= 2u64
@@ -366,6 +386,7 @@ machine encoded(
         index == 2u64 -> blocks? upstream(gate, context, index, now, words, object),
         _ -> blocks? provider(gate, context, index, now, words, object)
     }
+
     machine query(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -381,6 +402,7 @@ machine encoded(
         words[0] = |matrix|::STORAGE_INFO;
         blocks? submit(gate, context, index, words, 0u64, true);
     }
+
     machine upstream(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -395,11 +417,12 @@ machine encoded(
         terminates?
     {
         let revision: u64 = context.store.revision;
-        transition revision != 0u64 && revision <= |scope|::MAX_REVISION {
+        match revision != 0u64 && revision <= |scope|::MAX_REVISION {
             true -> blocks? stamped(gate, context, index, request, object, revision),
             _ -> finish(context, index, failed(|kernel|::DENIED))
-        }
+        };
     }
+
     machine stamped(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -417,6 +440,7 @@ machine encoded(
         words[0] = (revision << 16u64) | (request[0] & 0xffffu64);
         blocks? submit(gate, context, index, words, object, false);
     }
+
     machine provider(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -435,13 +459,14 @@ machine encoded(
         blocks? submit(gate, context, index, words, object, false);
     }
 }
+
 machine submit(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     index: u64,
     payload: [u64; 8],
     object: u64,
-    info: bool
+    info: bool8
 )
     reaches none
     requires index <= 2u64
@@ -457,24 +482,27 @@ machine submit(
         |main|::Submission::Backpressure -> done(),
         |main|::Submission::Failed { code } -> blocks? failure(gate, context, index, code)
     }
+
     machine maybe_trace_send(
         gate: @|kernel|::Gate,
         context: @|shared_state|::State,
         index: u64,
         op: u64,
-        info: bool
+        info: bool8
     )
         reaches none
     {
-        transition !info && |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE) {
+        let condition: bool8 = !info && |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE);
+        transition condition {
             true -> emit_send(gate, context.clock, context.store.root, index, op),
             _ -> done()
         }
     }
+
     machine emit_send(
         gate: @|kernel|::Gate,
         clock: u64,
-        root: bool,
+        root: bool8,
         index: u64,
         op: u64
     )
@@ -485,6 +513,7 @@ machine submit(
             _ -> emit_ns(gate, clock, index, op)
         }
     }
+
     machine emit_rs(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -496,6 +525,7 @@ machine submit(
         let lbl: [u8; 9] = "root-send";
         |probe|::storage_trace(gate, clock, @lbl[..], index, op);
     }
+
     machine emit_ns(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -507,11 +537,12 @@ machine submit(
         let lbl: [u8; 11] = "nested-send";
         |probe|::storage_trace(gate, clock, @lbl[..], index, op);
     }
+
     machine sent(
         context: @mutable |shared_state|::State,
         index: u64,
         request: u64,
-        info: bool
+        info: bool8
     )
         requires index <= 2u64
     {
@@ -522,6 +553,7 @@ machine submit(
             _ -> done()
         }
     }
+
     machine information(
         context: @mutable |shared_state|::State,
         index: u64
@@ -531,6 +563,7 @@ machine submit(
         context.store.exchanges[index].phase = INFO_WAIT;
     }
 }
+
 machine receiving(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -551,6 +584,7 @@ machine receiving(
         |main|::Reply::Failed { code } -> blocks? failure(gate, context, index, code)
     }
 }
+
 machine plain(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -568,6 +602,7 @@ machine plain(
         true -> blocks? decoded(gate, context, index, now, frame, 0u64),
         _ -> blocks? malformed(gate, context, index, notification)
     }
+
     machine malformed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -583,6 +618,7 @@ machine plain(
         blocks? failure(gate, context, index, |kernel|::IO_ERROR);
     }
 }
+
 machine decoded(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -600,6 +636,7 @@ machine decoded(
         true -> blocks? answered(gate, context, index, now, frame.payload, object),
         _ -> blocks? malformed(gate, context, index, object)
     }
+
     machine malformed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -615,6 +652,7 @@ machine decoded(
         blocks? failure(gate, context, index, |kernel|::IO_ERROR);
     }
 }
+
 machine answered(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -635,6 +673,7 @@ machine answered(
             blocks? refreshing(gate, context, index, now),
         _ -> finish(context, index, |storage|::Outcome { words: words, attachment: object })
     }
+
     machine discarded(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -649,6 +688,7 @@ machine answered(
         blocks? release(gate, object);
         finish(context, index, failed(|kernel|::PEER_CLOSED));
     }
+
     machine refreshing(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -666,6 +706,7 @@ machine answered(
         blocks? sending(gate, context, index, now, true);
     }
 }
+
 machine informed(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -681,13 +722,14 @@ machine informed(
 {
     blocks? release(gate, object);
     let status: u64 = |binding|::accept(context, words);
-    transition {
+    match {
         status != 0u64 -> finish(context, index, failed(status)),
         context.store.exchanges[index].info_only -> finish(context, index, |storage|::Outcome { words: words, attachment: 0u64 }),
         context.store.exchanges[index].retried && context.store.revision == context.store.exchanges[index].previous ->
             finish(context, index, failed(|kernel|::DENIED)),
         _ -> blocks? informed_send(gate, context, index, now)
-    }
+    };
+
     machine informed_send(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -703,6 +745,7 @@ machine informed(
         blocks? sending(gate, context, index, now, false);
     }
 }
+
 machine stray(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -717,6 +760,7 @@ machine stray(
     let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
     blocks? failure(gate, context, index, |kernel|::IO_ERROR);
 }
+
 machine failure(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -731,6 +775,7 @@ machine failure(
     maybe_trace_retire(gate, context, index, code);
     let outcome: |storage|::Outcome = blocks? |binding|::retired(gate, context, index, code);
     finish(context, index, outcome);
+
     machine maybe_trace_retire(
         gate: @|kernel|::Gate,
         context: @|shared_state|::State,
@@ -740,11 +785,13 @@ machine failure(
         reaches none
         requires index <= 2u64
     {
-        transition |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE) {
+        let condition: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE);
+        transition condition {
             true -> emit_retire(gate, context, index, code),
             _ -> done()
         }
     }
+
     machine emit_retire(
         gate: @|kernel|::Gate,
         context: @|shared_state|::State,
@@ -764,6 +811,7 @@ machine failure(
         let lbl: [u8; 14] = "storage-retire";
         |probe|::sample5(gate, @lbl[..], up, op, dl, now_tick, code);
     }
+
     machine pick_tick(
         t: |time|::Tick
     ) -> u64
@@ -775,6 +823,7 @@ machine failure(
         }
     }
 }
+
 machine finish(
     context: @mutable |shared_state|::State,
     index: u64,
@@ -785,6 +834,7 @@ machine finish(
     context.store.exchanges[index].answer = outcome;
     context.store.exchanges[index].phase = READY;
 }
+
 // A failed clock cannot leave a synchronous caller's borrowed object behind.
 public machine abort(
     gate: @|kernel|::Gate,
@@ -801,6 +851,7 @@ public machine abort(
     blocks? failure(gate, context, index, code);
     take(context, index)
 }
+
 public machine take(
     context: @mutable |shared_state|::State,
     index: u64
@@ -812,6 +863,7 @@ public machine take(
     context.store.exchanges[index] = empty;
     outcome
 }
+
 public machine cancel(
     context: @mutable |shared_state|::State,
     index: u64,
@@ -823,6 +875,7 @@ public machine cancel(
         true -> cancelled(context, index),
         _ -> done()
     }
+
     machine cancelled(
         context: @mutable |shared_state|::State,
         index: u64
@@ -832,6 +885,7 @@ public machine cancel(
         context.store.exchanges[index].cancelled = true;
     }
 }
+
 public machine close(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -846,6 +900,7 @@ public machine close(
     let empty: |storage|::Exchange;
     context.store.exchanges[index] = empty;
 }
+
 public machine release(
     gate: @|kernel|::Gate,
     object: u64
@@ -858,6 +913,7 @@ public machine release(
         true -> blocks? released(gate, object),
         _ -> done()
     }
+
     machine released(
         gate: @|kernel|::Gate,
         object: u64
@@ -869,6 +925,7 @@ public machine release(
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
     }
 }
+
 public machine watch(
     context: @|shared_state|::State,
     set: @mutable |waiting|::Set,
@@ -881,6 +938,7 @@ public machine watch(
         true -> watched(context, set, index),
         _ -> done()
     }
+
     machine watched(
         context: @|shared_state|::State,
         set: @mutable |waiting|::Set,
@@ -898,6 +956,7 @@ public machine watch(
         }
     }
 }
+
 machine retry_watch(
     context: @|shared_state|::State,
     set: @mutable |waiting|::Set,
@@ -911,6 +970,7 @@ machine retry_watch(
         _ -> done()
     }
 }
+
 public machine failed(
     code: u64
 ) -> |storage|::Outcome {
@@ -918,5 +978,6 @@ public machine failed(
     words[0] = code;
     |storage|::Outcome { words: words, attachment: 0u64 }
 }
+
 machine done() {
 }

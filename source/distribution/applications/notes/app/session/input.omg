@@ -9,6 +9,7 @@ use document/document.omg;
 use session/keys.omg;
 use document/lines.omg;
 use {protocol}/main.omg as protocol;
+
 public machine reset_channels(
     s: @mutable |local_state|::State
 ) {
@@ -26,10 +27,11 @@ public machine reset_channels(
     s.buttons[2] = 0u64;
     s.buttons[3] = 0u64;
 }
+
 public machine input(
     s: @mutable |local_state|::State
 ) -> |operations|::Command {
-    transition s.input {
+    let outcome: |operations|::Command = match s.input {
         |operations|::Input::Pointer { channel, group, buttons, x, y } -> pointer(s, channel, group, buttons, x, y),
         |operations|::Input::Key { channel, group, code, action } -> key(s, channel, group, code, action),
         |operations|::Input::KeysCancelled { channel } -> {
@@ -38,7 +40,9 @@ public machine input(
         },
         |operations|::Input::Cancel { channel, retire } -> cancel(s, channel),
         _ -> |session|::after_input(s)
-    }
+    };
+    outcome
+
     machine key(
         s: @mutable |local_state|::State,
         channel: u64,
@@ -50,6 +54,7 @@ public machine input(
         |keys|::keys(s, channel, code, action)
     }
 }
+
 machine cancel(
     s: @mutable |local_state|::State,
     channel: u64
@@ -60,6 +65,7 @@ machine cancel(
         true -> clear(s, slot),
         _ -> |session|::after_input(s)
     }
+
     machine clear(
         s: @mutable |local_state|::State,
         slot: u64
@@ -72,6 +78,7 @@ machine cancel(
         |session|::after_input(s)
     }
 }
+
 machine pointer(
     s: @mutable |local_state|::State,
     channel: u64,
@@ -84,6 +91,7 @@ machine pointer(
         true -> locate(s, channel, group, buttons, x, y),
         _ -> |session|::after_input(s)
     }
+
     machine locate(
         s: @mutable |local_state|::State,
         channel: u64,
@@ -98,6 +106,7 @@ machine pointer(
             _ -> available(s, channel, group, buttons, x, y)
         }
     }
+
     machine available(
         s: @mutable |local_state|::State,
         channel: u64,
@@ -112,6 +121,7 @@ machine pointer(
             _ -> |session|::after_input(s)
         }
     }
+
     machine edge(
         s: @mutable |local_state|::State,
         channel: u64,
@@ -123,7 +133,7 @@ machine pointer(
     ) -> |operations|::Command
         requires slot < 4u64
     {
-        let pressed: bool = (buttons & 1u64) != 0u64 && (s.buttons[slot] & 1u64) == 0u64;
+        let pressed: bool8 = (buttons & 1u64) != 0u64 && (s.buttons[slot] & 1u64) == 0u64;
         s.channels[slot] = channel;
         s.buttons[slot] = buttons;
         s.groups[slot] = group;
@@ -133,6 +143,7 @@ machine pointer(
         }
     }
 }
+
 machine clicked(
     s: @mutable |local_state|::State,
     x: u64,
@@ -144,14 +155,17 @@ machine clicked(
         true -> close(s),
         _ -> content(s, x, y)
     }
+
     machine close(
         s: @mutable |local_state|::State
     ) -> |operations|::Command {
-        transition s.error == 0u64 && !|document|::changed(s) {
+        let condition: bool8 = s.error == 0u64 && !|document|::changed(s);
+        transition condition {
             true -> (|operations|::Command::Exit),
             _ -> ask(s)
         }
     }
+
     machine ask(
         s: @mutable |local_state|::State
     ) -> |operations|::Command {
@@ -160,6 +174,7 @@ machine clicked(
         |session|::after_input(s)
     }
 }
+
 machine dialog(
     s: @mutable |local_state|::State,
     x: u64,
@@ -169,6 +184,7 @@ machine dialog(
         true -> choice(s, y),
         _ -> |session|::after_input(s)
     }
+
     machine choice(
         s: @mutable |local_state|::State,
         y: u64
@@ -178,6 +194,7 @@ machine dialog(
             _ -> discard(s, y)
         }
     }
+
     machine commit(
         s: @mutable |local_state|::State
     ) -> |operations|::Command {
@@ -188,6 +205,7 @@ machine dialog(
             _ -> |storage|::load(s)
         }
     }
+
     machine discard(
         s: @mutable |local_state|::State,
         y: u64
@@ -197,6 +215,7 @@ machine dialog(
             _ -> cancel_dialog(s, y)
         }
     }
+
     machine cancel_dialog(
         s: @mutable |local_state|::State,
         y: u64
@@ -206,6 +225,7 @@ machine dialog(
             _ -> |session|::after_input(s)
         }
     }
+
     machine dismiss(
         s: @mutable |local_state|::State
     ) -> |operations|::Command {
@@ -214,6 +234,7 @@ machine dialog(
         |session|::after_input(s)
     }
 }
+
 machine find(
     s: @|local_state|::State,
     name: u64,
@@ -225,6 +246,7 @@ machine find(
         true -> inspect(s, name, index),
         _ -> (4u64)
     }
+
     machine inspect(
         s: @|local_state|::State,
         name: u64,
@@ -246,13 +268,14 @@ public machine toolbar(
     x: u64,
     y: u64
 ) -> u64 {
-    match {
+    let outcome: u64 = match {
         y < 2 || y >= 18 || x < 10 || x >= width || x >= 250 -> 0,
         x >= width -| 24 && x < width -| 4 -> 0,
         x < 90 -> 6,
         x < 170 -> 9,
         _ -> 10
-    }
+    };
+    outcome
 }
 
 machine content(
@@ -265,15 +288,16 @@ machine content(
         true -> |text_input|::clear(@mutable s.text_input),
         _ -> {}
     };
-    transition {
+    let outcome: |operations|::Command = match {
         s.closing -> dialog(s, x, y),
         !s.temporary && code != 0 -> |keys|::keys(s, 0, code, |protocol|::PRESS),
         x >= 10 && x < 250 && y >= 20 && y < 68 -> {
             |lines|::place(s, x -| 10, y -| 20);
-            transition {
+            match {
                 _ -> |session|::after_input(s)
             }
         },
         _ -> |session|::after_input(s)
-    }
+    };
+    outcome
 }

@@ -14,11 +14,11 @@ use children.omg;
 public const CHILD_SURFACES: u64 = 64u64;
 public const WORLD_SURFACES: u64 = 64u64;
 public data Surface [copy] {
-    live: bool;
+    live: bool8;
     name: u64;
     upstream: u64;
     // The last committed update, kept for replay under new geometry.
-    drawn: bool;
+    drawn: bool8;
     op: u64;
     x: u64;
     y: u64;
@@ -49,6 +49,7 @@ public machine capacity(
         true -> changed(world, bounded, 0u64),
         _ -> done()
     }
+
     machine changed(
         world: @mutable |level|::World,
         bounded: u64,
@@ -62,6 +63,7 @@ public machine capacity(
             _ -> adopted(world, bounded)
         }
     }
+
     machine cleared(
         world: @mutable |level|::World,
         bounded: u64,
@@ -80,6 +82,7 @@ public machine capacity(
             _ -> changed(world, bounded, slot + 1u64)
         }
     }
+
     machine adopted(
         world: @mutable |level|::World,
         bounded: u64
@@ -90,6 +93,7 @@ public machine capacity(
         world.allowance = bounded;
     }
 }
+
 // Give a slot `count` ranks at the lowest free base, never moving a sibling.
 public machine limit(
     world: @mutable |level|::World,
@@ -100,6 +104,7 @@ public machine limit(
         true -> checked(world, slot, count),
         _ -> (|main|::NO_MEMORY)
     }
+
     machine checked(
         world: @mutable |level|::World,
         slot: u64,
@@ -112,6 +117,7 @@ public machine limit(
             _ -> searching(world, slot, count, 0u64)
         }
     }
+
     machine searching(
         world: @mutable |level|::World,
         slot: u64,
@@ -126,6 +132,7 @@ public machine limit(
             _ -> (|main|::NO_MEMORY)
         }
     }
+
     machine candidate(
         world: @mutable |level|::World,
         slot: u64,
@@ -135,12 +142,14 @@ public machine limit(
         requires slot < 5u64 && count <= 64u64 && base < 64u64
         terminates by base -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition overlaps(world, slot, base, count, 0u64) {
+        let condition: bool8 = overlaps(world, slot, base, count, 0u64);
+        transition condition {
             true -> searching(world, slot, count, base + 1u64),
             _ -> range(world, slot, base, count)
         }
     }
 }
+
 // Return true if [base, base + count) overlaps another slot's range.
 machine overlaps(
     world: @|level|::World,
@@ -148,7 +157,7 @@ machine overlaps(
     base: u64,
     count: u64,
     other: u64
-) -> bool
+) -> bool8
     requires other <= 5u64 && base <= 64u64 && count <= 64u64
     terminates by other -> |nat|::Nat::IncreasingTo(5u64)
 {
@@ -156,13 +165,14 @@ machine overlaps(
         true -> compared(world, slot, base, count, other),
         _ -> (false)
     }
+
     machine compared(
         world: @|level|::World,
         slot: u64,
         base: u64,
         count: u64,
         other: u64
-    ) -> bool
+    ) -> bool8
         requires other < 5u64 && base <= 64u64 && count <= 64u64
         terminates by other -> |nat|::Nat::IncreasingTo(5u64)
     {
@@ -174,6 +184,7 @@ machine overlaps(
         }
     }
 }
+
 // Assign a slot's stacking range; reject overlaps or moving live surfaces.
 public machine range(
     world: @mutable |level|::World,
@@ -185,6 +196,7 @@ public machine range(
         true -> clear(world, slot, base, count),
         _ -> (|main|::NO_MEMORY)
     }
+
     machine clear(
         world: @mutable |level|::World,
         slot: u64,
@@ -193,11 +205,13 @@ public machine range(
     ) -> u64
         requires slot < 5u64 && count <= 64u64 && base <= 64u64
     {
-        transition overlaps(world, slot, base, count, 0u64) {
+        let condition: bool8 = overlaps(world, slot, base, count, 0u64);
+        transition condition {
             true -> (|main|::NO_MEMORY),
             _ -> unchanged(world, slot, base, count)
         }
     }
+
     machine unchanged(
         world: @mutable |level|::World,
         slot: u64,
@@ -211,6 +225,7 @@ public machine range(
             _ -> idle(world, slot, base, count)
         }
     }
+
     machine idle(
         world: @mutable |level|::World,
         slot: u64,
@@ -219,11 +234,13 @@ public machine range(
     ) -> u64
         requires slot < 5u64 && count <= 64u64 && base <= 64u64
     {
-        transition live_count(@world.children[slot], 0u64, 0u64) != 0u64 {
+        let condition: bool8 = live_count(@world.children[slot], 0u64, 0u64) != 0u64;
+        transition condition {
             true -> (|main|::BUSY),
             _ -> assigned(world, slot, base, count)
         }
     }
+
     machine assigned(
         world: @mutable |level|::World,
         slot: u64,
@@ -241,6 +258,7 @@ public machine range(
         0u64
     }
 }
+
 public machine live_count(
     child: @|children|::Child,
     rank: u64,
@@ -253,6 +271,7 @@ public machine live_count(
         true -> counted(child, rank, count),
         _ -> (count)
     }
+
     machine counted(
         child: @|children|::Child,
         rank: u64,
@@ -267,6 +286,7 @@ public machine live_count(
         }
     }
 }
+
 // Check a surface creation request and return the upstream rank to allocate.
 public machine prepare(
     world: @mutable |level|::World,
@@ -275,10 +295,12 @@ public machine prepare(
     epoch: u64,
     rank: u64
 ) -> Prepared {
-    transition |level|::identify(world, slot, incarnation) && slot < 5u64 {
+    let condition: bool8 = |level|::identify(world, slot, incarnation) && slot < 5u64;
+    transition condition {
         true -> viewed(world, slot, epoch, rank),
         _ -> (Prepared::Refused { code: |main|::DENIED })
     }
+
     machine viewed(
         world: @|level|::World,
         slot: u64,
@@ -287,11 +309,13 @@ public machine prepare(
     ) -> Prepared
         requires slot < 5u64
     {
-        transition |geometry|::valid_grant(world.children[slot].grant) && world.children[slot].grant.epoch == epoch && rank < 64u64 {
+        let condition: bool8 = |geometry|::valid_grant(world.children[slot].grant) && world.children[slot].grant.epoch == epoch && rank < 64u64;
+        transition condition {
             true -> ranked(world, slot, rank),
             _ -> (Prepared::Refused { code: |main|::DENIED })
         }
     }
+
     machine ranked(
         world: @|level|::World,
         slot: u64,
@@ -300,16 +324,18 @@ public machine prepare(
         requires slot < 5u64 && rank < 64u64
     {
         let base: u64 = |children|::surface_count(world.children[slot].surface_base);
-        transition {
+        let outcome: Prepared = match {
             live_count(@world.children[slot], 0u64, 0u64) == |children|::surface_count(world.children[slot].surface_limit) ->
                 (Prepared::Refused { code: |main|::NO_MEMORY }),
             rank >= |children|::surface_count(world.children[slot].surface_limit) -> (Prepared::Refused { code: |main|::DENIED }),
             world.children[slot].surfaces[rank].live -> (Prepared::Refused { code: |main|::BUSY }),
             world.children[slot].next_surface == 0xffffffffffffffffu64 -> (Prepared::Refused { code: |main|::NO_MEMORY }),
             _ -> (Prepared::Rank { upstream: rank + base })
-        }
+        };
+        outcome
     }
 }
+
 // Record the surface after upstream allocation succeeds (no calls in between).
 // Returns the child-local name, or 0 if names are exhausted.
 public machine create(
@@ -325,6 +351,7 @@ public machine create(
         true -> named(world, slot, rank, upstream, previous + 1u64),
         _ -> (0u64)
     }
+
     machine named(
         world: @mutable |level|::World,
         slot: u64,
@@ -343,6 +370,7 @@ public machine create(
         name
     }
 }
+
 // Validate and translate a child surface update for the parent. When `commit`
 // is true, save it in the world; otherwise return a preview packet only.
 public machine update(
@@ -350,17 +378,19 @@ public machine update(
     slot: u64,
     incarnation: u64,
     words: @[u64; 8],
-    commit: bool
+    commit: bool8
 ) -> Updated {
-    transition |level|::identify(world, slot, incarnation) && slot < 5u64 {
+    let condition: bool8 = |level|::identify(world, slot, incarnation) && slot < 5u64;
+    transition condition {
         true -> viewed(world, slot, words, commit),
         _ -> (Updated::Refused { code: |main|::DENIED })
     }
+
     machine viewed(
         world: @mutable |level|::World,
         slot: u64,
         words: @[u64; 8],
-        commit: bool
+        commit: bool8
     ) -> Updated
         requires slot < 5u64
     {
@@ -371,11 +401,12 @@ public machine update(
             _ -> (Updated::Refused { code: |main|::DENIED })
         }
     }
+
     machine located(
         world: @mutable |level|::World,
         slot: u64,
         words: @[u64; 8],
-        commit: bool,
+        commit: bool8,
         view: [u64; 8],
         rank: u64
     ) -> Updated
@@ -386,24 +417,27 @@ public machine update(
             _ -> (Updated::Refused { code: |main|::BAD_HANDLE })
         }
     }
+
     machine kind(
         world: @mutable |level|::World,
         slot: u64,
         words: @[u64; 8],
-        commit: bool,
+        commit: bool8,
         view: [u64; 8],
         rank: u64
     ) -> Updated
         requires slot < 5u64 && rank < 64u64
     {
-        transition {
+        let outcome: Updated = match {
             words[0] == |matrix|::MATRIX_ERASE && |geometry|::zeros_from(words, 3u64) && commit -> erased(world, slot, rank),
             words[0] == |matrix|::MATRIX_ERASE && |geometry|::zeros_from(words, 3u64) -> (erase_packet(world, slot, rank)),
             !valid_update(words) -> (Updated::Refused { code: |main|::DENIED }),
             commit -> drawn(world, slot, words, view, rank),
             _ -> (translated(world, slot, words, view, rank))
-        }
+        };
+        outcome
     }
+
     machine erased(
         world: @mutable |level|::World,
         slot: u64,
@@ -416,6 +450,7 @@ public machine update(
         world.children[slot].surfaces[rank] = empty;
         packet
     }
+
     machine erase_packet(
         world: @|level|::World,
         slot: u64,
@@ -429,6 +464,7 @@ public machine update(
         packet[2] = world.children[slot].surfaces[rank].upstream;
         Updated::Packet { words: packet }
     }
+
     machine drawn(
         world: @mutable |level|::World,
         slot: u64,
@@ -438,11 +474,13 @@ public machine update(
     ) -> Updated
         requires slot < 5u64 && rank < 64u64
     {
-        transition words[0] == |main|::SURFACE_DRAW && (words[7] & |main|::DRAW_FLAG_ONESHOT) != 0u64 {
+        let outcome: Updated = match words[0] == |main|::SURFACE_DRAW && (words[7] & |main|::DRAW_FLAG_ONESHOT) != 0u64 {
             true -> (clear_oneshot(world, slot, words, view, rank)),
             _ -> (save_retained(world, slot, words, view, rank))
-        }
+        };
+        outcome
     }
+
     machine clear_oneshot(
         world: @mutable |level|::World,
         slot: u64,
@@ -455,6 +493,7 @@ public machine update(
         world.children[slot].surfaces[rank].drawn = false;
         translated(world, slot, words, view, rank)
     }
+
     machine save_retained(
         world: @mutable |level|::World,
         slot: u64,
@@ -473,6 +512,7 @@ public machine update(
         world.children[slot].surfaces[rank].colour = words[7];
         translated(world, slot, words, view, rank)
     }
+
     machine translated(
         world: @|level|::World,
         slot: u64,
@@ -486,6 +526,7 @@ public machine update(
         Updated::Packet { words: translate(world, slot, words, view, upstream) }
     }
 }
+
 // Rebuild the saved update as an unclipped packet for `epoch`.
 machine retained(
     surface: Surface,
@@ -502,6 +543,7 @@ machine retained(
     words[7] = surface.colour;
     words
 }
+
 // Return the rank matching `name`, or 64 if not found.
 machine rank_of(
     child: @|children|::Child,
@@ -515,6 +557,7 @@ machine rank_of(
         true -> compared(child, name, rank),
         _ -> (64u64)
     }
+
     machine compared(
         child: @|children|::Child,
         name: u64,
@@ -529,25 +572,27 @@ machine rank_of(
         }
     }
 }
+
 // Check opcode, colour, bounds, slot index, and cursor size for an update.
 machine valid_update(
     words: @[u64; 8]
-) -> bool {
+) -> bool8 {
     let op: u64 = words[0];
-    let known: bool = op == |main|::MATRIX_PAINT || op == |main|::SURFACE_IMAGE || op == |matrix|::SURFACE_CURSOR || op == |main|::SURFACE_DRAW
+    let known: bool8 = op == |main|::MATRIX_PAINT || op == |main|::SURFACE_IMAGE || op == |matrix|::SURFACE_CURSOR || op == |main|::SURFACE_DRAW
         || op == |render_commands|::SURFACE_COMMAND_SLOT || op == |render_commands|::SURFACE_CHILD_LINK;
-    let colour: bool = op == |main|::SURFACE_IMAGE || op == |main|::SURFACE_DRAW || op == |render_commands|::SURFACE_COMMAND_SLOT || op == |render_commands|::SURFACE_CHILD_LINK
+    let colour: bool8 = op == |main|::SURFACE_IMAGE || op == |main|::SURFACE_DRAW || op == |render_commands|::SURFACE_COMMAND_SLOT || op == |render_commands|::SURFACE_CHILD_LINK
         || words[7] <= 0xffffffu64;
-    let cursor: bool = op != |matrix|::SURFACE_CURSOR || (words[5] <= |main|::CURSOR_WIDTH && words[6] <= |main|::CURSOR_HEIGHT);
-    let image: bool = op != |main|::SURFACE_IMAGE || (words[7] != 0u64 && words[5] <= words[7] && words[7] <= |main|::MAX_EXTENT && words[6] <= |main|::MAX_EXTENT);
-    let draw_ok: bool = op != |main|::SURFACE_DRAW || ((words[7] & 0xfeu64) == 0u64 && (words[7] >> 60u64) == 0u64 && words[5] <= |main|::MAX_EXTENT
+    let cursor: bool8 = op != |matrix|::SURFACE_CURSOR || (words[5] <= |main|::CURSOR_WIDTH && words[6] <= |main|::CURSOR_HEIGHT);
+    let image: bool8 = op != |main|::SURFACE_IMAGE || (words[7] != 0u64 && words[5] <= words[7] && words[7] <= |main|::MAX_EXTENT && words[6] <= |main|::MAX_EXTENT);
+    let draw_ok: bool8 = op != |main|::SURFACE_DRAW || ((words[7] & 0xfeu64) == 0u64 && (words[7] >> 60u64) == 0u64 && words[5] <= |main|::MAX_EXTENT
         && words[6] <= |main|::MAX_EXTENT);
-    let slot_ok: bool = op != |render_commands|::SURFACE_COMMAND_SLOT || ((words[7] & 0xFFFF_FFFFu64) < 3u64 && words[5] <= |main|::MAX_EXTENT
+    let slot_ok: bool8 = op != |render_commands|::SURFACE_COMMAND_SLOT || ((words[7] & 0xFFFF_FFFFu64) < 3u64 && words[5] <= |main|::MAX_EXTENT
         && words[6] <= |main|::MAX_EXTENT);
-    let child_ok: bool = op != |render_commands|::SURFACE_CHILD_LINK || (words[7] != 0u64 && words[5] <= |main|::MAX_EXTENT && words[6] <= |main|::MAX_EXTENT);
-    let extents: bool = words[3] <= 0xffffffffffffffffu64 - words[5] && words[4] <= 0xffffffffffffffffu64 - words[6];
+    let child_ok: bool8 = op != |render_commands|::SURFACE_CHILD_LINK || (words[7] != 0u64 && words[5] <= |main|::MAX_EXTENT && words[6] <= |main|::MAX_EXTENT);
+    let extents: bool8 = words[3] <= 0xffffffffffffffffu64 - words[5] && words[4] <= 0xffffffffffffffffu64 - words[6];
     known && colour && cursor && image && draw_ok && slot_ok && child_ok && extents
 }
+
 machine scope_draw_meta(
     meta: u64,
     slot: u64
@@ -559,6 +604,7 @@ machine scope_draw_meta(
     let scoped: u64 = (in_scope << 4u64) | (slot + 1u64);
     flags | ((scoped & 0x00ffffffffffffffu64) << 8u64)
 }
+
 // Clip to the child's view and offset by placement; hidden or empty results
 // keep the opcode and colour with a zero-sized rectangle.
 machine translate(
@@ -581,6 +627,7 @@ machine translate(
         true -> placed(world, slot, words, packet, width, height),
         _ -> (packet)
     }
+
     machine meta_word(
         op: u64,
         w7: u64,
@@ -588,11 +635,13 @@ machine translate(
     ) -> u64
         requires slot < 5u64
     {
-        transition op == |main|::SURFACE_DRAW {
+        let outcome: u64 = match op == |main|::SURFACE_DRAW {
             true -> (scope_draw_meta(w7, slot)),
             _ -> (w7)
-        }
+        };
+        outcome
     }
+
     machine placed(
         world: @|level|::World,
         slot: u64,
@@ -611,6 +660,7 @@ machine translate(
         translated
     }
 }
+
 machine past(
     extent: u64,
     offset: u64
@@ -620,6 +670,7 @@ machine past(
         _ -> (0u64)
     }
 }
+
 // Snapshot a surface in child-local coordinates regardless of visibility;
 // returns Nothing if undrawn or clipped empty.
 public machine capture(
@@ -629,10 +680,12 @@ public machine capture(
     epoch: u64,
     rank: u64
 ) -> Retained {
-    transition |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64 && rank < 64u64 {
+    let condition: bool8 = |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64 && rank < 64u64;
+    transition condition {
         true -> drawn(world, slot, rank, epoch),
         _ -> (Retained::Nothing)
     }
+
     machine drawn(
         world: @|level|::World,
         slot: u64,
@@ -646,6 +699,7 @@ public machine capture(
             _ -> (Retained::Nothing)
         }
     }
+
     machine clipped(
         world: @|level|::World,
         slot: u64,
@@ -663,6 +717,7 @@ public machine capture(
         }
     }
 }
+
 // Re-emit a saved surface packet for the parent using current geometry.
 public machine replay(
     world: @mutable |level|::World,
@@ -673,6 +728,7 @@ public machine replay(
         true -> live(world, slot, rank),
         _ -> (Retained::Nothing)
     }
+
     machine live(
         world: @mutable |level|::World,
         slot: u64,
@@ -685,6 +741,7 @@ public machine replay(
             _ -> (Retained::Nothing)
         }
     }
+
     machine replaying(
         world: @mutable |level|::World,
         slot: u64,
@@ -702,47 +759,53 @@ public machine replay(
         }
     }
 }
+
 // Preview a visibility change without mutating world state.
 public machine preview_replay(
     world: @|level|::World,
     slot: u64,
     rank: u64,
-    visible: bool
+    visible: bool8
 ) -> Retained {
     transition slot < 5u64 && rank < 64u64 {
         true -> bound(world, slot, rank, visible),
         _ -> (Retained::Nothing)
     }
+
     machine bound(
         world: @|level|::World,
         slot: u64,
         rank: u64,
-        visible: bool
+        visible: bool8
     ) -> Retained
         requires slot < 5u64 && rank < 64u64
     {
-        transition |geometry|::valid_grant(world.children[slot].grant) && world.children[slot].placed && world.children[slot].surfaces[rank].live
-                && world.children[slot].surfaces[rank].drawn {
+        let condition: bool8 = |geometry|::valid_grant(world.children[slot].grant) && world.children[slot].placed && world.children[slot].surfaces[rank].live
+            && world.children[slot].surfaces[rank].drawn;
+        transition condition {
             true -> previewed(world, slot, rank, visible),
             _ -> (Retained::Nothing)
         }
     }
+
     machine previewed(
         world: @|level|::World,
         slot: u64,
         rank: u64,
-        visible: bool
+        visible: bool8
     ) -> Retained
         requires slot < 5u64 && rank < 64u64
     {
         mutable words: [u64; 8] = retained(world.children[slot].surfaces[rank], world.parent.epoch);
         words[5] = |geometry|::smaller(words[5], past(world.children[slot].grant.width, words[3]));
         words[6] = |geometry|::smaller(words[6], past(world.children[slot].grant.height, words[4]));
-        transition !visible || words[5] == 0u64 || words[6] == 0u64 {
+        let outcome: Retained = match !visible || words[5] == 0u64 || words[6] == 0u64 {
             true -> (Retained::Packet { words: blank(words) }),
             _ -> (Retained::Packet { words: offset(world, slot, words) })
-        }
+        };
+        outcome
     }
+
     machine blank(
         words: [u64; 8]
     ) -> [u64; 8] {
@@ -753,6 +816,7 @@ public machine preview_replay(
         blanked[6] = 0u64;
         blanked
     }
+
     machine offset(
         world: @|level|::World,
         slot: u64,
@@ -766,6 +830,7 @@ public machine preview_replay(
         moved
     }
 }
+
 // Queue ERASE packets for all live surfaces in a slot; the owner flushes them
 // upstream between requests.
 public machine retire(
@@ -776,6 +841,7 @@ public machine retire(
         true -> retiring(world, slot, 0u64),
         _ -> done()
     }
+
     machine retiring(
         world: @mutable |level|::World,
         slot: u64,
@@ -789,6 +855,7 @@ public machine retire(
             _ -> done()
         }
     }
+
     machine examined(
         world: @mutable |level|::World,
         slot: u64,
@@ -803,6 +870,7 @@ public machine retire(
             _ -> retiring(world, slot, rank + 1u64)
         }
     }
+
     machine queued(
         world: @mutable |level|::World,
         slot: u64,
@@ -817,6 +885,7 @@ public machine retire(
             _ -> forgotten(world, slot, rank)
         }
     }
+
     machine recorded(
         world: @mutable |level|::World,
         slot: u64,
@@ -832,6 +901,7 @@ public machine retire(
             _ -> forgotten(world, slot, rank)
         }
     }
+
     machine forgotten(
         world: @mutable |level|::World,
         slot: u64,
@@ -847,6 +917,7 @@ public machine retire(
         }
     }
 }
+
 machine free_owed(
     world: @|level|::World,
     entry: u64
@@ -858,6 +929,7 @@ machine free_owed(
         true -> checked(world, entry),
         _ -> (64u64)
     }
+
     machine checked(
         world: @|level|::World,
         entry: u64
@@ -871,12 +943,14 @@ machine free_owed(
         }
     }
 }
+
 public machine take_owed(
     world: @mutable |level|::World
 ) -> Retained {
     transition {
         _ -> scan(world, 0u64)
     }
+
     machine scan(
         world: @mutable |level|::World,
         entry: u64
@@ -889,6 +963,7 @@ public machine take_owed(
             _ -> (Retained::Nothing)
         }
     }
+
     machine checked(
         world: @mutable |level|::World,
         entry: u64
@@ -901,6 +976,7 @@ public machine take_owed(
             _ -> scan(world, entry + 1u64)
         }
     }
+
     machine taken(
         world: @mutable |level|::World,
         entry: u64
@@ -916,5 +992,6 @@ public machine take_owed(
         Retained::Packet { words: packet }
     }
 }
+
 machine done() {
 }

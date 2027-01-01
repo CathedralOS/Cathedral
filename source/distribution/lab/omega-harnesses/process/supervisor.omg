@@ -54,6 +54,7 @@ machine parent(
         true -> blocks? loop_scenarios(gate, clock, 1u64),
         _ -> (1u64)
     }
+
     machine loop_scenarios(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -68,6 +69,7 @@ machine parent(
             _ -> finish(gate)
         }
     }
+
     machine run_one(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -81,12 +83,14 @@ machine parent(
         let before: |common|::Budgets = |common|::snapshot_budgets(gate);
         let st: u64 = blocks? run_scenario(gate, clock, n);
         let after: |common|::Budgets = |common|::snapshot_budgets(gate);
-        transition {
+        let outcome: u64 = match {
             st != 0u64 -> (|common|::fail_code(gate, SUITE, n, st, st)),
             !|common|::budgets_equal(@before, @after) -> (|common|::fail_code(gate, SUITE, 2u64, n, 2u64)),
             _ -> blocks? loop_scenarios(gate, clock, n + 1u64)
-        }
+        };
+        outcome
     }
+
     machine finish(
         gate: @|kernel|::Gate
     ) -> u64
@@ -100,7 +104,7 @@ machine parent(
 
 data CallOut [copy] {
     words: [u64; 8];
-    ok: bool;
+    ok: bool8;
 }
 
 machine owner_call(
@@ -120,6 +124,7 @@ machine owner_call(
         |conn_call|::CallReply::Failed { code } -> log_fail(gate, request_words[0u64], code),
         _ -> log_fail(gate, request_words[0u64], 999u64)
     }
+
     machine log_fail(
         gate: @|kernel|::Gate,
         op: u64,
@@ -133,6 +138,7 @@ machine owner_call(
             ok: false
         }
     }
+
     machine decode(
         frame: |conn_main|::Frame,
         notification: u64
@@ -159,6 +165,7 @@ machine admit(
 {
     blocks? owner_call(gate, clock, owner, [1u64, slot, granted, launch, arg, 0u64, 0u64, 0u64])
 }
+
 machine begin_admit(
     gate: @|kernel|::Gate,
     clock: u64,
@@ -174,6 +181,7 @@ machine begin_admit(
 {
     blocks? owner_call(gate, clock, owner, [4u64, slot, granted, launch, arg, 0u64, 0u64, 0u64])
 }
+
 machine stop_slot(
     gate: @|kernel|::Gate,
     clock: u64,
@@ -186,6 +194,7 @@ machine stop_slot(
 {
     blocks? owner_call(gate, clock, owner, [2u64, slot, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
 }
+
 machine status_call(
     gate: @|kernel|::Gate,
     clock: u64,
@@ -221,6 +230,7 @@ machine observed(
     let start: u64 = |common|::read_now(gate, clock);
     let deadline: u64 = |time|::after(start, 600u64);
     blocks? poll_obs(gate, clock, owner, pred, deadline)
+
     machine poll_obs(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -233,12 +243,14 @@ machine observed(
         terminates?
     {
         let out: CallOut = blocks? status_call(gate, clock, owner);
-        transition {
+        let outcome: CallOut = match {
             !out.ok -> (out),
             check_pred(pred, @out.words) -> (out),
             _ -> blocks? wait_tick(gate, clock, owner, pred, deadline, out)
-        }
+        };
+        outcome
     }
+
     machine wait_tick(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -252,10 +264,12 @@ machine observed(
         terminates?
     {
         let cur: u64 = |common|::read_now(gate, clock);
-        transition |time|::reached(cur, deadline) {
+        let condition: bool8 = |time|::reached(cur, deadline);
+        transition condition {
             true -> timeout_log(gate, pred, last),
             _ -> blocks? sleep(gate, clock, owner, pred, deadline, cur)
         }
+
         machine timeout_log(
             gate: @|kernel|::Gate,
             pred: u64,
@@ -268,6 +282,7 @@ machine observed(
             let i3: u64 = |common|::fail_code(gate, 82u64, last.words[4u64], last.words[5u64], 0u64);
             CallOut { words: last.words, ok: false }
         }
+
         machine sleep(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -284,10 +299,11 @@ machine observed(
             blocks? poll_obs(gate, clock, owner, pred, deadline)
         }
     }
+
     machine check_pred(
         pred: u64,
         v: @[u64; 8]
-    ) -> bool {
+    ) -> bool8 {
         transition pred {
             1u64 -> (v[0u64] == 0u64 && v[4u64] == RETURNED),
             2u64 -> (v[1u64] == 0u64 && v[5u64] == RETURNED),
@@ -328,6 +344,7 @@ machine run_scenario(
             blocks? connect(gate, clock, number, sup, channel.sender, channel.receiver, sup < |kernel|::ERROR_BASE && refused >= |kernel|::ERROR_BASE),
         _ -> (10u64)
     }
+
     machine connect(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -335,7 +352,7 @@ machine run_scenario(
         sup: u64,
         snd: u64,
         rcv: u64,
-        ok: bool
+        ok: bool8
     ) -> u64
         reaches none
         blocks?
@@ -349,6 +366,7 @@ machine run_scenario(
             _ -> (11u64)
         }
     }
+
     machine dispatch(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -365,6 +383,7 @@ machine run_scenario(
             number == 9u64 -> blocks? do_9(gate, clock, sup, owner),
             _ -> blocks? do_normal(gate, clock, number, sup, owner)
         }
+
         machine do_3(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -378,6 +397,7 @@ machine run_scenario(
             let st: u64 = blocks? sc_3(gate, clock, owner);
             blocks? finish_cancel(gate, sup, owner, st)
         }
+
         machine do_9(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -391,6 +411,7 @@ machine run_scenario(
             let st: u64 = blocks? sc_9(gate, clock, owner);
             blocks? finish_cancel(gate, sup, owner, st)
         }
+
         machine do_normal(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -406,6 +427,7 @@ machine run_scenario(
             blocks? finish_normal(gate, clock, sup, owner, st)
         }
     }
+
     machine run_body(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -431,6 +453,7 @@ machine run_scenario(
             _ -> (12u64)
         }
     }
+
     machine finish_cancel(
         gate: @|kernel|::Gate,
         sup: u64,
@@ -444,12 +467,14 @@ machine run_scenario(
         let cst: u64 = blocks? |task_main|::cancel(gate, sup);
         let ex: |task_main|::Exit = blocks? |task_main|::wait(gate, sup);
         let cl: u64 = blocks? |conn_main|::close(gate, owner);
-        transition {
+        let outcome: u64 = match {
             st != 0u64 -> (st),
             cst == 0u64 && is_cancelled(ex) -> (0u64),
             _ -> (13u64)
-        }
+        };
+        outcome
     }
+
     machine finish_normal(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -464,25 +489,28 @@ machine run_scenario(
         let quit: CallOut = blocks? owner_call(gate, clock, owner, [99u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let ex: |task_main|::Exit = blocks? |common|::wait_child_until(gate, clock, sup, 600u64);
         let cl: u64 = blocks? |conn_main|::close(gate, owner);
-        transition {
+        let outcome: u64 = match {
             st != 0u64 -> (st),
             quit.ok && quit.words[0u64] == 0u64 && is_zero(ex) -> (0u64),
             !quit.ok -> (140u64),
             quit.words[0u64] != 0u64 -> (141u64),
             _ -> (142u64)
-        }
+        };
+        outcome
     }
+
     machine is_cancelled(
         e: |task_main|::Exit
-    ) -> bool {
+    ) -> bool8 {
         transition e {
             |task_main|::Exit::Cancelled -> (true),
             _ -> (false)
         }
     }
+
     machine is_zero(
         e: |task_main|::Exit
-    ) -> bool {
+    ) -> bool8 {
         transition e {
             |task_main|::Exit::Returned { status } -> (status == 0u64),
             _ -> (false)
@@ -504,6 +532,7 @@ machine sc_1(
         true -> blocks? step(gate, clock, owner, round),
         _ -> (0u64)
     }
+
     machine step(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -551,7 +580,7 @@ machine sc_3(
     terminates?
 {
     let a1: CallOut = blocks? admit(gate, clock, owner, 0u64, |services|::INTERACTION, 0u64, IDLE);
-    let p1: bool = blocks? check_live4(gate, clock, owner, 0u64);
+    let p1: bool8 = blocks? check_live4(gate, clock, owner, 0u64);
     let st: CallOut = blocks? stop_slot(gate, clock, owner, 0u64);
     let s0: CallOut = blocks? status_call(gate, clock, owner);
     let a2: CallOut = blocks? admit(gate, clock, owner, 1u64, |services|::INTERACTION, 1u64, IDLE);
@@ -561,12 +590,13 @@ machine sc_3(
         true -> (0u64),
         _ -> (23u64)
     }
+
     machine check_live4(
         gate: @|kernel|::Gate,
         clock: u64,
         owner: @mutable |conn_main|::Peer,
         i: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -575,12 +605,13 @@ machine sc_3(
             true -> blocks? one(gate, clock, owner, i),
             _ -> (true)
         }
+
         machine one(
             gate: @|kernel|::Gate,
             clock: u64,
             owner: @mutable |conn_main|::Peer,
             i: u64
-        ) -> bool
+        ) -> bool8
             requires i < 4u64
             reaches none
             blocks?
@@ -608,18 +639,19 @@ machine sc_4(
     let o1: CallOut = blocks? observed(gate, clock, owner, 1u64);
     let a2: CallOut = blocks? admit(gate, clock, owner, 1u64, |services|::INTERACTION, 1u64, HOLD_IDLE);
     let o2: CallOut = blocks? observed(gate, clock, owner, 4u64);
-    let h6: bool = blocks? check_held6(gate, clock, owner, 0u64);
+    let h6: bool8 = blocks? check_held6(gate, clock, owner, 0u64);
     let st: CallOut = blocks? stop_slot(gate, clock, owner, 1u64);
     transition a1.ok && a1.words[0u64] == 0u64 && o1.ok && a2.ok && a2.words[0u64] == 0u64 && o2.ok && h6 && st.ok && st.words[0u64] == 0u64 && st.words[1u64] == CANCELLED {
         true -> (0u64),
         _ -> (24u64)
     }
+
     machine check_held6(
         gate: @|kernel|::Gate,
         clock: u64,
         owner: @mutable |conn_main|::Peer,
         i: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -628,12 +660,13 @@ machine sc_4(
             true -> blocks? one(gate, clock, owner, i),
             _ -> (true)
         }
+
         machine one(
             gate: @|kernel|::Gate,
             clock: u64,
             owner: @mutable |conn_main|::Peer,
             i: u64
-        ) -> bool
+        ) -> bool8
             requires i < 6u64
             reaches none
             blocks?
@@ -720,6 +753,7 @@ machine sc_7(
         true -> blocks? step(gate, clock, owner, round),
         _ -> (0u64)
     }
+
     machine step(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -755,6 +789,7 @@ machine sc_8(
         true -> blocks? step(gate, clock, owner, i),
         _ -> (0u64)
     }
+
     machine step(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -806,6 +841,7 @@ machine sc_10(
         true -> blocks? step(gate, clock, owner, round),
         _ -> (0u64)
     }
+
     machine step(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -845,6 +881,7 @@ machine sc_11(
         true -> blocks? step(gate, clock, owner, round),
         _ -> (0u64)
     }
+
     machine step(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -881,6 +918,7 @@ machine sc_12(
         true -> blocks? step(gate, clock, owner, round),
         _ -> (0u64)
     }
+
     machine step(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -917,6 +955,7 @@ machine sc_13(
         true -> blocks? step(gate, clock, owner, round),
         _ -> (0u64)
     }
+
     machine step(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -956,12 +995,13 @@ machine child(
         |rt_main|::Startup::Ready { environment } -> blocks? open_services(gate, clock, mode, environment, no_launch >= |kernel|::ERROR_BASE),
         _ -> (50u64)
     }
+
     machine open_services(
         gate: @|kernel|::Gate,
         clock: u64,
         mode: u64,
         env: |rt_main|::Environment,
-        ok: bool
+        ok: bool8
     ) -> u64
         reaches none
         blocks?
@@ -974,7 +1014,7 @@ machine child(
         let denied: u64 = |kernel|::Kernel::notify_signal(gate, bindings.wake);
         let now2: u64 = |common|::read_now(gate, clock);
         let w: u64 = blocks? |kernel|::Kernel::notify_wait(gate, bindings.wake, now2, 1u64);
-        transition {
+        let outcome: u64 = match {
             !ok -> (|common|::fail_code(gate, 9u64, 1u64, mode, 51u64)),
             env.count != 0u64 -> (|common|::fail_code(gate, 9u64, 2u64, env.count, 51u64)),
             st != 0u64 -> (|common|::fail_code(gate, 9u64, 3u64, st, 51u64)),
@@ -982,8 +1022,10 @@ machine child(
             denied != |kernel|::DENIED -> (|common|::fail_code(gate, 9u64, 5u64, denied, 51u64)),
             w != |kernel|::NOTIFY_TIMED_OUT -> (|common|::fail_code(gate, 9u64, 6u64, w, 51u64)),
             _ -> blocks? run_child(gate, clock, mode, @mutable bindings)
-        }
+        };
+        outcome
     }
+
     machine run_child(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -998,6 +1040,7 @@ machine child(
         // Returned(0) atomically with peer closure (matching supervisor.rs).
         blocks? dispatch_child(gate, clock, mode, bindings)
     }
+
     machine dispatch_child(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1037,6 +1080,7 @@ machine echo_n(
         true -> blocks? one(gate, clock, bindings, idx, count),
         _ -> (0u64)
     }
+
     machine one(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1056,6 +1100,7 @@ machine echo_n(
             _ -> (53u64)
         }
     }
+
     machine check(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1070,7 +1115,8 @@ machine echo_n(
         blocks?
         terminates?
     {
-        transition |common|::words_equal(@words, @request_words) && idx < 100u64 {
+        let condition: bool8 = |common|::words_equal(@words, @request_words) && idx < 100u64;
+        transition condition {
             true -> blocks? echo_n(gate, clock, bindings, idx + 1u64, count),
             _ -> (54u64)
         }
@@ -1092,6 +1138,7 @@ machine child_storage(
         |srv_ep|::Part::Granted { endpoint } -> blocks? with_p1(gate, clock, bindings, endpoint, p1),
         _ -> (55u64)
     }
+
     machine with_p1(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1108,6 +1155,7 @@ machine child_storage(
             _ -> (56u64)
         }
     }
+
     machine send_three(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1130,6 +1178,7 @@ machine child_storage(
             _ -> (57u64)
         }
     }
+
     machine send_val(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1146,6 +1195,7 @@ machine child_storage(
         let word: u64 = val * 0x0101010101010101u64;
         let msg: [u64; 8] = [word, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         blocks? retry(gate, clock, snd, @msg, deadline)
+
         machine retry(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -1164,6 +1214,7 @@ machine child_storage(
                 _ -> (58u64)
             }
         }
+
         machine wait_retry(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -1176,10 +1227,12 @@ machine child_storage(
             terminates?
         {
             let cur: u64 = |common|::read_now(gate, clock);
-            transition |time|::reached(cur, deadline) {
+            let condition: bool8 = |time|::reached(cur, deadline);
+            transition condition {
                 true -> (59u64),
                 _ -> blocks? sleep(gate, clock, snd, msg, deadline, cur)
             }
+
             machine sleep(
                 gate: @|kernel|::Gate,
                 clock: u64,
@@ -1210,6 +1263,7 @@ machine child_idle(
         |ipc_main|::Opened::Ready { channel } -> blocks? park(gate, channel.receiver),
         _ -> (60u64)
     }
+
     machine park(
         gate: @|kernel|::Gate,
         rcv: u64
@@ -1226,7 +1280,7 @@ machine child_idle(
 machine child_hold(
     gate: @|kernel|::Gate,
     bindings: @mutable |srv_main|::Services,
-    stay_idle: bool
+    stay_idle: bool8
 ) -> u64
     reaches none
     blocks?
@@ -1250,8 +1304,8 @@ machine child_refusals(
     blocks?
     terminates?
 {
-    let ok0: bool = blocks? expect_code(gate, clock, bindings, |services|::request(|services|::INTERACTION, 1u64, 1u64, 0u64), |services|::TAKEN);
-    let ok1: bool = blocks? expect_code(
+    let ok0: bool8 = blocks? expect_code(gate, clock, bindings, |services|::request(|services|::INTERACTION, 1u64, 1u64, 0u64), |services|::TAKEN);
+    let ok1: bool8 = blocks? expect_code(
         gate,
         clock,
         bindings,
@@ -1267,7 +1321,7 @@ machine child_refusals(
         ],
         |services|::INCOMPATIBLE
     );
-    let ok2: bool = blocks? expect_code(
+    let ok2: bool8 = blocks? expect_code(
         gate,
         clock,
         bindings,
@@ -1283,7 +1337,7 @@ machine child_refusals(
         ],
         |services|::INCOMPATIBLE
     );
-    let ok3: bool = blocks? expect_code(
+    let ok3: bool8 = blocks? expect_code(
         gate,
         clock,
         bindings,
@@ -1299,7 +1353,7 @@ machine child_refusals(
         ],
         |services|::INVALID
     );
-    let ok4: bool = blocks? expect_code(
+    let ok4: bool8 = blocks? expect_code(
         gate,
         clock,
         bindings,
@@ -1315,8 +1369,8 @@ machine child_refusals(
         ],
         |services|::UNAVAILABLE
     );
-    let ok5: bool = blocks? expect_code(gate, clock, bindings, |services|::request(|services|::INPUT_PRODUCER, 1u64, 1u64, 0u64), |services|::UNAVAILABLE);
-    let ok6: bool = blocks? expect_code(
+    let ok5: bool8 = blocks? expect_code(gate, clock, bindings, |services|::request(|services|::INPUT_PRODUCER, 1u64, 1u64, 0u64), |services|::UNAVAILABLE);
+    let ok6: bool8 = blocks? expect_code(
         gate,
         clock,
         bindings,
@@ -1332,7 +1386,7 @@ machine child_refusals(
         ],
         |services|::INVALID
     );
-    let ok7: bool = blocks? expect_code(
+    let ok7: bool8 = blocks? expect_code(
         gate,
         clock,
         bindings,
@@ -1350,20 +1404,21 @@ machine child_refusals(
     );
     let p0: |srv_ep|::Part = blocks? |srv_ep|::acquire(gate, bindings, clock, |services|::STORAGE, 0u64);
     let p1: |srv_ep|::Part = blocks? |srv_ep|::acquire(gate, bindings, clock, |services|::STORAGE, 1u64);
-    let ok8: bool = blocks? expect_code(gate, clock, bindings, |services|::request(|services|::STORAGE, 1u64, 1u64, 0u64), |services|::TAKEN);
-    let ok9: bool = blocks? expect_code(gate, clock, bindings, |services|::request(|services|::STORAGE, 1u64, 1u64, 1u64), |services|::TAKEN);
-    let closed: bool = close_parts(gate, p0, p1);
+    let ok8: bool8 = blocks? expect_code(gate, clock, bindings, |services|::request(|services|::STORAGE, 1u64, 1u64, 0u64), |services|::TAKEN);
+    let ok9: bool8 = blocks? expect_code(gate, clock, bindings, |services|::request(|services|::STORAGE, 1u64, 1u64, 1u64), |services|::TAKEN);
+    let closed: bool8 = close_parts(gate, p0, p1);
     transition ok0 && ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && closed {
         true -> (0u64),
         _ -> (63u64)
     }
+
     machine expect_code(
         gate: @|kernel|::Gate,
         clock: u64,
         bindings: @mutable |srv_main|::Services,
         request_words: [u64; 8],
         code: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -1371,27 +1426,30 @@ machine child_refusals(
         let r: [u64; 8] = request_words;
         let exp: [u64; 8] = [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let reply: |srv_main|::Reply = blocks? |srv_main|::exchange(gate, bindings, clock, @r);
-        transition reply {
+        let outcome: bool8 = match reply {
             |srv_main|::Reply::Received { words } -> (|common|::words_equal(@words, @exp)),
             _ -> (false)
-        }
+        };
+        outcome
     }
+
     machine close_parts(
         gate: @|kernel|::Gate,
         p0: |srv_ep|::Part,
         p1: |srv_ep|::Part
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition p0 {
             |srv_ep|::Part::Granted { endpoint } -> close_second(gate, endpoint, p1),
             _ -> (false)
         }
+
         machine close_second(
             gate: @|kernel|::Gate,
             e0: u64,
             p1: |srv_ep|::Part
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             let c0: u64 = |kernel|::Kernel::close(gate, e0);
@@ -1400,11 +1458,12 @@ machine child_refusals(
                 _ -> (false)
             }
         }
+
         machine close_e1(
             gate: @|kernel|::Gate,
             c0: u64,
             e1: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             let c1: u64 = |kernel|::Kernel::close(gate, e1);
@@ -1427,6 +1486,7 @@ machine child_no_storage(
         |srv_ep|::Part::Refused { code } -> blocks? check_unavail(gate, clock, bindings, code),
         _ -> (64u64)
     }
+
     machine check_unavail(
         gate: @|kernel|::Gate,
         clock: u64,

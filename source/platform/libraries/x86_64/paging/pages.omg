@@ -6,46 +6,54 @@ use addresses.omg;
 public const SIZE_4K: u64 = 4096;
 public const SIZE_2M: u64 = 2097152;
 public const SIZE_1G: u64 = 0x4000_0000;
+
 public machine page_size_valid(
     size: u64
-) -> bool {
+) -> bool8 {
     size == SIZE_4K || size == SIZE_2M || size == SIZE_1G
 }
+
 public machine start_valid(
     address: u64,
     size: u64,
-    physical: bool
-) -> bool {
-    let virtual_ok: bool = |addresses|::virtual_valid(address);
-    let physical_ok: bool = |addresses|::physical_valid(address, 0);
-    transition size > 0 && page_size_valid(size) {
+    physical: bool8
+) -> bool8 {
+    let virtual_ok: bool8 = |addresses|::virtual_valid(address);
+    let physical_ok: bool8 = |addresses|::physical_valid(address, 0);
+    let condition: bool8 = size > 0 && page_size_valid(size);
+    transition condition {
         true -> (((address & (size - 1)) == 0) && ((physical && physical_ok) || (!physical && virtual_ok))),
         _ -> (false)
     }
 }
+
 public machine from_start(
     address: u64,
     size: u64,
-    physical: bool
+    physical: bool8
 ) -> |addresses|::NumberResult {
-    transition start_valid(address, size, physical) {
+    let condition: bool8 = start_valid(address, size, physical);
+    transition condition {
         true -> (|addresses|::NumberResult::Value { value: address }),
         _ -> (|addresses|::NumberResult::Rejected)
     }
 }
+
 public machine containing(
     address: u64,
     size: u64,
-    physical: bool
+    physical: bool8
 ) -> |addresses|::NumberResult {
-    transition size > 0 && page_size_valid(size) {
+    let condition: bool8 = size > 0 && page_size_valid(size);
+    transition condition {
         true -> checked(address, size, physical),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine checked(
         address: u64,
         size: u64,
-        physical: bool
+        physical: bool8
     ) -> |addresses|::NumberResult {
         let virtual_result: |addresses|::NumberResult = |addresses|::virtual_align(address, size, false);
         let physical_result: |addresses|::NumberResult = |addresses|::physical_align(address, size, false, 0);
@@ -55,6 +63,7 @@ public machine containing(
         }
     }
 }
+
 public machine checked_mul_page_size(
     count: u64,
     size: u64,
@@ -66,6 +75,7 @@ public machine checked_mul_page_size(
         0x4000_0000 -> mul1g(count, max),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine mul4k(
         count: u64,
         max: u64
@@ -76,6 +86,7 @@ public machine checked_mul_page_size(
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine mul2m(
         count: u64,
         max: u64
@@ -86,6 +97,7 @@ public machine checked_mul_page_size(
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine mul1g(
         count: u64,
         max: u64
@@ -97,21 +109,25 @@ public machine checked_mul_page_size(
         }
     }
 }
+
 public machine frame_from_pfn(
     pfn: u64,
     size: u64
 ) -> |addresses|::NumberResult {
     checked_mul_page_size(pfn, size, |addresses|::PHYSICAL_MAX)
 }
+
 public machine frame_pfn(
     address: u64,
     size: u64
 ) -> |addresses|::NumberResult {
-    transition size > 0 && start_valid(address, size, true) {
+    let condition: bool8 = size > 0 && start_valid(address, size, true);
+    transition condition {
         true -> (|addresses|::NumberResult::Value { value: address / size }),
         _ -> (|addresses|::NumberResult::Rejected)
     }
 }
+
 public machine from_indices(
     p4: u16,
     p3: u16,
@@ -119,10 +135,13 @@ public machine from_indices(
     p1: u16,
     size: u64
 ) -> |addresses|::NumberResult {
-    transition page_size_valid(size) && p4 <= 511 && p3 <= 511 && p2 <= 511 && p1 <= 511 && (size == SIZE_4K || p1 == 0) && (size != SIZE_1G || p2 == 0) {
+    let condition: bool8 = page_size_valid(size) && p4 <= 511 && p3 <= 511 && p2 <= 511 && p1 <= 511 && (size == SIZE_4K || p1 == 0) && (size != SIZE_1G
+        || p2 == 0);
+    transition condition {
         true -> compose(p4, p3, p2, p1),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine compose(
         p4: u16,
         p3: u16,
@@ -134,24 +153,27 @@ public machine from_indices(
         |addresses|::NumberResult::Value { value: value }
     }
 }
+
 // Ordinary Page/PhysFrame arithmetic uses raw address arithmetic, not Step.
 public machine arithmetic(
     address: u64,
     size: u64,
     count: u64,
-    backwards: bool,
-    physical: bool
+    backwards: bool8,
+    physical: bool8
 ) -> |addresses|::NumberResult {
-    transition size > 0 && start_valid(address, size, physical) {
+    let condition: bool8 = size > 0 && start_valid(address, size, physical);
+    transition condition {
         true -> bounded(address, size, count, backwards, physical),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine bounded(
         address: u64,
         size: u64,
         count: u64,
-        backwards: bool,
-        physical: bool
+        backwards: bool8,
+        physical: bool8
     ) -> |addresses|::NumberResult {
         let scaled: |addresses|::NumberResult = checked_mul_page_size(count, size, |addresses|::INTEGER_MAX);
         transition scaled {
@@ -159,11 +181,12 @@ public machine arithmetic(
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine calculate(
         address: u64,
         bytes: u64,
-        backwards: bool,
-        physical: bool
+        backwards: bool8,
+        physical: bool8
     ) -> |addresses|::NumberResult {
         let va: |addresses|::NumberResult = |addresses|::virtual_add(address, bytes);
         let vs: |addresses|::NumberResult = |addresses|::virtual_sub(address, bytes);
@@ -174,20 +197,22 @@ public machine arithmetic(
             _ -> virtual_result(va, vs, backwards)
         }
     }
+
     machine physical_result(
         add: |addresses|::NumberResult,
         sub: |addresses|::NumberResult,
-        backwards: bool
+        backwards: bool8
     ) -> |addresses|::NumberResult {
         transition backwards {
             true -> (sub),
             _ -> (add)
         }
     }
+
     machine virtual_result(
         add: |addresses|::NumberResult,
         sub: |addresses|::NumberResult,
-        backwards: bool
+        backwards: bool8
     ) -> |addresses|::NumberResult {
         transition backwards {
             true -> (sub),
@@ -195,21 +220,24 @@ public machine arithmetic(
         }
     }
 }
+
 public machine step(
     address: u64,
     size: u64,
     count: u64,
-    backwards: bool
+    backwards: bool8
 ) -> |addresses|::NumberResult {
-    transition size > 0 && start_valid(address, size, false) {
+    let condition: bool8 = size > 0 && start_valid(address, size, false);
+    transition condition {
         true -> bounded(address, size, count, backwards),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine bounded(
         address: u64,
         size: u64,
         count: u64,
-        backwards: bool
+        backwards: bool8
     ) -> |addresses|::NumberResult {
         let scaled: |addresses|::NumberResult = checked_mul_page_size(count, size, |addresses|::INTEGER_MAX);
         transition scaled {
@@ -217,38 +245,44 @@ public machine step(
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine calculate(
         address: u64,
         count: u64,
-        backwards: bool
+        backwards: bool8
     ) -> |addresses|::NumberResult {
         let result: |addresses|::NumberResult = |addresses|::virtual_step(address, count, backwards);
         result
     }
 }
+
 // Raw numeric difference, matching Page subtraction. Step distance across
 // canonical virtual addresses is separate (`addresses::virtual_steps_between`).
 public machine difference(
     end: u64,
     start: u64,
     size: u64,
-    physical: bool
+    physical: bool8
 ) -> |addresses|::NumberResult {
-    transition size > 0 && start_valid(start, size, physical) && start_valid(end, size, physical) && end >= start {
+    let condition: bool8 = size > 0 && start_valid(start, size, physical) && start_valid(end, size, physical) && end >= start;
+    transition condition {
         true -> (|addresses|::NumberResult::Value { value: (end - start) / size }),
         _ -> (|addresses|::NumberResult::Rejected)
     }
 }
+
 public machine steps_between(
     start: u64,
     end: u64,
     size: u64
 ) -> |addresses|::NumberResult {
     let bytes: |addresses|::NumberResult = |addresses|::virtual_steps_between(start, end);
-    transition size > 0 && start_valid(start, size, false) && start_valid(end, size, false) {
+    let condition: bool8 = size > 0 && start_valid(start, size, false) && start_valid(end, size, false);
+    transition condition {
         true -> divide(bytes, size),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine divide(
         bytes: |addresses|::NumberResult,
         size: u64
@@ -258,6 +292,7 @@ public machine steps_between(
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine quotient(
         bytes: u64,
         size: u64
@@ -268,11 +303,12 @@ public machine steps_between(
         }
     }
 }
+
 public machine step_overflowing(
     original: u64,
     size: u64,
     count: u64,
-    backwards: bool
+    backwards: bool8
 ) -> |addresses|::OverflowingStep {
     let result: |addresses|::NumberResult = step(original, size, count, backwards);
     transition result {
@@ -280,57 +316,63 @@ public machine step_overflowing(
         _ -> (|addresses|::OverflowingStep { value: original, overflow: true })
     }
 }
+
 // Range construction fails early when iteration would cross the canonical gap.
 // It retains ordinary raw-arithmetic range behavior for each accepted interval.
 public machine range_count(
     start: u64,
     end: u64,
     size: u64,
-    inclusive: bool,
-    physical: bool
+    inclusive: bool8,
+    physical: bool8
 ) -> |addresses|::NumberResult {
-    transition size > 0 && start_valid(start, size, physical) && start_valid(end, size, physical) {
+    let condition: bool8 = size > 0 && start_valid(start, size, physical) && start_valid(end, size, physical);
+    transition condition {
         true -> order(start, end, size, inclusive, physical),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine order(
         start: u64,
         end: u64,
         size: u64,
-        inclusive: bool,
-        physical: bool
+        inclusive: bool8,
+        physical: bool8
     ) -> |addresses|::NumberResult {
         transition start > end || (!inclusive && start == end) {
             true -> (|addresses|::NumberResult::Value { value: 0 }),
             _ -> same_half(start, end, size, inclusive, physical)
         }
     }
+
     machine same_half(
         start: u64,
         end: u64,
         size: u64,
-        inclusive: bool,
-        physical: bool
+        inclusive: bool8,
+        physical: bool8
     ) -> |addresses|::NumberResult {
         transition physical || end <= |addresses|::VIRTUAL_LOW_MAX || start >= |addresses|::VIRTUAL_HIGH_MIN {
             true -> count(start, end, size, inclusive),
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine count(
         start: u64,
         end: u64,
         size: u64,
-        inclusive: bool
+        inclusive: bool8
     ) -> |addresses|::NumberResult {
         transition size > 0 && end >= start {
             true -> finish((end - start) / size, inclusive),
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine finish(
         count: u64,
-        inclusive: bool
+        inclusive: bool8
     ) -> |addresses|::NumberResult {
         let included: |addresses|::NumberResult = |addresses|::checked_add(count, 1);
         transition inclusive {
@@ -339,18 +381,20 @@ public machine range_count(
         }
     }
 }
+
 public machine range_bytes(
     start: u64,
     end: u64,
     size: u64,
-    inclusive: bool,
-    physical: bool
+    inclusive: bool8,
+    physical: bool8
 ) -> |addresses|::NumberResult {
     let count: |addresses|::NumberResult = range_count(start, end, size, inclusive, physical);
     transition count {
         |addresses|::NumberResult::Value { value } -> multiply(value, size),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine multiply(
         count: u64,
         size: u64
@@ -358,28 +402,30 @@ public machine range_bytes(
         checked_mul_page_size(count, size, |addresses|::INTEGER_MAX)
     }
 }
+
 // A bounded pure substitute for next/nth and reverse iteration. The caller owns
 // its numeric index; an exhausted/invalid selection returns Rejected, never a pointer.
 public machine range_at(
     start: u64,
     end: u64,
     size: u64,
-    inclusive: bool,
-    physical: bool,
+    inclusive: bool8,
+    physical: bool8,
     index: u64,
-    reverse: bool
+    reverse: bool8
 ) -> |addresses|::NumberResult {
     let count: |addresses|::NumberResult = range_count(start, end, size, inclusive, physical);
     transition count {
         |addresses|::NumberResult::Value { value } -> bounded(start, size, physical, index, reverse, value),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine bounded(
         start: u64,
         size: u64,
-        physical: bool,
+        physical: bool8,
         index: u64,
-        reverse: bool,
+        reverse: bool8,
         count: u64
     ) -> |addresses|::NumberResult {
         transition index < count && count > 0 {
@@ -387,12 +433,13 @@ public machine range_at(
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine choose(
         start: u64,
         size: u64,
-        physical: bool,
+        physical: bool8,
         index: u64,
-        reverse: bool,
+        reverse: bool8,
         count: u64
     ) -> |addresses|::NumberResult {
         transition index < count && count > 0 {
@@ -400,26 +447,28 @@ public machine range_at(
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine remaining(
         start: u64,
         size: u64,
-        physical: bool,
+        physical: bool8,
         index: u64,
         remaining: u64,
-        reverse: bool
+        reverse: bool8
     ) -> |addresses|::NumberResult {
         transition remaining > 0 {
             true -> calculate(start, size, physical, index, remaining - 1, reverse),
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
+
     machine calculate(
         start: u64,
         size: u64,
-        physical: bool,
+        physical: bool8,
         front: u64,
         back: u64,
-        reverse: bool
+        reverse: bool8
     ) -> |addresses|::NumberResult {
         let forward: |addresses|::NumberResult = arithmetic(start, size, front, false, physical);
         let backward: |addresses|::NumberResult = arithmetic(start, size, back, false, physical);

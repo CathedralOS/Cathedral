@@ -22,14 +22,14 @@ public machine probe(
     mutable ticks: [u64; 8];
     let read: u64 = |kernel|::Kernel::clock_read(g, |kernel|::Kernel::clock(g), @mutable ticks);
     let xid: u32 = ((ticks[0] & 0xffffffff) as u32) ^ 0x43617468;
-    transition {
+    let outcome: u64 = match {
         read != 0 || mac != 0x525400123456 -> 3,
         !(blocks? acquire(g, h, mac, xid, @mutable lease)) -> 22,
         lease.address != LOCAL || lease.server != ROUTER || (lease.router != 0 && lease.router != ROUTER) -> 23,
         _ -> {
             _ = |log|::write_line(g, "VirtIO-net DHCP lease confirmed\n");
             |arp|::who_has(@mutable f, mac, lease.address, ROUTER);
-            transition {
+            match {
                 !(blocks? |driver|::send(g, h, @f)) -> 4,
                 _ -> {
                     _ = |log|::write_line(g, "VirtIO-net ARP request sent\n");
@@ -37,8 +37,10 @@ public machine probe(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine wait_for_router(
     g: @|kernel|::Gate,
     h: u64,
@@ -49,7 +51,7 @@ machine wait_for_router(
     blocks?
     terminates by (i, 20000u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    let outcome: u64 = match {
         i >= 20000 -> 5,
         (blocks? |driver|::poll(g, h, f)) && |arp|::answer(f, mac, LOCAL, ROUTER) != 0 -> {
             _ = |log|::write_line(g, "VirtIO-net ARP gateway reply matched\n");
@@ -63,14 +65,16 @@ machine wait_for_router(
                 token: (ticks[0] & 0xffffffff) as u32
             };
             |icmp|::request(f, e);
-            transition {
+            match {
                 !(blocks? |driver|::send(g, h, f)) -> 24,
                 _ -> blocks? echo(g, h, e, f, 20000)
             }
         },
         _ -> blocks? wait_for_router(g, h, mac, f, i + 1)
-    }
+    };
+    outcome
 }
+
 machine echo(
     g: @|kernel|::Gate,
     h: u64,
@@ -81,32 +85,34 @@ machine echo(
     blocks?
     terminates by fuel
 {
-    transition {
+    let outcome: u64 = match {
         fuel == 0 -> 25,
         (blocks? |driver|::poll(g, h, f)) && |icmp|::reply(f, e) -> {
             _ = |log|::write_line(g, "VirtIO-net ICMP echo matched\n");
             0
         },
         _ -> blocks? echo(g, h, e, f, fuel - 1)
-    }
+    };
+    outcome
 }
+
 machine acquire(
     g: @|kernel|::Gate,
     h: u64,
     mac: u64,
     xid: u32,
     lease: @mutable |dhcp|::Lease
-) -> bool
+) -> bool8
     blocks?
 {
     mutable f: |ethernet|::Frame;
     let empty: |dhcp|::Lease;
     mutable offer: |dhcp|::Lease;
-    transition {
+    let outcome: bool8 = match {
         !|dhcp|::solicit(@mutable f, mac, xid, @empty) || !(blocks? |driver|::send(g, h, @f)) -> false,
         _ -> {
             _ = |log|::write_line(g, "VirtIO-net DHCP discovery sent\n");
-            transition {
+            match {
                 !(blocks? wait_lease(g, h, mac, xid, @empty, @mutable offer, @mutable f, 20000)) -> false,
                 offer.address != LOCAL || offer.server != ROUTER -> false,
                 _ -> {
@@ -124,8 +130,10 @@ machine acquire(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine wait_lease(
     g: @|kernel|::Gate,
     h: u64,
@@ -135,13 +143,14 @@ machine wait_lease(
     lease: @mutable |dhcp|::Lease,
     f: @mutable |ethernet|::Frame,
     fuel: u64
-) -> bool
+) -> bool8
     blocks?
     terminates by fuel
 {
-    transition {
+    let outcome: bool8 = match {
         fuel == 0 -> false,
         (blocks? |driver|::poll(g, h, f)) && |dhcp|::reply(f, mac, xid, offer, lease) -> true,
         _ -> blocks? wait_lease(g, h, mac, xid, offer, lease, f, fuel - 1)
-    }
+    };
+    outcome
 }

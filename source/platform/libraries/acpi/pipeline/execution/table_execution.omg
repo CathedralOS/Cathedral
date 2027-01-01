@@ -46,7 +46,7 @@ machine run(
         budget,
         @mutable runtime
     );
-    transition started == |exec|::ExecutionOutcome::Success {
+    let outcome: |engine|::ExecutionResult = match started == |exec|::ExecutionOutcome::Success {
         false -> |engine|::admission_result(started, @runtime),
         true -> {
             runtime.table_service = state.initialized_for_width && !state.device_initialization_started;
@@ -69,8 +69,10 @@ machine run(
             };
             result
         }
-    }
+    };
+    outcome
 }
+
 machine drive(
     state: @mutable |program|::Program,
     runtime: @mutable |runtime_model|::Runtime,
@@ -84,12 +86,12 @@ machine drive(
     let before: u64 = runtime.steps;
     _ = |engine|::execution_run_scan(@state.source, @mutable state.store, @state.definitions.entries, runtime, 0, remaining);
     let request: |runtime_model|::TableRequest = runtime.table_request;
-    transition {
+    match {
         runtime.outcome == |exec|::ExecutionOutcome::UnresolvedRegion && snapshot.length > 0 && runtime.steps > before && runtime.steps - before <= remaining -> {
             let left: u64 = remaining - (runtime.steps - before);
             let resumed: |exec|::ExecutionOutcome = |table_field_resume|::resume(@state.source, @mutable state.store, runtime, snapshot, range);
             runtime.outcome = resumed;
-            transition resumed == |exec|::ExecutionOutcome::Success {
+            match resumed == |exec|::ExecutionOutcome::Success {
                 true -> drive(state, runtime, left, child_fault, snapshot, range),
                 false -> {}
             }
@@ -97,7 +99,7 @@ machine drive(
         request in |runtime_model|::TableRequest::None -> {},
         _ -> {
             runtime.table_request = |runtime_model|::TableRequest::None;
-            transition runtime.steps > before && runtime.steps - before < remaining {
+            match runtime.steps > before && runtime.steps - before < remaining {
                 false -> {
                     runtime.outcome = |exec|::ExecutionOutcome::WorkLimit;
                 },
@@ -111,7 +113,7 @@ machine drive(
                             install(state, runtime, @image.bytes, image.length, target, fuel, placement, child_fault)
                     };
                     let after: u64 = runtime.steps;
-                    transition {
+                    match {
                         runtime.outcome != |exec|::ExecutionOutcome::Success -> {},
                         after < prior || after - prior > fuel -> {
                             runtime.outcome = |exec|::ExecutionOutcome::InvalidState;
@@ -124,17 +126,20 @@ machine drive(
                 }
             }
         }
-    }
+    };
 }
+
 machine complete_missing(
     runtime: @mutable |runtime_model|::Runtime
 ) -> |exec|::ExecutionOutcome {
     let count: u64 = runtime.count;
-    match count > 0 && count <= 4 {
+    let outcome: |exec|::ExecutionOutcome = match count > 0 && count <= 4 {
         true -> |operands|::contribute_integer(@mutable runtime.frames[count - 1], 0),
         false -> |exec|::ExecutionOutcome::InvalidState
-    }
+    };
+    outcome
 }
+
 machine install(
     state: @mutable |program|::Program,
     runtime: @mutable |runtime_model|::Runtime,
@@ -153,6 +158,7 @@ machine install(
         _ -> stage(state, runtime, base, target, bytes, length, fuel, placement, child_fault)
     }
 }
+
 machine stage(
     state: @mutable |program|::Program,
     runtime: @mutable |runtime_model|::Runtime,
@@ -178,7 +184,7 @@ machine stage(
         false -> |init|::result(root.outcome, |exec|::ExecutionOutcome::Success, 0, 0)
     };
     runtime.steps = runtime.steps +% loaded.steps;
-    transition loaded.outcome {
+    let dispatch_result: |exec|::ExecutionOutcome = match loaded.outcome {
         |init|::InitializationOutcome::ExecutionFailure { reason } -> {
             $child_fault = loaded;
             reason
@@ -194,8 +200,10 @@ machine stage(
             };
             status
         }
-    }
+    };
+    dispatch_result
 }
+
 machine complete_install(
     original: @|model|::Namespace,
     staged: @mutable |program|::Program,
@@ -206,11 +214,11 @@ machine complete_install(
 ) -> |exec|::ExecutionOutcome {
     let permanent: u64 = staged.store.space.count;
     let count: u64 = runtime.count;
-    transition {
+    let outcome: |exec|::ExecutionOutcome = match {
         permanent < base || count == 0 || count > 4 -> |exec|::ExecutionOutcome::InvalidState,
         _ -> {
             let restored: |exec|::ExecutionOutcome = restore(original, @mutable staged.store.space, base);
-            transition restored == |exec|::ExecutionOutcome::Success {
+            match restored == |exec|::ExecutionOutcome::Success {
                 false -> restored,
                 true -> {
                     let stored: |exec|::ExecutionOutcome = bind_parameter(staged, runtime.frames[count - 1], parameter);
@@ -218,7 +226,7 @@ machine complete_install(
                         true -> assign(staged, runtime, count - 1, target),
                         false -> stored
                     };
-                    transition status == |exec|::ExecutionOutcome::Success {
+                    match status == |exec|::ExecutionOutcome::Success {
                         false -> status,
                         true -> {
                             runtime.length = staged.length;
@@ -229,18 +237,20 @@ machine complete_install(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine bind_parameter(
     state: @mutable |program|::Program,
     caller: |exec|::Frame,
     parameter: |table_placement|::Parameter
 ) -> |exec|::ExecutionOutcome {
-    transition parameter {
+    let dispatch_result: |exec|::ExecutionOutcome = match parameter {
         |table_placement|::Parameter::None -> |exec|::ExecutionOutcome::Success,
         |table_placement|::Parameter::Store { path, data } -> {
             let found: |model|::Lookup = |namespace|::get(state.store.space, path);
-            transition found.outcome == |model|::Outcome::Success {
+            match found.outcome == |model|::Outcome::Success {
                 false -> |execution_names|::declaration_outcome(found.outcome),
                 true -> {
                     // Use the ordinary named Store conversions and discard its expression result.
@@ -256,8 +266,10 @@ machine bind_parameter(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine assign(
     staged: @mutable |program|::Program,
     runtime: @mutable |runtime_model|::Runtime,
@@ -269,15 +281,17 @@ machine assign(
     let ones: u64 = |integers|::integer_mask(staged.initial_size);
     mutable frame: |exec|::Frame = runtime.frames[index];
     let wrote: |exec|::ExecutionOutcome = |targets|::store_target(@staged.source, @mutable staged.store, @mutable frame, target, ones);
-    transition wrote == |exec|::ExecutionOutcome::Success {
+    let outcome: |exec|::ExecutionOutcome = match wrote == |exec|::ExecutionOutcome::Success {
         false -> wrote,
         true -> {
             let result: |exec|::ExecutionOutcome = |operands|::contribute_integer(@mutable frame, ones);
             runtime.frames[index] = frame;
             result
         }
-    }
+    };
+    outcome
 }
+
 machine restore(
     original: @|model|::Namespace,
     updated: @mutable |model|::Namespace,
@@ -286,13 +300,13 @@ machine restore(
     terminates by (at, 32) -> |nat|::Nat::BoundedDistance
 {
     let dest: u64 = updated.count;
-    transition {
+    let dispatch_result: |exec|::ExecutionOutcome = match {
         at == original.count -> |exec|::ExecutionOutcome::Success,
         at >= 32 || dest >= 32 -> |exec|::ExecutionOutcome::Capacity,
         _ -> {
             let entry: |model|::Entry = original.entries[at];
             let found: |model|::Lookup = |namespace|::locate($updated, entry.path);
-            transition found.outcome {
+            match found.outcome {
                 |model|::Outcome::Success -> |exec|::ExecutionOutcome::InvalidTarget,
                 |model|::Outcome::MissingLevel -> {
                     updated.entries[dest] = entry;
@@ -302,8 +316,10 @@ machine restore(
                 _ -> |execution_names|::declaration_outcome(found.outcome)
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine relocate_frames(
     runtime: @mutable |runtime_model|::Runtime,
     added: u64,
@@ -312,7 +328,7 @@ machine relocate_frames(
     requires at <= 4
     terminates by 4 - at
 {
-    transition at < runtime.count && at < 4 {
+    match at < runtime.count && at < 4 {
         true -> {
             runtime.frames[at].source_length = runtime.length;
             runtime.frames[at].namespace_base = runtime.frames[at].namespace_base +% added;
@@ -320,5 +336,5 @@ machine relocate_frames(
             relocate_frames(runtime, added, at + 1)
         },
         false -> {}
-    }
+    };
 }

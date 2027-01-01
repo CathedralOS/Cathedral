@@ -18,13 +18,13 @@ public data State {
     tables: |provider_tables|::Images;
     descriptors: [u8; 65536];
     current: |maps|::Metadata;
-    issued: bool;
+    issued: bool8;
     phase: Phase;
 }
 
 machine available(
     state: @State
-) -> bool {
+) -> bool8 {
     !(state.phase in Phase::Exited) && state.image.raw != 0 && |provider_tables|::ready(@state.tables)
 }
 
@@ -35,9 +35,9 @@ public machine replace_map(
     bytes: @[u8],
     stride: u64,
     version: u32
-) -> bool {
+) -> bool8 {
     let key: u64 = state.current.key;
-    transition {
+    let outcome: bool8 = match {
         state.phase in Phase::Exited || key == 0xffffffffffffffff || bytes.length == 0 || bytes.length > 65536 -> false,
         _ -> {
             let next: |maps|::Metadata = |maps|::Metadata {
@@ -46,7 +46,7 @@ public machine replace_map(
                 version: version,
                 key: key + 1
             };
-            transition |maps|::inspect(next) {
+            match |maps|::inspect(next) {
                 |maps|::Shape::Valid { .. } -> {
                     transfer(bytes, @mutable state.descriptors[..], 0);
                     state.current = next;
@@ -56,7 +56,8 @@ public machine replace_map(
                 _ -> false
             }
         }
-    }
+    };
+    outcome
 }
 
 public data Read [copy] {
@@ -71,7 +72,7 @@ public machine get_memory_map(
 ) -> Read {
     let meta: |maps|::Metadata = state.current;
     let size: u64 = meta.size;
-    transition {
+    let outcome: Read = match {
         !available(state) || meta.key == 0 || size == 0 || size > 65536 -> Read::Unavailable,
         !(|maps|::inspect(meta) in |maps|::Shape::Valid) -> Read::Unavailable,
         output.length < size -> Read::TooSmall { status: |status|::STATUS_BUFFER_TOO_SMALL, required: size },
@@ -80,7 +81,8 @@ public machine get_memory_map(
             state.issued = true;
             Read::Snapshot { meta: meta }
         }
-    }
+    };
+    outcome
 }
 
 public data Exit [copy] {
@@ -94,11 +96,11 @@ public machine exit_boot_services(
     image: |scalars|::Handle,
     key: u64
 ) -> Exit {
-    transition {
+    let outcome: Exit = match {
         state.phase in Phase::Exited -> Exit::Unavailable,
         _ -> {
             state.phase = Phase::ExitRetry;
-            transition {
+            match {
                 !available(state) -> Exit::Unavailable,
                 image.raw == 0 || image.raw != state.image.raw || key == 0 || key != state.current.key || !state.issued ->
                     Exit::Retry { status: |status|::STATUS_INVALID_PARAMETER },
@@ -110,7 +112,8 @@ public machine exit_boot_services(
                 }
             }
         }
-    }
+    };
+    outcome
 }
 
 machine transfer(
@@ -121,11 +124,11 @@ machine transfer(
     requires at <= source.length && source.length <= output.length
     terminates by source.length - at
 {
-    transition at < source.length {
+    match at < source.length {
         true -> {
             output[at] = source[at];
             transfer(source, output, at + 1)
         },
         false -> {}
-    }
+    };
 }

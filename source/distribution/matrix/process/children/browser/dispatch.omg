@@ -20,7 +20,7 @@ use browser/review.omg;
 
 public machine handles(
     op: u64
-) -> bool {
+) -> bool8 {
     op == |browser|::OPEN_FILES || |browser|::handles(op) || |review|::handles(op)
 }
 
@@ -37,7 +37,7 @@ public machine request(
     blocks?
     terminates?
 {
-    transition {
+    let dispatch_result: |present_submission|::Submission = match {
         |review|::handles(words[0]) -> blocks? |review|::request(gate, context, now, slot, incarnation, words),
         words[0] == |browser|::OPEN_FILES -> blocks? open(gate, context, now, slot, incarnation, words),
         !|authority|::browser_bound(context, slot, incarnation) -> denied(),
@@ -47,14 +47,15 @@ public machine request(
             denied(),
         // Resolve the current directory before accepting a stored selection.
         words[0] == |browser|::LIST || words[0] == |browser|::REQUEST -> {
-            let ready: bool = blocks? |catalogue|::list(gate, context, now);
-            transition ready {
+            let ready: bool8 = blocks? |catalogue|::list(gate, context, now);
+            match ready {
                 true -> serve(gate, context, slot, incarnation, words),
                 false -> denied()
             }
         },
         _ -> serve(gate, context, slot, incarnation, words)
-    }
+    };
+    dispatch_result
 }
 
 machine open(
@@ -70,8 +71,8 @@ machine open(
     blocks?
     terminates?
 {
-    let chrome: bool = |workspace|::chrome(context, slot, incarnation) && |layout|::allowed(@context.world, slot, incarnation, words[1]);
-    transition {
+    let chrome: bool8 = |workspace|::chrome(context, slot, incarnation) && |layout|::allowed(@context.world, slot, incarnation, words[1]);
+    let outcome: |present_submission|::Submission = match {
         !chrome || !|geometry|::zeros_from(words, 2) -> denied(),
         context.browser_grant.incarnation != 0 -> existing(context, incarnation),
         _ -> {
@@ -82,12 +83,13 @@ machine open(
             let program: u64 = blocks? |listing|::find_path(gate, context, now, root, @path);
             let mask: u64 = |services|::SLOT_IMPORTS & ~|services|::INTERACTION;
             let purpose: |files|::Purpose = |files|::Purpose { assign: true, delegated: false, question: 0, revision: 0 };
-            transition program != 0 {
+            match program != 0 {
                 true -> (|launch|::begin(gate, context, slot, incarnation, [|desktop|::LAUNCH, program, mask, 0, 0, 0, 0, 0], purpose)),
                 false -> denied()
             }
         }
-    }
+    };
+    outcome
 }
 
 machine existing(
@@ -96,15 +98,16 @@ machine existing(
 ) -> |present_submission|::Submission {
     let grant: |files|::Grant = context.browser_grant;
     let entry: |instances|::Entry = |instances|::entry(@context.catalogue, grant.slot -| 1);
-    transition entry {
+    let outcome: |present_submission|::Submission = match entry {
         |instances|::Entry::Present { ticket, program, selected } -> {
-            transition grant.slot <= 4 && program == grant.program && |authority|::browser_bound(context, grant.slot, grant.incarnation) {
+            match grant.slot <= 4 && program == grant.program && |authority|::browser_bound(context, grant.slot, grant.incarnation) {
                 true -> (|workspace|::select(context, 0, incarnation, [|desktop|::SELECT_APP, ticket, 0, 0, 0, 0, 0, 0])),
                 false -> denied()
             }
         },
         _ -> denied()
-    }
+    };
+    outcome
 }
 
 machine serve(
@@ -119,7 +122,7 @@ machine serve(
 {
     let reply: [u64; 8] = |browser|::serve(@mutable context.browser_session, words, |kernel|::DENIED);
     let item: |browser|::Entry = |browser|::find(@context.browser_session.catalogue, words[3]);
-    transition {
+    let outcome: |present_submission|::Submission = match {
         words[0] == |browser|::WITHDRAW && reply[0] == 0 -> {
             |review|::withdraw(context, slot, incarnation, words[1]);
             |present_submission|::Submission::Answer { words: reply }
@@ -148,7 +151,7 @@ machine serve(
                 [|desktop|::LAUNCH, intent.id, 0, 0, 0, 0, 0, 0],
                 purpose
             );
-            transition result {
+            match result {
                 |present_submission|::Submission::Pending -> (|present_submission|::Submission::Pending),
                 |present_submission|::Submission::Answer -> {
                     |browser|::finish(@mutable context.browser_session, false);
@@ -156,7 +159,8 @@ machine serve(
                 }
             }
         }
-    }
+    };
+    outcome
 }
 
 machine denied(

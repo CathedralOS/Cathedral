@@ -5,25 +5,45 @@ use {cathedral_kernel_contracts}/user.omg;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 
-machine write_byte(gate: @|kernel|::Gate, command: u64, byte: u64) -> u64
-requires command <= 1u64 && byte <= 255u64
-reaches none blocks? {
+machine write_byte(
+    gate: @|kernel|::Gate,
+    command: u64,
+    byte: u64
+) -> u64
+    requires command <= 1u64 && byte <= 255u64
+    reaches none
+    blocks?
+{
     blocks? attempt(gate, command, byte, 0u64)
 
-    machine attempt(gate: @|kernel|::Gate, command: u64, byte: u64, step: u64) -> u64
-    requires command <= 1u64 && byte <= 255u64 && step <= 1024u64
-    reaches none blocks?
-    terminates by step -> |nat|::Nat::IncreasingTo(1024u64) {
+    machine attempt(
+        gate: @|kernel|::Gate,
+        command: u64,
+        byte: u64,
+        step: u64
+    ) -> u64
+        requires command <= 1u64 && byte <= 255u64 && step <= 1024u64
+        reaches none
+        blocks?
+        terminates by step -> |nat|::Nat::IncreasingTo(1024u64)
+    {
         transition step < 1024u64 {
             true -> blocks? try_once(gate, command, byte, step),
             _ -> (|kernel|::IO_ERROR)
         }
     }
 
-    machine try_once(gate: @|kernel|::Gate, command: u64, byte: u64, step: u64) -> u64
-    requires command <= 1u64 && byte <= 255u64 && step < 1024u64
-    reaches none blocks?
-    terminates by step -> |nat|::Nat::IncreasingTo(1024u64) {
+    machine try_once(
+        gate: @|kernel|::Gate,
+        command: u64,
+        byte: u64,
+        step: u64
+    ) -> u64
+        requires command <= 1u64 && byte <= 255u64 && step < 1024u64
+        reaches none
+        blocks?
+        terminates by step -> |nat|::Nat::IncreasingTo(1024u64)
+    {
         let status: u64 = |kernel|::Kernel::keyboard_write(gate, command, byte);
         transition status == |kernel|::WOULD_BLOCK {
             true -> blocks? retry(gate, command, byte, step),
@@ -31,32 +51,62 @@ reaches none blocks? {
         }
     }
 
-    machine retry(gate: @|kernel|::Gate, command: u64, byte: u64, step: u64) -> u64
-    requires command <= 1u64 && byte <= 255u64 && step < 1024u64
-    reaches none blocks?
-    terminates by step -> |nat|::Nat::IncreasingTo(1024u64) {
+    machine retry(
+        gate: @|kernel|::Gate,
+        command: u64,
+        byte: u64,
+        step: u64
+    ) -> u64
+        requires command <= 1u64 && byte <= 255u64 && step < 1024u64
+        reaches none
+        blocks?
+        terminates by step -> |nat|::Nat::IncreasingTo(1024u64)
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
         blocks? attempt(gate, command, byte, step + 1u64)
     }
 }
 
-machine send_device(gate: @|kernel|::Gate, clock: u64, byte: u64) -> u64
-requires byte <= 255u64
-reaches none blocks? terminates? {
+machine send_device(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    byte: u64
+) -> u64
+    requires byte <= 255u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? retry(gate, clock, byte, 0u64)
 
-    machine retry(gate: @|kernel|::Gate, clock: u64, byte: u64, attempt: u64) -> u64
-    requires byte <= 255u64 && attempt <= 3u64
-    reaches none blocks? terminates? {
+    machine retry(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        byte: u64,
+        attempt: u64
+    ) -> u64
+        requires byte <= 255u64 && attempt <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition attempt < 3u64 {
             true -> blocks? send_once(gate, clock, byte, attempt),
             _ -> (|kernel|::IO_ERROR)
         }
     }
 
-    machine send_once(gate: @|kernel|::Gate, clock: u64, byte: u64, attempt: u64) -> u64
-    requires byte <= 255u64 && attempt < 3u64
-    reaches none blocks? terminates? {
+    machine send_once(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        byte: u64,
+        attempt: u64
+    ) -> u64
+        requires byte <= 255u64 && attempt < 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? write_byte(gate, 0u64, byte);
         transition status == 0u64 {
             true -> blocks? read_clock(gate, clock, byte, attempt),
@@ -64,19 +114,37 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine read_clock(gate: @|kernel|::Gate, clock: u64, byte: u64, attempt: u64) -> u64
-    requires byte <= 255u64 && attempt < 3u64
-    reaches none blocks? terminates? {
+    machine read_clock(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        byte: u64,
+        attempt: u64
+    ) -> u64
+        requires byte <= 255u64 && attempt < 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? wait_ack(gate, clock, byte, attempt, |time|::after(value, 50u64)),
             |time|::Tick::Failed { code } -> (code)
-        }
+        };
+        outcome
     }
 
-    machine wait_ack(gate: @|kernel|::Gate, clock: u64, byte: u64, attempt: u64, deadline: u64) -> u64
-    requires byte <= 255u64 && attempt < 3u64
-    reaches none blocks? terminates? {
+    machine wait_ack(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        byte: u64,
+        attempt: u64,
+        deadline: u64
+    ) -> u64
+        requires byte <= 255u64 && attempt < 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let word: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, deadline);
         transition {
             word >= |kernel|::ERROR_BASE -> (word),
@@ -93,15 +161,28 @@ data ModeResult [copy] {
     case Err(code: u64);
 }
 
-machine configure_keyboard(gate: @|kernel|::Gate, clock: u64) -> ModeResult
-reaches none blocks? terminates? {
+machine configure_keyboard(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> ModeResult
+    reaches none
+    blocks?
+    terminates?
+{
     let s1: u64 = blocks? write_byte(gate, 1u64, 0xadu64);
     transition s1 == 0u64 {
         true -> blocks? disable_aux(gate, clock),
         _ -> (ModeResult::Err { code: s1 })
     }
 
-    machine disable_aux(gate: @|kernel|::Gate, clock: u64) -> ModeResult reaches none blocks? terminates? {
+    machine disable_aux(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> ModeResult
+        reaches none
+        blocks?
+        terminates?
+    {
         let s2: u64 = blocks? write_byte(gate, 1u64, 0xa7u64);
         transition s2 == 0u64 {
             true -> blocks? drain(gate, clock, 0u64),
@@ -109,18 +190,32 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine drain(gate: @|kernel|::Gate, clock: u64, step: u64) -> ModeResult
-    requires step <= 65u64
-    reaches none blocks? terminates? {
+    machine drain(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        step: u64
+    ) -> ModeResult
+        requires step <= 65u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition step < 65u64 {
             true -> blocks? drain_one(gate, clock, step),
             _ -> blocks? ask_mode(gate, clock)
         }
     }
 
-    machine drain_one(gate: @|kernel|::Gate, clock: u64, step: u64) -> ModeResult
-    requires step < 65u64
-    reaches none blocks? terminates? {
+    machine drain_one(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        step: u64
+    ) -> ModeResult
+        requires step < 65u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let word: u64 = blocks? |kernel|::Kernel::keyboard_read(gate, 0u64);
         transition {
             word == |kernel|::WOULD_BLOCK -> blocks? ask_mode(gate, clock),
@@ -129,7 +224,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine ask_mode(gate: @|kernel|::Gate, clock: u64) -> ModeResult reaches none blocks? terminates? {
+    machine ask_mode(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> ModeResult
+        reaches none
+        blocks?
+        terminates?
+    {
         let s3: u64 = blocks? write_byte(gate, 1u64, 0x20u64);
         transition s3 == 0u64 {
             true -> blocks? read_mode(gate, clock),
@@ -137,15 +239,31 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine read_mode(gate: @|kernel|::Gate, clock: u64) -> ModeResult reaches none blocks? terminates? {
+    machine read_mode(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> ModeResult
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: ModeResult = match tick {
             |time|::Tick::Read { value } -> blocks? await_mode(gate, clock, |time|::after(value, 50u64)),
             |time|::Tick::Failed { code } -> (ModeResult::Err { code: code })
-        }
+        };
+        outcome
     }
 
-    machine await_mode(gate: @|kernel|::Gate, clock: u64, deadline: u64) -> ModeResult reaches none blocks? terminates? {
+    machine await_mode(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        deadline: u64
+    ) -> ModeResult
+        reaches none
+        blocks?
+        terminates?
+    {
         let mode: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, deadline);
         transition {
             mode >= |kernel|::ERROR_BASE -> (ModeResult::Err { code: mode }),
@@ -154,9 +272,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine write_mode(gate: @|kernel|::Gate, clock: u64, next_mode: u64) -> ModeResult
-    requires next_mode <= 255u64
-    reaches none blocks? terminates? {
+    machine write_mode(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        next_mode: u64
+    ) -> ModeResult
+        requires next_mode <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s4: u64 = blocks? write_byte(gate, 1u64, 0x60u64);
         transition s4 == 0u64 {
             true -> blocks? write_mode_val(gate, clock, next_mode),
@@ -164,9 +289,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine write_mode_val(gate: @|kernel|::Gate, clock: u64, next_mode: u64) -> ModeResult
-    requires next_mode <= 255u64
-    reaches none blocks? terminates? {
+    machine write_mode_val(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        next_mode: u64
+    ) -> ModeResult
+        requires next_mode <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s5: u64 = blocks? write_byte(gate, 0u64, next_mode);
         transition s5 == 0u64 {
             true -> blocks? enable_kbd(gate, clock, next_mode),
@@ -174,9 +306,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine enable_kbd(gate: @|kernel|::Gate, clock: u64, next_mode: u64) -> ModeResult
-    requires next_mode <= 255u64
-    reaches none blocks? terminates? {
+    machine enable_kbd(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        next_mode: u64
+    ) -> ModeResult
+        requires next_mode <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s6: u64 = blocks? write_byte(gate, 1u64, 0xaeu64);
         transition s6 == 0u64 {
             true -> blocks? stop_scan(gate, clock, next_mode),
@@ -184,9 +323,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine stop_scan(gate: @|kernel|::Gate, clock: u64, next_mode: u64) -> ModeResult
-    requires next_mode <= 255u64
-    reaches none blocks? terminates? {
+    machine stop_scan(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        next_mode: u64
+    ) -> ModeResult
+        requires next_mode <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s7: u64 = blocks? send_device(gate, clock, 0xf5u64);
         transition s7 == 0u64 {
             true -> blocks? select_set(gate, clock, next_mode),
@@ -194,9 +340,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine select_set(gate: @|kernel|::Gate, clock: u64, next_mode: u64) -> ModeResult
-    requires next_mode <= 255u64
-    reaches none blocks? terminates? {
+    machine select_set(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        next_mode: u64
+    ) -> ModeResult
+        requires next_mode <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s8: u64 = blocks? send_device(gate, clock, 0xf0u64);
         transition s8 == 0u64 {
             true -> blocks? select_set_2(gate, clock, next_mode),
@@ -204,9 +357,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine select_set_2(gate: @|kernel|::Gate, clock: u64, next_mode: u64) -> ModeResult
-    requires next_mode <= 255u64
-    reaches none blocks? terminates? {
+    machine select_set_2(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        next_mode: u64
+    ) -> ModeResult
+        requires next_mode <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s9: u64 = blocks? send_device(gate, clock, 2u64);
         transition s9 == 0u64 {
             true -> (ModeResult::Ok { mode: next_mode }),
@@ -215,8 +375,14 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine initialize(gate: @|kernel|::Gate, clock: u64) -> u64
-reaches none blocks? terminates? {
+public machine initialize(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let configured: ModeResult = blocks? configure_keyboard(gate, clock);
     transition configured {
         ModeResult::Ok { mode } -> blocks? send_device(gate, clock, 0xf4u64),
@@ -224,23 +390,46 @@ reaches none blocks? terminates? {
     }
 }
 
-machine send_aux_command(gate: @|kernel|::Gate, clock: u64, cmd: u64) -> u64
-requires cmd <= 255u64
-reaches none blocks? terminates? {
+machine send_aux_command(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    cmd: u64
+) -> u64
+    requires cmd <= 255u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? retry(gate, clock, cmd, 0u64)
 
-    machine retry(gate: @|kernel|::Gate, clock: u64, cmd: u64, attempt: u64) -> u64
-    requires cmd <= 255u64 && attempt <= 3u64
-    reaches none blocks? terminates? {
+    machine retry(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        cmd: u64,
+        attempt: u64
+    ) -> u64
+        requires cmd <= 255u64 && attempt <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition attempt < 3u64 {
             true -> blocks? prefix(gate, clock, cmd, attempt),
             _ -> (|kernel|::IO_ERROR)
         }
     }
 
-    machine prefix(gate: @|kernel|::Gate, clock: u64, cmd: u64, attempt: u64) -> u64
-    requires cmd <= 255u64 && attempt < 3u64
-    reaches none blocks? terminates? {
+    machine prefix(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        cmd: u64,
+        attempt: u64
+    ) -> u64
+        requires cmd <= 255u64 && attempt < 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s1: u64 = blocks? write_byte(gate, 1u64, 0xd4u64);
         transition s1 == 0u64 {
             true -> blocks? body(gate, clock, cmd, attempt),
@@ -248,9 +437,17 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine body(gate: @|kernel|::Gate, clock: u64, cmd: u64, attempt: u64) -> u64
-    requires cmd <= 255u64 && attempt < 3u64
-    reaches none blocks? terminates? {
+    machine body(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        cmd: u64,
+        attempt: u64
+    ) -> u64
+        requires cmd <= 255u64 && attempt < 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s2: u64 = blocks? write_byte(gate, 0u64, cmd);
         transition s2 == 0u64 {
             true -> blocks? read_clock(gate, clock, cmd, attempt),
@@ -258,19 +455,37 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine read_clock(gate: @|kernel|::Gate, clock: u64, cmd: u64, attempt: u64) -> u64
-    requires cmd <= 255u64 && attempt < 3u64
-    reaches none blocks? terminates? {
+    machine read_clock(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        cmd: u64,
+        attempt: u64
+    ) -> u64
+        requires cmd <= 255u64 && attempt < 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? wait_ack(gate, clock, cmd, attempt, |time|::after(value, 50u64)),
             |time|::Tick::Failed { code } -> (code)
-        }
+        };
+        outcome
     }
 
-    machine wait_ack(gate: @|kernel|::Gate, clock: u64, cmd: u64, attempt: u64, deadline: u64) -> u64
-    requires cmd <= 255u64 && attempt < 3u64
-    reaches none blocks? terminates? {
+    machine wait_ack(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        cmd: u64,
+        attempt: u64,
+        deadline: u64
+    ) -> u64
+        requires cmd <= 255u64 && attempt < 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let word: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, deadline);
         transition {
             word >= |kernel|::ERROR_BASE -> (word),
@@ -282,15 +497,29 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine initialize_mouse(gate: @|kernel|::Gate, clock: u64) -> u64
-reaches none blocks? terminates? {
+public machine initialize_mouse(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let configured: ModeResult = blocks? configure_keyboard(gate, clock);
     transition configured {
         ModeResult::Ok { mode } -> blocks? enable_aux(gate, clock, mode),
         ModeResult::Err { code } -> (code)
     }
 
-    machine enable_aux(gate: @|kernel|::Gate, clock: u64, mode: u64) -> u64 reaches none blocks? terminates? {
+    machine enable_aux(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s1: u64 = blocks? write_byte(gate, 1u64, 0xa8u64);
         transition s1 == 0u64 {
             true -> blocks? write_mode_cmd(gate, clock, ((mode & 255u64) | 0x41u64) & 0xcdu64),
@@ -298,9 +527,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine write_mode_cmd(gate: @|kernel|::Gate, clock: u64, aux_mode: u64) -> u64
-    requires aux_mode <= 255u64
-    reaches none blocks? terminates? {
+    machine write_mode_cmd(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        aux_mode: u64
+    ) -> u64
+        requires aux_mode <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s2: u64 = blocks? write_byte(gate, 1u64, 0x60u64);
         transition s2 == 0u64 {
             true -> blocks? write_mode_val(gate, clock, aux_mode),
@@ -308,9 +544,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine write_mode_val(gate: @|kernel|::Gate, clock: u64, aux_mode: u64) -> u64
-    requires aux_mode <= 255u64
-    reaches none blocks? terminates? {
+    machine write_mode_val(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        aux_mode: u64
+    ) -> u64
+        requires aux_mode <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s3: u64 = blocks? write_byte(gate, 0u64, aux_mode);
         transition s3 == 0u64 {
             true -> blocks? mouse_cmds(gate, clock),
@@ -318,24 +561,78 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine mouse_cmds(gate: @|kernel|::Gate, clock: u64) -> u64 reaches none blocks? terminates? {
+    machine mouse_cmds(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let c0: u64 = blocks? send_aux_command(gate, clock, 0xf5u64);
-        transition c0 == 0u64 { true -> blocks? cmd1(gate, clock), _ -> (c0) }
+        transition c0 == 0u64 {
+            true -> blocks? cmd1(gate, clock),
+            _ -> (c0)
+        }
     }
-    machine cmd1(gate: @|kernel|::Gate, clock: u64) -> u64 reaches none blocks? terminates? {
+
+    machine cmd1(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let c1: u64 = blocks? send_aux_command(gate, clock, 0xf6u64);
-        transition c1 == 0u64 { true -> blocks? cmd2(gate, clock), _ -> (c1) }
+        transition c1 == 0u64 {
+            true -> blocks? cmd2(gate, clock),
+            _ -> (c1)
+        }
     }
-    machine cmd2(gate: @|kernel|::Gate, clock: u64) -> u64 reaches none blocks? terminates? {
+
+    machine cmd2(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let c2: u64 = blocks? send_aux_command(gate, clock, 0xe6u64);
-        transition c2 == 0u64 { true -> blocks? cmd3(gate, clock), _ -> (c2) }
+        transition c2 == 0u64 {
+            true -> blocks? cmd3(gate, clock),
+            _ -> (c2)
+        }
     }
-    machine cmd3(gate: @|kernel|::Gate, clock: u64) -> u64 reaches none blocks? terminates? {
+
+    machine cmd3(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let c3: u64 = blocks? send_aux_command(gate, clock, 0xeau64);
-        transition c3 == 0u64 { true -> blocks? cmd4(gate, clock), _ -> (c3) }
+        transition c3 == 0u64 {
+            true -> blocks? cmd4(gate, clock),
+            _ -> (c3)
+        }
     }
-    machine cmd4(gate: @|kernel|::Gate, clock: u64) -> u64 reaches none blocks? terminates? {
+
+    machine cmd4(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let c4: u64 = blocks? send_aux_command(gate, clock, 0xf4u64);
-        transition c4 == 0u64 { true -> blocks? send_device(gate, clock, 0xf4u64), _ -> (c4) }
+        transition c4 == 0u64 {
+            true -> blocks? send_device(gate, clock, 0xf4u64),
+            _ -> (c4)
+        }
     }
 }

@@ -24,14 +24,14 @@ public data Peer {
     requests: |requests|::Window;
     fault: u64;
     frame: Frame;
-    has_frame: bool;
+    has_frame: bool8;
     grant: u64;
     grant_kind: u64;
     // Only the selected request may return a mutable backing read view.
     shared_reply_id: u64;
     grant_id: u64;
-    pipeline: bool;
-    partial: bool;
+    pipeline: bool8;
+    partial: bool8;
     partial_deadline: u64;
 }
 public data Frame [copy] {
@@ -69,11 +69,12 @@ public machine connect_start(
         _ -> blocks? fail(gate, peer, status)
     }
 }
+
 public machine answered(
     gate: @|kernel|::Gate,
     peer: @Peer,
     now: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -81,6 +82,7 @@ public machine answered(
     let status: u64 = blocks? |setup|::ready(gate, peer.receiver, |time|::after(now, 1u64));
     status == 0u64
 }
+
 public machine connect_resume(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -96,6 +98,7 @@ public machine connect_resume(
         _ -> blocks? fail(gate, peer, status)
     }
 }
+
 // Take ownership of both endpoints (closing them on failure). Caller passes a
 // zeroed Peer and must close it before reuse.
 public machine connect(
@@ -117,6 +120,7 @@ public machine connect(
         _ -> blocks? fail(gate, peer, status)
     }
 }
+
 // Connect requesting the v4 pipeline handshake; overlapping requests require
 // explicit provider acceptance.
 public machine connect_pipeline(
@@ -133,6 +137,7 @@ public machine connect_pipeline(
     peer.pipeline = true;
     blocks? connect(gate, peer, sender, receiver, deadline)
 }
+
 // Bind a peer directly to launch-established Matrix connector resources
 // retrieved via Kernel::matrix_connector without child-side allocation or IPC
 // handshake. Takes ownership of all six handles; closes them on invalid args.
@@ -145,7 +150,7 @@ public machine connect_installed(
     reader: u64,
     wait: u64,
     signal: u64,
-    pipeline: bool
+    pipeline: bool8
 ) -> u64
     reaches none
     blocks?
@@ -175,6 +180,7 @@ public machine connect_installed(
         _ -> blocks? fail(gate, peer, |kernel|::INVALID_ARGUMENT)
     }
 }
+
 // Pipelined send (at most two in flight). Backpressure sends nothing and late
 // requests are never retried; reply frame IDs match out-of-order completions.
 public data Submission {
@@ -182,6 +188,7 @@ public data Submission {
     case Backpressure;
     case Failed(code: u64);
 }
+
 public machine submit(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -194,6 +201,7 @@ public machine submit(
 {
     blocks? submit_bytes(gate, peer, payload, object, 64u64)
 }
+
 public machine submit_bytes(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -209,6 +217,7 @@ public machine submit_bytes(
     let status: u64 = blocks? begin_windowed(gate, peer, payload, object, bytes, true, false);
     submission(peer, status)
 }
+
 public machine submit_shared(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -222,6 +231,7 @@ public machine submit_shared(
     let status: u64 = blocks? begin_windowed(gate, peer, payload, reader, 64u64, true, true);
     submission(peer, status)
 }
+
 machine submission(
     peer: @Peer,
     status: u64
@@ -232,6 +242,7 @@ machine submission(
         _ -> (Submission::Failed { code: status })
     }
 }
+
 public machine begin(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -243,6 +254,7 @@ public machine begin(
 {
     blocks? begin_sized(gate, peer, payload, 0u64, 64u64)
 }
+
 // Send a request shorter than 64 bytes (for example, 6-word display commands).
 public machine begin_bytes(
     gate: @|kernel|::Gate,
@@ -257,6 +269,7 @@ public machine begin_bytes(
 {
     blocks? begin_sized(gate, peer, payload, 0u64, bytes)
 }
+
 // Send a request with a sealed object (caller keeps it until reply or close).
 // Any error after passing the reader closes the stream; never replays writes.
 public machine begin_object(
@@ -271,6 +284,7 @@ public machine begin_object(
 {
     blocks? begin_sized(gate, peer, payload, object, 64u64)
 }
+
 // Send a request shorter than 64 bytes with a sealed object.
 public machine begin_object_bytes(
     gate: @|kernel|::Gate,
@@ -286,6 +300,7 @@ public machine begin_object_bytes(
 {
     blocks? begin_sized(gate, peer, payload, object, bytes)
 }
+
 public machine begin_shared(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -298,6 +313,7 @@ public machine begin_shared(
 {
     blocks? begin_windowed(gate, peer, payload, reader, 64u64, false, true)
 }
+
 machine begin_sized(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -312,14 +328,15 @@ machine begin_sized(
 {
     blocks? begin_windowed(gate, peer, payload, object, bytes, false, false)
 }
+
 machine begin_windowed(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
     payload: @[u64; 8],
     object: u64,
     bytes: u64,
-    overlap: bool,
-    shared: bool
+    overlap: bool8,
+    shared: bool8
 ) -> u64
     requires bytes <= 64u64
     reaches none
@@ -331,32 +348,35 @@ machine begin_windowed(
         shared && object == 0u64 -> (|kernel|::INVALID_ARGUMENT),
         _ -> blocks? available(gate, peer, payload, object, bytes, overlap, shared)
     }
+
     machine available(
         gate: @|kernel|::Gate,
         peer: @mutable Peer,
         payload: @[u64; 8],
         object: u64,
         bytes: u64,
-        overlap: bool,
-        shared: bool
+        overlap: bool8,
+        shared: bool8
     ) -> u64
         requires bytes <= 64u64
         reaches none
         blocks?
         terminates?
     {
-        transition |requests|::full(@peer.requests) || ((!overlap || !peer.pipeline) && !|requests|::empty(@peer.requests)) {
+        let condition: bool8 = |requests|::full(@peer.requests) || ((!overlap || !peer.pipeline) && !|requests|::empty(@peer.requests));
+        transition condition {
             true -> (|kernel|::BUSY),
             _ -> blocks? identified(gate, peer, payload, object, bytes, shared)
         }
     }
+
     machine identified(
         gate: @|kernel|::Gate,
         peer: @mutable Peer,
         payload: @[u64; 8],
         object: u64,
         bytes: u64,
-        shared: bool
+        shared: bool8
     ) -> u64
         requires bytes <= 64u64
         reaches none
@@ -370,6 +390,7 @@ machine begin_windowed(
         }
     }
 }
+
 machine publish(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -377,7 +398,7 @@ machine publish(
     object: u64,
     bytes: u64,
     id: u64,
-    shared: bool
+    shared: bool8
 ) -> u64
     requires bytes <= 64u64
     reaches none
@@ -394,6 +415,7 @@ machine publish(
         _ -> blocks? send_failed(gate, peer, status)
     }
 }
+
 machine published(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -404,11 +426,12 @@ machine published(
     terminates?
 {
     peer.next_id = id;
-    let inserted: bool = |requests|::insert(@mutable peer.requests, id);
+    let inserted: bool8 = |requests|::insert(@mutable peer.requests, id);
     transition inserted {
         true -> blocks? signal(gate, peer),
         _ -> blocks? fail(gate, peer, |kernel|::IO_ERROR)
     }
+
     machine signal(
         gate: @|kernel|::Gate,
         peer: @mutable Peer
@@ -424,6 +447,7 @@ machine published(
         }
     }
 }
+
 machine send_failed(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -438,6 +462,7 @@ machine send_failed(
         _ -> blocks? fail(gate, peer, status)
     }
 }
+
 public machine poll(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,
@@ -451,6 +476,7 @@ public machine poll(
         true -> (Reply::Failed { code: peer.fault }),
         _ -> blocks? polled(gate, peer, now)
     }
+
     machine polled(
         gate: @|kernel|::Gate,
         peer: @mutable Peer,
@@ -469,6 +495,7 @@ public machine poll(
             Reply::Object { frame, object } -> acknowledged(gate, peer, Reply::Object { frame: frame, object: object })
         }
     }
+
     // Notify the peer that its reply slot is free even with no new request;
     // ignore notify errors so a final reply stays valid if the peer closed.
     machine acknowledged(
@@ -482,6 +509,7 @@ public machine poll(
             true -> signalled(gate, peer, reply),
             _ -> (reply)
         }
+
         machine signalled(
             gate: @|kernel|::Gate,
             peer: @Peer,
@@ -493,6 +521,7 @@ public machine poll(
             reply
         }
     }
+
     machine retired(
         gate: @|kernel|::Gate,
         peer: @mutable Peer,
@@ -506,6 +535,7 @@ public machine poll(
         Reply::Failed { code: code }
     }
 }
+
 // Wait for a wake hint or deadline. Always call poll afterward, even after
 // timeout or peer close, to collect any final reply.
 public machine wait(
@@ -522,11 +552,13 @@ public machine wait(
     interests[1] = peer.bell.wait;
     interests[2] = 0u64;
     interests[3] = peer.receiver;
-    transition peer.partial && |time|::reached(deadline, peer.partial_deadline) {
+    let condition: bool8 = peer.partial && |time|::reached(deadline, peer.partial_deadline);
+    transition condition {
         true -> blocks? |kernel|::Kernel::wait(gate, @interests, 2u64, peer.partial_deadline),
         _ -> blocks? |kernel|::Kernel::wait(gate, @interests, 2u64, deadline)
     }
 }
+
 public machine close(
     gate: @|kernel|::Gate,
     peer: @mutable Peer
@@ -537,6 +569,7 @@ public machine close(
 {
     blocks? fail(gate, peer, |kernel|::PEER_CLOSED)
 }
+
 machine fail(
     gate: @|kernel|::Gate,
     peer: @mutable Peer,

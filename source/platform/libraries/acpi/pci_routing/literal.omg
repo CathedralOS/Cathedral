@@ -17,14 +17,14 @@ public machine select(
 ) -> |model|::Selection {
     let entries: u64 = space.count;
     let objects: u64 = space.object_count;
-    transition {
+    let dispatch_result: |model|::Selection = match {
         entries > 32 || objects > 64 -> failure(|aml|::Outcome::InvalidState, |model|::Fault::Package, 0),
         pin >= 4 -> |selection|::invalid_table(),
         input.length == 0 -> failure(|aml|::Outcome::Truncated, |model|::Fault::Package, 0),
         input[0] != 0x12 -> failure(|aml|::Outcome::UnsupportedSyntax, |model|::Fault::Package, 0),
         _ -> {
             let outer: |aml|::Envelope = |bytes|::envelope_slice(input, input.length, 1);
-            transition {
+            match {
                 outer.outcome != |aml|::Outcome::Success -> failure(outer.outcome, |model|::Fault::Package, 0),
                 outer.end != input.length || outer.body >= input.length -> failure(|aml|::Outcome::BadEncoding, |model|::Fault::Package, 0),
                 _ -> {
@@ -33,7 +33,8 @@ public machine select(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine scan(
@@ -50,19 +51,19 @@ machine scan(
     requires index <= count
     terminates by count - index
 {
-    transition {
+    let dispatch_result: |model|::Selection = match {
         index == count && at == input.length -> prior,
         index == count -> failure(|aml|::Outcome::BadEncoding, |model|::Fault::Table, index),
         at >= input.length -> failure(|aml|::Outcome::Truncated, |model|::Fault::Package, index),
         input[at] != 0x12 -> failure(|aml|::Outcome::UnsupportedSyntax, |model|::Fault::Package, index),
         _ -> {
             let span: |aml|::Envelope = |bytes|::envelope_slice(input, input.length, at + 1);
-            transition {
+            match {
                 span.outcome != |aml|::Outcome::Success -> failure(span.outcome, |model|::Fault::Package, index),
                 span.end <= at || span.end > input.length -> failure(|aml|::Outcome::BadEncoding, |model|::Fault::Package, index),
                 _ -> {
                     let row: |routes|::RowRead = read_row(@input[at..span.end], space, scope);
-                    transition row.outcome == |aml|::Outcome::Success {
+                    match row.outcome == |aml|::Outcome::Success {
                         true ->
                             scan(input, space, scope, device, pin, span.end, index + 1, count, |selection|::first_match(row.route, device, pin, index, prior)),
                         false -> failure(row.outcome, row.fault, index)
@@ -70,7 +71,8 @@ machine scan(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine read_row(
@@ -78,7 +80,7 @@ machine read_row(
     space: @|aml|::Namespace,
     scope: |aml|::Path
 ) -> |routes|::RowRead {
-    transition input.length <= 1024 {
+    let dispatch_result: |routes|::RowRead = match input.length <= 1024 {
         true -> {
             mutable window: [u8; 1024];
             _ = copy(input, @mutable window, 0);
@@ -87,7 +89,7 @@ machine read_row(
             // in place, without copying a full namespace at every parse step.
             let span: |aml|::Envelope = |bytes|::envelope_slice(input, input.length, 1);
             let base: u64 = space.object_count;
-            transition {
+            match {
                 span.outcome != |aml|::Outcome::Success || span.end != input.length || span.body >= input.length || input[span.body] != 4 ->
                     bad_row(|aml|::Outcome::BadEncoding),
                 base > 59 -> bad_row(|aml|::Outcome::Capacity),
@@ -101,7 +103,7 @@ machine read_row(
                     };
                     store.space.object_count = base + 5;
                     let parsed: |aml|::Outcome = fields(@window, input.length, span.body + 1, scope, @mutable store.space, base, 0);
-                    transition parsed == |aml|::Outcome::Success {
+                    match parsed == |aml|::Outcome::Success {
                         true -> |routes|::decode_row(@store, base, 64),
                         false -> bad_row(parsed)
                     }
@@ -109,8 +111,10 @@ machine read_row(
             }
         },
         false -> bad_row(|aml|::Outcome::Capacity)
-    }
+    };
+    dispatch_result
 }
+
 machine fields(
     input: @[u8; 1024],
     end: u64,
@@ -123,7 +127,7 @@ machine fields(
     requires base <= 59 && index <= 4
     terminates by 4 - index
 {
-    transition {
+    let dispatch_result: |aml|::Outcome = match {
         index == 4 ->
             match at == end {
                 true -> |aml|::Outcome::Success,
@@ -132,7 +136,7 @@ machine fields(
         at >= end -> |aml|::Outcome::Truncated,
         _ -> {
             let atom: |aml|::ValueRead = |values|::atom(input, end, at, 0, scope, true);
-            transition {
+            match {
                 atom.outcome != |aml|::Outcome::Success -> atom.outcome,
                 atom.next <= at || atom.next > end -> |aml|::Outcome::BadEncoding,
                 _ -> {
@@ -149,24 +153,26 @@ machine fields(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine copy(
     input: @[u8],
     window: @mutable [u8; 1024],
     at: u64
-) -> bool
+) -> bool8
     requires at <= input.length && input.length <= 1024
     terminates by input.length - at
 {
-    transition at < input.length && at < 1024 {
+    let outcome: bool8 = match at < input.length && at < 1024 {
         true -> {
             window[at] = input[at];
             copy(input, window, at + 1)
         },
         false -> true
-    }
+    };
+    outcome
 }
 
 machine bad_row(

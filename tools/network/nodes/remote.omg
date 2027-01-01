@@ -1,9 +1,9 @@
 // Lab transport. The host supplies the peer certificate independently of
 // the route. OpenSSL handles mutual authentication and owns the socket.
 // A hard process lifetime also bounds a stalled handshake or partial frame.
-use {system}/arguments.omg as args;
-use {system}/console_process.omg as cp;
-use {system}/console.omg;
+use {system}/arguments/arguments.omg as args;
+use {system}/console_process/console_process.omg as cp;
+use {system}/console/console.omg;
 use {room}/routes.omg;
 use {frames}/frame.omg;
 use {net}/channel.omg;
@@ -11,26 +11,27 @@ use links.omg;
 use relay.omg;
 
 public machine start(
-    alice: bool
-) -> bool
+    alice: bool8
+) -> bool8
     blocks?
     terminates?
 {
     mutable address: [u8; 256];
-    transition |args|::ProcessArgumentReader::read_argument(2, @mutable address[..]) {
+    let outcome: bool8 = match |args|::ProcessArgumentReader::read_argument(2, @mutable address[..]) {
         |args|::ArgumentRead::Ok { length } ->
             match length > 0 && length <= 256 {
                 true -> blocks? open(alice, @address[0..length]),
                 false -> false
             },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine open(
-    alice: bool,
+    alice: bool8,
     address: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
@@ -90,18 +91,20 @@ machine open(
         true -> @client[..],
         false -> @server[..]
     };
-    transition blocks? |links|::spawn("/usr/bin/timeout", options) {
+    let outcome: bool8 = match blocks? |links|::spawn("/usr/bin/timeout", options) {
         |cp|::SpawnOutcome::Ok { child } -> {
-            let ok: bool = blocks? run(alice, @child);
+            let ok: bool8 = blocks? run(alice, @child);
             (blocks? |links|::finish(child)) && ok
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine run(
-    alice: bool,
+    alice: bool8,
     wire: @|cp|::SpawnedChild
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
@@ -109,10 +112,10 @@ machine run(
         true -> 1,
         false -> 3
     };
-    transition blocks? |links|::branch(depth) {
+    let outcome: bool8 = match blocks? |links|::branch(depth) {
         |cp|::SpawnOutcome::Ok { child } -> {
             mutable r: |routes|::Route;
-            let ok: bool = |routes|::replace(@mutable r, 1, 3, false, false, true) && (blocks? ready(wire)) && (blocks? turns(
+            let ok: bool8 = |routes|::replace(@mutable r, 1, 3, false, false, true) && (blocks? ready(wire)) && (blocks? turns(
                 @mutable r,
                 @child,
                 wire,
@@ -123,13 +126,14 @@ machine run(
             (blocks? |links|::finish(child)) && ok
         },
         _ -> false
-    }
+    };
+    outcome
 }
 
 // Prove both providers completed authentication before accepting a draft.
 machine ready(
     wire: @|cp|::SpawnedChild
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
@@ -145,9 +149,9 @@ machine turns(
     r: @mutable |routes|::Route,
     leaf: @|cp|::SpawnedChild,
     wire: @|cp|::SpawnedChild,
-    alice: bool,
-    outgoing: bool
-) -> bool
+    alice: bool8,
+    outgoing: bool8
+) -> bool8
     blocks?
     terminates?
 {
@@ -160,35 +164,37 @@ machine turns(
         false -> |routes|::ALICE
     };
     mutable f: |frame|::Frame;
-    let ok: bool = match outgoing {
+    let ok: bool8 = match outgoing {
         true -> blocks? compose(leaf, @mutable f),
         false -> blocks? |links|::receive(wire, @mutable f, 0)
     };
-    transition {
+    let outcome: bool8 = match {
         !ok -> false,
         f.bytes[0] == |frame|::END -> blocks? close(wire, outgoing),
         !|relay|::forward(r, from, to, @mutable f) -> false,
         outgoing -> {
             f.bytes[0] = |frame|::MESSAGE;
-            transition blocks? |links|::send(wire, @f, 0) {
+            match blocks? |links|::send(wire, @f, 0) {
                 true -> blocks? turns(r, leaf, wire, alice, false),
                 false -> false
             }
         },
         !(blocks? |links|::exchange(leaf, @mutable f)) || !display(@f, alice) -> false,
         _ -> blocks? turns(r, leaf, wire, alice, true)
-    }
+    };
+    outcome
 }
+
 machine compose(
     leaf: @|cp|::SpawnedChild,
     f: @mutable |frame|::Frame
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     |console|::Console::write_line("Your turn (1-34 characters, empty line ends Chat)");
     mutable line: [u8; 37];
-    transition blocks? |console|::Console::read_line(@mutable line[..]) {
+    let outcome: bool8 = match blocks? |console|::Console::read_line(@mutable line[..]) {
         |console|::LineReadResult::EndOfInput { count } -> {
             f.bytes[0] = |frame|::END;
             count == 0
@@ -207,15 +213,17 @@ machine compose(
                 }
             },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine display(
     f: @|frame|::Frame,
-    alice: bool
-) -> bool {
+    alice: bool8
+) -> bool8 {
     mutable m: |channel|::Message;
     let size: u64 = f.bytes[1] as u64;
-    transition |frame|::unpack(f, @mutable m) && size <= 34 {
+    let outcome: bool8 = match |frame|::unpack(f, @mutable m) && size <= 34 {
         true -> {
             |console|::Console::write(
                 match alice {
@@ -227,12 +235,14 @@ machine display(
             true
         },
         false -> false
-    }
+    };
+    outcome
 }
+
 machine close(
     wire: @|cp|::SpawnedChild,
-    outgoing: bool
-) -> bool
+    outgoing: bool8
+) -> bool8
     blocks?
     terminates?
 {

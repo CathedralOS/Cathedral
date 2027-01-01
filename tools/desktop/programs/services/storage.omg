@@ -1,7 +1,7 @@
 // One exclusive, synchronous file per saved desktop. No app controls the
 // path or receives the host handle. A temporary session never opens it.
 use host/files.omg;
-use {system}/arguments.omg as args;
+use {system}/arguments/arguments.omg as args;
 use workspace/workspace.omg;
 use files/archive/snapshot.omg;
 use files/archive/archive.omg;
@@ -17,8 +17,8 @@ use workspace/resume.omg;
 public data Store {
     file: i64;
     serial: u64;
-    saved: bool;
-    recovered: bool;
+    saved: bool8;
+    recovered: bool8;
 }
 
 public data Mode [copy] {
@@ -28,10 +28,11 @@ public data Mode [copy] {
     case Preview;
     case Scratch;
 }
+
 public machine requested(
 ) -> Mode {
     mutable flag: [u8; 16];
-    transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+    let outcome: Mode = match |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
         |args|::ArgumentRead::Ok { length } ->
             match {
                 length == 9 && flag[0] == 45 && flag[1] == 45 && flag[2] == 115 && flag[3] == 99 && flag[4] == 114 && flag[5] == 97 && flag[6] == 116 && flag[7] == 99 && flag[8] == 104 ->
@@ -45,46 +46,49 @@ public machine requested(
                 _ -> Mode::Temporary
             },
         _ -> (Mode::Temporary)
-    }
+    };
+    outcome
 }
 
 public machine mount(
     store: @mutable Store,
     w: @mutable |workspace|::Session
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     let file: i64 = blocks? |files|::Files::open_workspace();
-    transition file != -1 {
+    let outcome: bool8 = match file != -1 {
         true -> {
             store.file = file;
             store.saved = true;
-            transition {
+            match {
                 _ -> blocks? load(store, w)
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 public machine unmount(
     store: @mutable Store
 )
     blocks?
 {
-    transition store.saved {
+    match store.saved {
         true -> {
             blocks? |files|::Files::close(store.file);
             store.saved = false;
         },
         false -> {}
-    }
+    };
 }
 
 machine load(
     store: @mutable Store,
     w: @mutable |workspace|::Session
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
@@ -96,11 +100,12 @@ machine load(
         _ -> blocks? choose(store, w, n)
     }
 }
+
 machine choose(
     store: @mutable Store,
     w: @mutable |workspace|::Session,
     n: i64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
@@ -114,30 +119,32 @@ machine choose(
     // The first generation can already include preinstalled programs.
     // Its sparse extent covers the unused second root. Do not mistake
     // that zero-filled gap for a failed second checkpoint.
-    let initial: bool = a == 1 && b == 0 && n >= 40960 && n as u64 == first_extent(@first) && unused(@second, 0);
+    let initial: bool8 = a == 1 && b == 0 && n >= 40960 && n as u64 == first_extent(@first) && unused(@second, 0);
     store.recovered = n > 20480 && (a == 0 || b == 0) && !initial;
-    transition {
+    let outcome: bool8 = match {
         b > a && b % 2 == 0 && (blocks? restore(store, w, @second, b)) -> (true),
         a > b && a % 2 == 1 && (blocks? restore(store, w, @first, a)) -> (true),
         b > a && a % 2 == 1 -> {
             store.recovered = true;
-            transition {
+            match {
                 _ -> blocks? restore(store, w, @first, a)
             }
         },
         a > b && b != 0 && b % 2 == 0 -> {
             store.recovered = true;
-            transition {
+            match {
                 _ -> blocks? restore(store, w, @second, b)
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 machine unused(
     image: @|snapshot|::Image,
     i: u64
-) -> bool
+) -> bool8
     terminates?
 {
     transition {
@@ -146,6 +153,7 @@ machine unused(
         _ -> unused(image, i + 1)
     }
 }
+
 machine first_extent(
     root: @|snapshot|::Image
 ) -> u64
@@ -154,6 +162,7 @@ machine first_extent(
     transition {
         _ -> arena(root, 9)
     }
+
     machine arena(
         root: @|snapshot|::Image,
         remaining: u64
@@ -162,13 +171,15 @@ machine first_extent(
     {
         let i: u64 = remaining -| 1;
         let n: u64 = |snapshot|::word(root, |object_archive|::base(i));
-        transition {
+        let outcome: u64 = match {
             remaining != 0 && n != 0 -> (arena_offset(1, i) +| 81920 +| n),
             remaining != 0 -> arena(root, i),
             |snapshot|::word(root, 40) != 0 -> (76664832),
             _ -> directory(root, 9)
-        }
+        };
+        outcome
     }
+
     machine directory(
         root: @|snapshot|::Image,
         remaining: u64
@@ -176,12 +187,14 @@ machine first_extent(
         terminates?
     {
         let i: u64 = remaining -| 1;
-        transition {
+        let outcome: u64 = match {
             remaining == 0 -> program(root, 18),
             |snapshot|::word(root, |cabinet_archive|::base(i)) != 0 -> (76275712 +| (i *| 2 +| 1) *| 20480),
             _ -> directory(root, i)
-        }
+        };
+        outcome
     }
+
     machine program(
         root: @|snapshot|::Image,
         remaining: u64
@@ -197,6 +210,7 @@ machine first_extent(
         }
     }
 }
+
 machine slot(
     file: i64,
     out: @mutable |snapshot|::Image
@@ -204,7 +218,8 @@ machine slot(
     blocks?
     terminates?
 {
-    transition blocks? |files|::Files::read(file, @mutable out.bytes) {
+    let condition: bool8 = blocks? |files|::Files::read(file, @mutable out.bytes);
+    transition condition {
         true -> |snapshot|::sequence(out),
         false -> (0)
     }
@@ -213,11 +228,11 @@ machine slot(
 public machine commit(
     store: @mutable Store,
     w: @mutable |workspace|::Session
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition {
+    let outcome: bool8 = match {
         w.base_depth != 0 -> {
             w.changed = false;
             true
@@ -225,12 +240,14 @@ public machine commit(
         !store.saved || !w.changed -> (true),
         store.serial == 0xffffffffffffffff -> (false),
         _ -> blocks? update(store, w)
-    }
+    };
+    outcome
 }
+
 machine update(
     store: @mutable Store,
     w: @mutable |workspace|::Session
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
@@ -242,14 +259,14 @@ machine update(
         false -> 20480
     };
     // Complete the other bank before publishing any references to it.
-    let ready: bool = (blocks? write_programs(store.file, w, next, 0)) && (blocks? write_cabinets(store.file, w, next, 0)) && (blocks? write_objects(
+    let ready: bool8 = (blocks? write_programs(store.file, w, next, 0)) && (blocks? write_cabinets(store.file, w, next, 0)) && (blocks? write_objects(
         store.file,
         w,
         next,
         0
     )) && (|snapshot|::word(@image, 40) == 0 || (blocks? write_windows(store.file, w, next)));
-    let moved: bool = blocks? |files|::Files::seek(store.file, offset);
-    transition ready && moved && (blocks? write_slot(store.file, @image)) {
+    let moved: bool8 = blocks? |files|::Files::seek(store.file, offset);
+    let outcome: bool8 = match ready && moved && (blocks? write_slot(store.file, @image)) {
         true -> {
             store.serial = next;
             store.recovered = false;
@@ -258,12 +275,14 @@ machine update(
             true
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 machine write_slot(
     file: i64,
     image: @|snapshot|::Image
-) -> bool
+) -> bool8
     blocks?
 {
     (blocks? |files|::Files::write(file, @image.bytes)) && (blocks? |files|::Files::flush(file))
@@ -275,51 +294,60 @@ machine seek_program(
     file: i64,
     serial: u64,
     index: u64
-) -> bool
+) -> bool8
     blocks?
 {
     let bank: u64 = (serial +% 1) % 2;
     let distance: u64 = 40960 +| (index *| 2 +| bank) *| 2117632;
-    transition distance <= 74158080 {
+    let outcome: bool8 = match distance <= 74158080 {
         true -> {
             let offset: i64 = distance as i64;
-            transition offset >= 0 && offset <= 76275712 {
+            match offset >= 0 && offset <= 76275712 {
                 true -> blocks? |files|::Files::seek(file, offset),
                 false -> (false)
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 machine restore(
     store: @mutable Store,
     w: @mutable |workspace|::Session,
     root: @|snapshot|::Image,
     serial: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition |snapshot|::restore(w, root) && (blocks? read_programs(store.file, w, root, serial, 0)) && (blocks? read_cabinets(store.file, w, root, serial, 0))
-            && (blocks? read_objects(store.file, w, root, serial, 0)) && (blocks? read_windows(store.file, w, root, serial)) {
+    let outcome: bool8 = match |snapshot|::restore(w, root) && (blocks? read_programs(store.file, w, root, serial, 0)) && (blocks? read_cabinets(
+            store.file,
+            w,
+            root,
+            serial,
+            0
+        )) && (blocks? read_objects(store.file, w, root, serial, 0)) && (blocks? read_windows(store.file, w, root, serial)) {
         true -> {
             store.serial = serial;
             true
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 machine read_programs(
     file: i64,
     w: @mutable |workspace|::Session,
     root: @|snapshot|::Image,
     serial: u64,
     index: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition index < 18 {
+    let outcome: bool8 = match index < 18 {
         true -> {
             let realm: u64 = index / 2;
             let k: u64 = index % 2;
@@ -329,7 +357,7 @@ machine read_programs(
             let empty: |volume|::Volume;
             w.shelves[realm].items[k].length = n;
             w.shelves[realm].items[k].files = empty;
-            transition {
+            match {
                 n == 0 && expected == 0 -> blocks? read_programs(file, w, root, serial, index + 1),
                 realm < w.picker.directory.users *| 3 && n >= 64 && n <= 2097152 && (blocks? seek_program(file, serial, index)) && (blocks? read_one(file, @mutable w.shelves[realm].items[k], expected)) ->
                     blocks? read_programs(file, w, root, serial, index + 1),
@@ -337,63 +365,70 @@ machine read_programs(
             }
         },
         false -> (true)
-    }
+    };
+    outcome
 }
+
 machine read_one(
     file: i64,
     p: @mutable |packages|::Package,
     expected: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     mutable page: |snapshot|::Image;
     let n: u64 = p.length;
-    transition n >= 64 && n <= 2097152 && (blocks? |files|::Files::read(file, @mutable page.bytes)) && (blocks? |files|::Files::read_program(
-            file,
-            @mutable p.bytes,
-            n as u32
-        )) {
+    let condition: bool8 = n >= 64 && n <= 2097152 && (blocks? |files|::Files::read(file, @mutable page.bytes)) && (blocks? |files|::Files::read_program(
+        file,
+        @mutable p.bytes,
+        n as u32
+    ));
+    transition condition {
         true -> |archive|::validate(p, @page, expected),
         false -> (false)
     }
 }
+
 machine write_programs(
     file: i64,
     w: @|workspace|::Session,
     serial: u64,
     index: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition index < 18 {
+    let outcome: bool8 = match index < 18 {
         true -> {
             let realm: u64 = index / 2;
             let k: u64 = index % 2;
             let n: u64 = w.shelves[realm].items[k].length;
-            transition n == 0 || ((blocks? seek_program(file, serial, index)) && (blocks? write_one(file, @w.shelves[realm].items[k]))) {
+            match n == 0 || ((blocks? seek_program(file, serial, index)) && (blocks? write_one(file, @w.shelves[realm].items[k]))) {
                 true -> blocks? write_programs(file, w, serial, index + 1),
                 false -> (false)
             }
         },
         false -> (true)
-    }
+    };
+    outcome
 }
+
 machine write_one(
     file: i64,
     p: @|packages|::Package
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
     mutable page: |snapshot|::Image;
     |archive|::pack(@mutable page, @p.files);
     let n: u64 = p.length;
-    transition n >= 64 && n <= 2097152 {
+    let outcome: bool8 = match n >= 64 && n <= 2097152 {
         true -> ((blocks? |files|::Files::write(file, @page.bytes)) && (blocks? |files|::Files::write_program(file, @p.bytes, n as u32))),
         false -> (false)
-    }
+    };
+    outcome
 }
 
 // Each realm gets two 20 KiB pages after the existing package banks.
@@ -403,50 +438,51 @@ machine seek_page(
     file: i64,
     serial: u64,
     index: u64
-) -> bool
+) -> bool8
     blocks?
 {
     let bank: u64 = (serial +% 1) % 2;
     let distance: u64 = 76275712 +| (index *| 2 +| bank) *| 20480;
-    transition index < 10 && distance <= 76664832 {
+    let outcome: bool8 = match index < 10 && distance <= 76664832 {
         true -> {
             let offset: i64 = distance as i64;
-            transition offset >= 0 && offset <= 76685312 {
+            match offset >= 0 && offset <= 76685312 {
                 true -> blocks? |files|::Files::seek(file, offset),
                 false -> (false)
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 machine write_cabinets(
     file: i64,
     w: @|workspace|::Session,
     serial: u64,
     i: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition i < 9 {
+    let outcome: bool8 = match i < 9 {
         true -> {
-            transition w.cabinets[i].revision == 0 || (i < w.picker.directory.users *| 3 && |cabinet|::valid(@w.cabinets[i]) && (blocks? seek_page(
-                    file,
-                    serial,
-                    i
-                )) && (blocks? write_page(file, @w.cabinets[i], i, serial))) {
+            match w.cabinets[i].revision == 0 || (i < w.picker.directory.users *| 3 && |cabinet|::valid(@w.cabinets[i]) && (blocks? seek_page(file, serial, i))
+                    && (blocks? write_page(file, @w.cabinets[i], i, serial))) {
                 true -> blocks? write_cabinets(file, w, serial, i + 1),
                 false -> (false)
             }
         },
         false -> (true)
-    }
+    };
+    outcome
+
     machine write_page(
         file: i64,
         c: @|cabinet|::Cabinet,
         realm: u64,
         serial: u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
     {
@@ -455,28 +491,29 @@ machine write_cabinets(
         (blocks? |files|::Files::write(file, @page.bytes))
     }
 }
+
 machine read_cabinets(
     file: i64,
     w: @mutable |workspace|::Session,
     root: @|snapshot|::Image,
     serial: u64,
     i: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition i < 9 {
+    let outcome: bool8 = match i < 9 {
         true -> {
             let base: u64 = |cabinet_archive|::base(i);
             let revision: u64 = |snapshot|::word(root, base);
-            let loaded: bool = match revision == 0 {
+            let loaded: bool8 = match revision == 0 {
                 true -> |snapshot|::word(root, base +| 8) == 0,
                 false -> i < w.picker.directory.users *| 3 && (blocks? seek_page(file, serial, i)) && (blocks? read_page(file, @mutable w.cabinets[i], root, i))
             };
-            transition loaded {
+            match loaded {
                 true -> {
                     w.cabinets[i].role = |cabinet_archive|::handler(root, i, @w.shelves[i]);
-                    transition {
+                    match {
                         _ -> blocks? read_cabinets(file, w, root, serial, i + 1)
                     }
                 },
@@ -484,13 +521,15 @@ machine read_cabinets(
             }
         },
         false -> (true)
-    }
+    };
+    outcome
+
     machine read_page(
         file: i64,
         c: @mutable |cabinet|::Cabinet,
         root: @|snapshot|::Image,
         realm: u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
     {
@@ -498,11 +537,12 @@ machine read_cabinets(
         (blocks? |files|::Files::read(file, @mutable page.bytes)) && |cabinet_archive|::restore(c, @page, root, realm)
     }
 }
+
 machine write_windows(
     file: i64,
     w: @|workspace|::Session,
     serial: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
@@ -510,16 +550,17 @@ machine write_windows(
     |window_archive|::pack(@mutable page, @w.placements, serial);
     (blocks? seek_page(file, serial, 9)) && (blocks? |files|::Files::write(file, @page.bytes))
 }
+
 machine read_windows(
     file: i64,
     w: @mutable |workspace|::Session,
     root: @|snapshot|::Image,
     serial: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition |snapshot|::word(root, 40) == 0 {
+    let outcome: bool8 = match |snapshot|::word(root, 40) == 0 {
         true -> (|snapshot|::word(root, 48) == 0),
         false -> {
             mutable page: |snapshot|::Image;
@@ -529,7 +570,8 @@ machine read_windows(
                 root
             )
         }
-    }
+    };
+    outcome
 }
 
 // Arena pairs start after the window pages. Each bank holds four 20 KiB
@@ -541,24 +583,26 @@ machine arena_offset(
     let bank: u64 = (serial +% 1) % 2;
     76685312 +| (realm *| 2 +| bank) *| 4276224
 }
+
 machine seek_arena(
     file: i64,
     serial: u64,
     realm: u64
-) -> bool
+) -> bool8
     blocks?
 {
     let distance: u64 = arena_offset(serial, realm);
-    transition realm < 9 && distance >= 76685312 && distance <= 149381120 {
+    let outcome: bool8 = match realm < 9 && distance >= 76685312 && distance <= 149381120 {
         true -> {
             let offset: i64 = distance as i64;
-            transition offset >= 0 && offset <= 153657344 {
+            match offset >= 0 && offset <= 153657344 {
                 true -> blocks? |files|::Files::seek(file, offset),
                 false -> (false)
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
 
 machine write_objects(
@@ -566,27 +610,29 @@ machine write_objects(
     w: @|workspace|::Session,
     serial: u64,
     i: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition i < 9 {
+    let outcome: bool8 = match i < 9 {
         true -> {
             let n: u64 = w.objects[i].used;
-            transition |objects|::valid(@w.cabinets[i], @w.objects[i]) && (n == 0 || (i < w.picker.directory.users *| 3 && w.cabinets[i].revision != 0
+            match |objects|::valid(@w.cabinets[i], @w.objects[i]) && (n == 0 || (i < w.picker.directory.users *| 3 && w.cabinets[i].revision != 0
                     && n <= 4194304 && (blocks? seek_arena(file, serial, i)) && (blocks? write_arena(file, @w.objects[i], serial, i)))) {
                 true -> blocks? write_objects(file, w, serial, i + 1),
                 false -> (false)
             }
         },
         false -> (true)
-    }
+    };
+    outcome
+
     machine write_arena(
         file: i64,
         a: @|objects|::Arena,
         serial: u64,
         realm: u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
     {
@@ -595,19 +641,21 @@ machine write_objects(
         |object_archive|::pack(@mutable index, a, realm, serial);
         n > 0 && n <= 4194304 && (blocks? write_index(file, @index, 0)) && (blocks? |files|::Files::write_arena(file, @a.bytes, n as u32))
     }
+
     machine write_index(
         file: i64,
         index: @|object_archive|::Index,
         i: u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
     {
-        transition {
+        let outcome: bool8 = match {
             i == 4 -> (true),
             i < 4 && (blocks? |files|::Files::write(file, @index.pages[i].bytes)) -> blocks? write_index(file, index, i + 1),
             _ -> (false)
-        }
+        };
+        outcome
     }
 }
 
@@ -617,38 +665,41 @@ machine read_objects(
     root: @|snapshot|::Image,
     serial: u64,
     i: u64
-) -> bool
+) -> bool8
     blocks?
     terminates?
 {
-    transition i < 9 {
+    let outcome: bool8 = match i < 9 {
         true -> {
             let n: u64 = |snapshot|::word(root, |object_archive|::base(i));
             mutable index: |object_archive|::Index;
-            let loaded: bool = n == 0 || (i < w.picker.directory.users *| 3 && w.cabinets[i].revision != 0 && n <= 4194304 && (blocks? seek_arena(
+            let loaded: bool8 = n == 0 || (i < w.picker.directory.users *| 3 && w.cabinets[i].revision != 0 && n <= 4194304 && (blocks? seek_arena(
                 file,
                 serial,
                 i
             )) && (blocks? read_index(file, @mutable index, 0)) && (blocks? |files|::Files::read_arena(file, @mutable w.objects[i].bytes, n as u32)));
-            transition loaded && |object_archive|::restore(@w.cabinets[i], @mutable w.objects[i], @index, root, i) {
+            match loaded && |object_archive|::restore(@w.cabinets[i], @mutable w.objects[i], @index, root, i) {
                 true -> blocks? read_objects(file, w, root, serial, i + 1),
                 false -> (false)
             }
         },
         false -> (true)
-    }
+    };
+    outcome
+
     machine read_index(
         file: i64,
         index: @mutable |object_archive|::Index,
         i: u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
     {
-        transition {
+        let outcome: bool8 = match {
             i == 4 -> (true),
             i < 4 && (blocks? |files|::Files::read(file, @mutable index.pages[i].bytes)) -> blocks? read_index(file, index, i + 1),
             _ -> (false)
-        }
+        };
+        outcome
     }
 }

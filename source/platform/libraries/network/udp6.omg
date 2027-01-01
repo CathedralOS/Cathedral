@@ -8,13 +8,14 @@ public data Endpoint [copy] {
     ip: [u8; 16];
     port: u16;
 }
+
 public machine encode(
     f: @mutable |eth|::Frame,
     src: @Endpoint,
     dst: @Endpoint,
     payload: @[u8]
-) -> bool {
-    transition {
+) -> bool8 {
+    let outcome: bool8 = match {
         payload.length > 1452 || src.port == 0 || dst.port == 0 -> false,
         _ -> {
             |eth|::header(f, src.mac, dst.mac, 0x86dd);
@@ -40,22 +41,26 @@ public machine encode(
             f.size = end;
             true
         }
-    }
+    };
+    outcome
 }
+
 public machine decode(
     f: @|eth|::Frame,
     src: @Endpoint,
     dst: @Endpoint
-) -> bool {
+) -> bool8 {
     let end: u64 = 54 + (|eth|::word(f, 18) as u64);
-    transition {
+    let outcome: bool8 = match {
         end < 62 || end > f.size || f.size > 1514 || src.port == 0 || dst.port == 0 -> false,
         |eth|::mac(f, 0) != dst.mac || |eth|::mac(f, 6) != src.mac || |eth|::word(f, 12) != 0x86dd -> false,
         f.bytes[14] >> 4 != 6 || f.bytes[20] != 17 || f.bytes[21] == 0 || !same(f, src, dst, 0) -> false,
         |eth|::word(f, 54) != src.port || |eth|::word(f, 56) != dst.port || |eth|::word(f, 60) == 0 -> false,
         _ -> |eth|::word(f, 58) == |eth|::word(f, 18) && datagram(f, end) == 65535
-    }
+    };
+    outcome
 }
+
 machine datagram(
     f: @|eth|::Frame,
     end: u64
@@ -64,6 +69,7 @@ machine datagram(
 {
     |checksum|::sum(f, 22, end, 17 + (|eth|::word(f, 18) as u32))
 }
+
 machine addresses(
     f: @mutable |eth|::Frame,
     src: @Endpoint,
@@ -72,21 +78,22 @@ machine addresses(
 )
     terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    match {
         i >= 16 -> {},
         _ -> {
             f.bytes[22 + i] = src.ip[i];
             f.bytes[38 + i] = dst.ip[i];
             addresses(f, src, dst, i + 1)
         }
-    }
+    };
 }
+
 machine same(
     f: @|eth|::Frame,
     src: @Endpoint,
     dst: @Endpoint,
     i: u64
-) -> bool
+) -> bool8
     terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
 {
     transition {
@@ -95,6 +102,7 @@ machine same(
         _ -> same(f, src, dst, i + 1)
     }
 }
+
 machine copy(
     f: @mutable |eth|::Frame,
     payload: @[u8],
@@ -103,11 +111,11 @@ machine copy(
     requires payload.length <= 1452
     terminates by (i, 1452u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    match {
         i >= payload.length -> {},
         _ -> {
             f.bytes[62 + i] = payload[i];
             copy(f, payload, i + 1)
         }
-    }
+    };
 }

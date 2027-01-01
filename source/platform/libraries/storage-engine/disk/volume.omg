@@ -21,11 +21,11 @@ public const CACHE_SLOTS: u64 = 32u64;
 public data DiskVolume {
     disk: |ata|::AtaDisk;
     ata_stats: |ata|::AtaStats;
-    trace_commits: bool;
+    trace_commits: bool8;
     volume_id: [u8; 16];
     engine_pages: u64;
     fault: u64;
-    last_verified: bool;
+    last_verified: bool8;
     dirty_mask: u64;
     branch_mask: u64;
     tags: [u64; 32];
@@ -74,6 +74,7 @@ public machine volume_open(
         |ata|::AtaOpenOutcome::Failed { code } -> (VolumeOpenOutcome::Failed { code: code }),
         |ata|::AtaOpenOutcome::Ready { disk } -> blocks? read_headers(gate, clock, vol, disk)
     }
+
     machine read_headers(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -89,6 +90,7 @@ public machine volume_open(
             _ -> blocks? load_h0(gate, clock, vol, disk)
         }
     }
+
     machine load_h0(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -106,6 +108,7 @@ public machine volume_open(
             _ -> (VolumeOpenOutcome::Failed { code: first_cache_slot_index })
         }
     }
+
     machine load_h1(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -124,6 +127,7 @@ public machine volume_open(
             _ -> (VolumeOpenOutcome::Failed { code: second_cache_slot_index })
         }
     }
+
     machine validate_headers(
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
@@ -140,6 +144,7 @@ public machine volume_open(
             |vol_hdr|::DecodeOutcome::Valid { header } -> with_first(vol, disk, header, d1)
         }
     }
+
     machine second_only(
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
@@ -147,13 +152,15 @@ public machine volume_open(
     ) -> VolumeOpenOutcome
         reaches none
     {
-        transition d1 {
+        let outcome: VolumeOpenOutcome = match d1 {
             |vol_hdr|::DecodeOutcome::Err { error } -> (VolumeOpenOutcome::Failed { code: |abi_user|::IO_ERROR }),
             |vol_hdr|::DecodeOutcome::BlankOrDamaged -> (VolumeOpenOutcome::NoValidHeader),
             |vol_hdr|::DecodeOutcome::Valid { header } ->
                 accept_selected(vol, disk, |vol_hdr|::select(|vol_hdr|::OptionalHeader::Absent, |vol_hdr|::OptionalHeader::Present { header: header }))
-        }
+        };
+        outcome
     }
+
     machine with_first(
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
@@ -162,7 +169,7 @@ public machine volume_open(
     ) -> VolumeOpenOutcome
         reaches none
     {
-        transition d1 {
+        let outcome: VolumeOpenOutcome = match d1 {
             |vol_hdr|::DecodeOutcome::Err { error } -> (VolumeOpenOutcome::Failed { code: |abi_user|::IO_ERROR }),
             |vol_hdr|::DecodeOutcome::BlankOrDamaged ->
                 accept_selected(vol, disk, |vol_hdr|::select(|vol_hdr|::OptionalHeader::Present { header: a }, |vol_hdr|::OptionalHeader::Absent)),
@@ -172,8 +179,10 @@ public machine volume_open(
                     disk,
                     |vol_hdr|::select(|vol_hdr|::OptionalHeader::Present { header: a }, |vol_hdr|::OptionalHeader::Present { header: header })
                 )
-        }
+        };
+        outcome
     }
+
     machine accept_selected(
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
@@ -186,6 +195,7 @@ public machine volume_open(
             |vol_hdr|::SelectOutcome::Selected { header } -> init_vol(vol, disk, header)
         }
     }
+
     machine map_sel_err(
         error: |vol_err|::VolumeError
     ) -> VolumeOpenOutcome
@@ -196,6 +206,7 @@ public machine volume_open(
             _ -> (VolumeOpenOutcome::Failed { code: |abi_user|::IO_ERROR })
         }
     }
+
     machine map_reason(
         reason: |vol_err|::InvalidReason
     ) -> VolumeOpenOutcome
@@ -206,6 +217,7 @@ public machine volume_open(
             _ -> (VolumeOpenOutcome::Failed { code: |abi_user|::IO_ERROR })
         }
     }
+
     machine init_vol(
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
@@ -218,6 +230,7 @@ public machine volume_open(
             _ -> check_bounds(vol, disk, header)
         }
     }
+
     machine check_bounds(
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
@@ -234,6 +247,7 @@ public machine volume_open(
             _ -> commit_vol(vol, disk, header, pages)
         }
     }
+
     machine commit_vol(
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
@@ -251,6 +265,7 @@ public machine volume_open(
         clear_tags(@mutable vol.tags, 0u64);
         VolumeOpenOutcome::Ready
     }
+
     machine clear_tags(
         tags: @mutable [u64; 32],
         idx: u64
@@ -264,6 +279,7 @@ public machine volume_open(
             _ -> done()
         }
     }
+
     machine step_clear(
         tags: @mutable [u64; 32],
         idx: u64
@@ -275,6 +291,7 @@ public machine volume_open(
         tags[idx] = 0u64;
         clear_tags(tags, idx + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -284,7 +301,7 @@ public machine volume_open(
 machine mask_set(
     mask: u64,
     bit: u64,
-    on: bool
+    on: bool8
 ) -> u64
     reaches none
 {
@@ -299,7 +316,7 @@ machine put_slot_page(
     page_index: u64,
     slot: u64,
     source_page: @[u8; 4096],
-    dirty: bool
+    dirty: bool8
 ) -> u64
     requires page_index <= 16383u64 && slot < 32u64
     reaches none
@@ -346,6 +363,7 @@ machine flush_dirty_slot(
         tag >= 3u64 && tag - 1u64 < vol.engine_pages && tag - 1u64 <= 16383u64 -> blocks? seal_and_write(gate, clock, vol, slot, tag - 1u64, bit),
         _ -> bad_tag(vol, bit)
     }
+
     machine bad_tag(
         vol: @mutable DiskVolume,
         bit: u64
@@ -356,6 +374,7 @@ machine flush_dirty_slot(
         vol.fault = |abi_user|::INVALID_ARGUMENT;
         |abi_user|::INVALID_ARGUMENT
     }
+
     machine seal_and_write(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -378,6 +397,7 @@ machine flush_dirty_slot(
             _ -> record_fault(vol, page_write_status)
         }
     }
+
     machine finish_clean(
         vol: @mutable DiskVolume,
         bit: u64
@@ -387,6 +407,7 @@ machine flush_dirty_slot(
         vol.dirty_mask = mask_set(vol.dirty_mask, bit, false);
         0u64
     }
+
     machine record_fault(
         vol: @mutable DiskVolume,
         page_write_status: u64
@@ -406,7 +427,7 @@ machine pick_way(
     vol: @DiskVolume,
     first_cache_slot_index: u64,
     page_index: u64,
-    for_write: bool
+    for_write: bool8
 ) -> u64
     requires first_cache_slot_index < 31u64 && page_index >= 2u64 && page_index <= 16383u64
     ensures result <= 32u64
@@ -416,10 +437,10 @@ machine pick_way(
     let m0: u64 = 1u64 << first_cache_slot_index;
     let m1: u64 = 1u64 << second_cache_slot_index;
     let requested_page_tag: u64 = page_index + 1u64;
-    let d0: bool = (vol.dirty_mask & m0) != 0u64;
-    let d1: bool = (vol.dirty_mask & m1) != 0u64;
-    let b0: bool = (vol.branch_mask & m0) != 0u64;
-    let b1: bool = (vol.branch_mask & m1) != 0u64;
+    let d0: bool8 = (vol.dirty_mask & m0) != 0u64;
+    let d1: bool8 = (vol.dirty_mask & m1) != 0u64;
+    let b0: bool8 = (vol.branch_mask & m0) != 0u64;
+    let b1: bool8 = (vol.branch_mask & m1) != 0u64;
     transition {
         for_write && vol.tags[first_cache_slot_index] == requested_page_tag -> (first_cache_slot_index),
         for_write && vol.tags[second_cache_slot_index] == requested_page_tag -> (second_cache_slot_index),
@@ -452,6 +473,7 @@ public machine vol_read_page(
         true -> fail_read(vol, destination_page),
         _ -> blocks? lookup_set(gate, clock, vol, page_index, (page_index & 15u64) << 1u64, destination_page)
     }
+
     machine fail_read(
         vol: @mutable DiskVolume,
         destination_page: @mutable [u8; 4096]
@@ -464,6 +486,7 @@ public machine vol_read_page(
             _ -> (|abi_user|::INVALID_ARGUMENT)
         }
     }
+
     machine lookup_set(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -485,6 +508,7 @@ public machine vol_read_page(
             _ -> blocks? load_miss(gate, clock, vol, page_index, first_cache_slot_index, destination_page)
         }
     }
+
     machine copy_hit(
         vol: @mutable DiskVolume,
         slot: u64,
@@ -497,6 +521,7 @@ public machine vol_read_page(
         vol.last_verified = true;
         0u64
     }
+
     machine load_miss(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -518,6 +543,7 @@ public machine vol_read_page(
             _ -> record_read_fault(vol, destination_page, page_read_status)
         }
     }
+
     machine record_read_fault(
         vol: @mutable DiskVolume,
         destination_page: @mutable [u8; 4096],
@@ -529,6 +555,7 @@ public machine vol_read_page(
         |eng_page|::zero_page(destination_page);
         page_read_status
     }
+
     machine maybe_cache(
         vol: @mutable DiskVolume,
         page_index: u64,
@@ -539,12 +566,14 @@ public machine vol_read_page(
         reaches none
     {
         let kind: u64 = |eng_page|::get_u64_le(source_page, 0u64);
-        let is_tree: bool = kind == |eng_page|::KIND_LEAF || kind == |eng_page|::KIND_BRANCH;
-        transition page_index >= 2u64 && is_tree && |eng_page|::verify_data_page(source_page) {
+        let is_tree: bool8 = kind == |eng_page|::KIND_LEAF || kind == |eng_page|::KIND_BRANCH;
+        let condition: bool8 = page_index >= 2u64 && is_tree && |eng_page|::verify_data_page(source_page);
+        transition condition {
             true -> on_verified(vol, page_index, first_cache_slot_index, source_page),
             _ -> (0u64)
         }
     }
+
     machine on_verified(
         vol: @mutable DiskVolume,
         page_index: u64,
@@ -585,6 +614,7 @@ public machine vol_write_tree_page(
         page_index >= vol.engine_pages || slot >= 32u64 -> (|abi_user|::INVALID_ARGUMENT),
         _ -> blocks? write_in_slot(gate, clock, vol, page_index, slot, source_page)
     }
+
     machine write_in_slot(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -604,6 +634,7 @@ public machine vol_write_tree_page(
             _ -> put_slot_page(vol, page_index, slot, source_page, true)
         }
     }
+
     machine spill_and_store(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -642,6 +673,7 @@ public machine vol_write_page(
         page_index >= vol.engine_pages -> (|abi_user|::INVALID_ARGUMENT),
         _ -> blocks? write_through(gate, clock, vol, page_index, (page_index & 15u64) << 1u64, source_page)
     }
+
     machine write_through(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -667,6 +699,7 @@ public machine vol_write_page(
             _ -> (0u64)
         }
     }
+
     machine record_write_fault(
         vol: @mutable DiskVolume,
         page_write_status: u64
@@ -693,6 +726,7 @@ public machine vol_flush_dirty(
         vol.dirty_mask == 0u64 -> (0u64),
         _ -> blocks? loop_slots(gate, clock, vol, 0u64)
     }
+
     machine loop_slots(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -709,6 +743,7 @@ public machine vol_flush_dirty(
             _ -> (0u64)
         }
     }
+
     machine step_slot(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -741,6 +776,7 @@ public machine vol_discard_unallocated_dirty(
         true -> done(),
         _ -> scan_remaining_dirty_slots(vol, bitmap, 0u64)
     }
+
     machine scan_remaining_dirty_slots(
         vol: @mutable DiskVolume,
         bitmap: @[u8; 2048],
@@ -755,6 +791,7 @@ public machine vol_discard_unallocated_dirty(
             _ -> done()
         }
     }
+
     machine inspect_dirty_slot(
         vol: @mutable DiskVolume,
         bitmap: @[u8; 2048],
@@ -769,6 +806,7 @@ public machine vol_discard_unallocated_dirty(
         discard_dirty_slot_if_unallocated(vol, bitmap, cache_slot_index, slot_dirty_bit, cached_page_tag);
         scan_remaining_dirty_slots(vol, bitmap, cache_slot_index + 1u64)
     }
+
     machine discard_dirty_slot_if_unallocated(
         vol: @mutable DiskVolume,
         bitmap: @[u8; 2048],
@@ -786,6 +824,7 @@ public machine vol_discard_unallocated_dirty(
             _ -> clear_unallocated_dirty_slot(vol, cache_slot_index, slot_dirty_bit)
         }
     }
+
     machine check_dirty_page_allocation(
         vol: @mutable DiskVolume,
         bitmap: @[u8; 2048],
@@ -796,11 +835,13 @@ public machine vol_discard_unallocated_dirty(
         requires cache_slot_index < 32u64 && page_index < |eng_sb|::MAX_PAGES
         reaches none
     {
-        transition |eng_sb|::bitmap_is_allocated(bitmap, page_index) {
+        let condition: bool8 = |eng_sb|::bitmap_is_allocated(bitmap, page_index);
+        transition condition {
             true -> done(),
             _ -> clear_unallocated_dirty_slot(vol, cache_slot_index, slot_dirty_bit)
         }
     }
+
     machine clear_unallocated_dirty_slot(
         vol: @mutable DiskVolume,
         cache_slot_index: u64,
@@ -811,6 +852,7 @@ public machine vol_discard_unallocated_dirty(
     {
         _ = clear_slot(vol, cache_slot_index);
     }
+
     machine done()
         reaches none
     {
@@ -830,6 +872,7 @@ public machine vol_flush(
         true -> (vol.fault),
         _ -> blocks? do_flush(gate, clock, vol)
     }
+
     machine do_flush(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -845,6 +888,7 @@ public machine vol_flush(
             _ -> record_flush_fault(vol, disk_flush_status)
         }
     }
+
     machine record_flush_fault(
         vol: @mutable DiskVolume,
         disk_flush_status: u64

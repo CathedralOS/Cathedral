@@ -47,10 +47,12 @@ machine writer_alloc(
     blocks?
 {
     let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, pages);
-    transition |helpers|::ok(h) {
+    let condition: bool8 = |helpers|::ok(h);
+    transition condition {
         true -> blocks? share_h(gate, h),
         _ -> h
     }
+
     machine share_h(
         gate: @|kernel|::Gate,
         h: u64
@@ -64,6 +66,7 @@ machine writer_alloc(
             _ -> blocks? rel_err(gate, h, s)
         }
     }
+
     machine rel_err(
         gate: @|kernel|::Gate,
         h: u64,
@@ -99,10 +102,12 @@ machine reader_accept(
 {
     mutable shared_handle_packet: [u64; 10];
     let shared_receive_status: u64 = blocks? |kernel|::Kernel::shared_receive(gate, endpoint, @mutable shared_handle_packet);
-    transition |helpers|::ok(shared_receive_status) {
+    let condition: bool8 = |helpers|::ok(shared_receive_status);
+    transition condition {
         true -> blocks? map_received_handle(gate, shared_handle_packet[1]),
         _ -> shared_receive_status
     }
+
     machine map_received_handle(
         gate: @|kernel|::Gate,
         shared_handle: u64
@@ -133,6 +138,7 @@ machine write_chunks(
         true -> blocks? step(gate, handle, words, blk),
         _ -> 0u64
     }
+
     machine step(
         gate: @|kernel|::Gate,
         handle: u64,
@@ -177,6 +183,7 @@ machine read_chunks(
         true -> blocks? step(gate, handle, out, blk),
         _ -> 0u64
     }
+
     machine step(
         gate: @|kernel|::Gate,
         handle: u64,
@@ -219,6 +226,7 @@ machine mb_try_send(
         true -> |kernel|::INVALID_ARGUMENT,
         _ -> blocks? check_ack(gate, mb, words, bytes)
     }
+
     machine check_ack(
         gate: @|kernel|::Gate,
         mb: @mutable Mailbox,
@@ -239,6 +247,7 @@ machine mb_try_send(
             _ -> blocks? write_msg(gate, mb, words, bytes, cur_sent + 1u64)
         }
     }
+
     machine write_msg(
         gate: @|kernel|::Gate,
         mb: @mutable Mailbox,
@@ -257,6 +266,7 @@ machine mb_try_send(
             _ -> |kernel|::IO_ERROR
         }
     }
+
     machine commit(
         mb: @mutable Mailbox,
         next_seq: u64
@@ -285,6 +295,7 @@ machine mb_try_recv(
         mb.received >= 1000000u64 || hdr[0] != mb.received + 1u64 -> |kernel|::IO_ERROR,
         _ -> blocks? read_body(gate, mb, out, max_bytes, hdr[0])
     }
+
     machine read_body(
         gate: @|kernel|::Gate,
         mb: @mutable Mailbox,
@@ -305,6 +316,7 @@ machine mb_try_recv(
             _ -> blocks? copy_ack(gate, mb, out, seq, payload_byte_count)
         }
     }
+
     machine copy_ack(
         gate: @|kernel|::Gate,
         mb: @mutable Mailbox,
@@ -322,6 +334,7 @@ machine mb_try_recv(
             _ -> |kernel|::IO_ERROR
         }
     }
+
     machine commit(
         mb: @mutable Mailbox,
         seq: u64,
@@ -373,11 +386,11 @@ machine fill_pattern(
         terminates by 32u64 - word_index -> |nat|::Nat::Descending
         reaches none
     {
-        transition word_index < 32u64 {
+        match word_index < 32u64 {
             true -> step(round, pattern_words, word_index),
-            _ -> {
-            }
-        }
+            _ -> {}
+        };
+
         machine step(
             round: u64,
             pattern_words: @mutable [u64; 32],
@@ -406,6 +419,7 @@ machine fill_pattern(
             true -> pack_next_byte(round, word_index, byte_in_word_index, packed_word),
             _ -> packed_word
         }
+
         machine pack_next_byte(
             round: u64,
             word_index: u64,
@@ -429,7 +443,7 @@ machine words_match(
     b: @[u64; 32],
     bytes: u64,
     w: u64
-) -> bool
+) -> bool8
     requires bytes <= 256u64 && w <= 32u64
     terminates by 32u64 - w -> |nat|::Nat::Descending
     reaches none
@@ -438,12 +452,13 @@ machine words_match(
         true -> check_w(a, b, bytes, w),
         _ -> true
     }
+
     machine check_w(
         a: @[u64; 32],
         b: @[u64; 32],
         bytes: u64,
         w: u64
-    ) -> bool
+    ) -> bool8
         requires bytes <= 256u64 && w < 32u64
         terminates by 32u64 - w -> |nat|::Nat::Descending
         reaches none
@@ -454,27 +469,30 @@ machine words_match(
             _ -> true
         }
     }
+
     machine cmp_w(
         a: @[u64; 32],
         b: @[u64; 32],
         bytes: u64,
         w: u64,
         rem: u64
-    ) -> bool
+    ) -> bool8
         requires bytes <= 256u64 && w < 32u64 && rem > 0u64
         terminates by 32u64 - w -> |nat|::Nat::Descending
         reaches none
     {
-        transition eq_word(a[w], b[w], rem) {
+        let condition: bool8 = eq_word(a[w], b[w], rem);
+        transition condition {
             true -> words_match(a, b, bytes, w + 1u64),
             _ -> false
         }
     }
+
     machine eq_word(
         av: u64,
         bv: u64,
         rem: u64
-    ) -> bool
+    ) -> bool8
         requires rem > 0u64
         reaches none
     {
@@ -483,11 +501,12 @@ machine words_match(
             _ -> cmp_partial(av, bv, rem)
         }
     }
+
     machine cmp_partial(
         av: u64,
         bv: u64,
         rem: u64
-    ) -> bool
+    ) -> bool8
         requires rem > 0u64 && rem < 8u64
         reaches none
     {
@@ -542,10 +561,11 @@ machine protocol_run(
     _ = blocks? |kernel|::Kernel::memory_release(gate, input);
     _ = |kernel|::Kernel::close(gate, ch.send);
     _ = |kernel|::Kernel::close(gate, ch.recv);
-    transition |helpers|::ok(hostile) && d1 == 0u64 && |helpers|::ok(input) && |helpers|::ok(output) && u1 == 0u64 && m1 == 0u64 && z0 == 0u64
-            && oob1 == |kernel|::INVALID_ARGUMENT && oob2 == |kernel|::INVALID_ARGUMENT && frz == |kernel|::BUSY && inv == |kernel|::INVALID_ARGUMENT
-            && s1 == 0u64 && wb1 == |kernel|::WOULD_BLOCK && io1 == |kernel|::IO_ERROR && s2 == 0u64 && io2 == |kernel|::IO_ERROR && ts == |kernel|::TOO_SMALL
-            && ok8 == 8u64 && v123 == 123u64 && wb2 == |kernel|::WOULD_BLOCK && io3 == |kernel|::IO_ERROR {
+    let condition: bool8 = |helpers|::ok(hostile) && d1 == 0u64 && |helpers|::ok(input) && |helpers|::ok(output) && u1 == 0u64 && m1 == 0u64 && z0 == 0u64
+        && oob1 == |kernel|::INVALID_ARGUMENT && oob2 == |kernel|::INVALID_ARGUMENT && frz == |kernel|::BUSY && inv == |kernel|::INVALID_ARGUMENT
+        && s1 == 0u64 && wb1 == |kernel|::WOULD_BLOCK && io1 == |kernel|::IO_ERROR && s2 == 0u64 && io2 == |kernel|::IO_ERROR && ts == |kernel|::TOO_SMALL
+        && ok8 == 8u64 && v123 == 123u64 && wb2 == |kernel|::WOULD_BLOCK && io3 == |kernel|::IO_ERROR;
+    transition condition {
         true -> 0u64,
         _ -> 7015u64
     }
@@ -575,7 +595,7 @@ machine ping_pong(
     mutable mailbox: Mailbox = Mailbox { writer: output, reader: input, sent: 0u64, received: 0u64 };
     mutable charged_budget: [u64; 8];
     _ = |kernel|::Kernel::resource_budget(gate, @mutable charged_budget);
-    let rounds_succeeded: bool = blocks? do_rounds(gate, @mutable mailbox, request_bell.signal, reply_bell.wait, 0u64);
+    let rounds_succeeded: bool8 = blocks? do_rounds(gate, @mutable mailbox, request_bell.signal, reply_bell.wait, 0u64);
     let child_outcome: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, child);
     mutable after_rounds_budget: [u64; 8];
     _ = |kernel|::Kernel::resource_budget(gate, @mutable after_rounds_budget);
@@ -584,9 +604,10 @@ machine ping_pong(
     let released_address_result: u64 = |kernel|::Kernel::memory_address(gate, output);
     _ = |helpers|::notify_release_all(gate, request_bell);
     _ = |helpers|::notify_release_all(gate, reply_bell);
-    transition |helpers|::ok(input) && rounds_succeeded && child_outcome.status == 0u64 && child_outcome.kind == |helpers|::EXIT_RETURNED && child_outcome.value == 0u64
-            && after_rounds_budget[3] == charged_budget[3] && after_rounds_budget[4] == charged_budget[4] && after_rounds_budget[5] == charged_budget[5]
-            && released_address_result == |kernel|::BAD_HANDLE {
+    let condition: bool8 = |helpers|::ok(input) && rounds_succeeded && child_outcome.status == 0u64 && child_outcome.kind == |helpers|::EXIT_RETURNED
+        && child_outcome.value == 0u64 && after_rounds_budget[3] == charged_budget[3] && after_rounds_budget[4] == charged_budget[4] && after_rounds_budget[5] == charged_budget[5]
+        && released_address_result == |kernel|::BAD_HANDLE;
+    transition condition {
         true -> 0u64,
         _ -> 7028u64
     }
@@ -597,7 +618,7 @@ machine ping_pong(
         req_sig: u64,
         rep_wt: u64,
         round: u64
-    ) -> bool
+    ) -> bool8
         requires round <= ROUNDS
         reaches none
         blocks?
@@ -607,13 +628,14 @@ machine ping_pong(
             true -> blocks? one(gate, mb, req_sig, rep_wt, round),
             _ -> true
         }
+
         machine one(
             gate: @|kernel|::Gate,
             mb: @mutable Mailbox,
             req_sig: u64,
             rep_wt: u64,
             round: u64
-        ) -> bool
+        ) -> bool8
             requires round < ROUNDS
             reaches none
             blocks?
@@ -623,24 +645,25 @@ machine ping_pong(
             let len: u64 = fill_pattern(round, @mutable pat);
             let s: u64 = blocks? mb_try_send(gate, mb, @pat, len);
             _ = |kernel|::Kernel::notify_signal(gate, req_sig);
-            let recv_ok: bool = blocks? await_reply(gate, mb, rep_wt, @pat, len);
+            let recv_ok: bool8 = blocks? await_reply(gate, mb, rep_wt, @pat, len);
             maybe_extra_sig(gate, req_sig, round % 7u64 == 0u64);
             transition s == 0u64 && recv_ok {
                 true -> blocks? do_rounds(gate, mb, req_sig, rep_wt, round + 1u64),
                 _ -> false
             }
+
             machine maybe_extra_sig(
                 gate: @|kernel|::Gate,
                 req_sig: u64,
-                fire: bool
+                fire: bool8
             )
                 reaches none
             {
-                transition fire {
+                match fire {
                     true -> do_sig(gate, req_sig),
-                    _ -> {
-                    }
-                }
+                    _ -> {}
+                };
+
                 machine do_sig(
                     gate: @|kernel|::Gate,
                     req_sig: u64
@@ -651,13 +674,14 @@ machine ping_pong(
                 }
             }
         }
+
         machine await_reply(
             gate: @|kernel|::Gate,
             mb: @mutable Mailbox,
             rep_wt: u64,
             pat: @[u64; 32],
             len: u64
-        ) -> bool
+        ) -> bool8
             requires len <= 256u64
             reaches none
             blocks?
@@ -665,19 +689,21 @@ machine ping_pong(
         {
             mutable got: [u64; 32];
             let n: u64 = blocks? mb_try_recv(gate, mb, @mutable got, 256u64);
-            transition {
+            let outcome: bool8 = match {
                 n == |kernel|::WOULD_BLOCK -> blocks? wait_and_retry(gate, mb, rep_wt, pat, len),
                 n == len && words_match(@got, pat, len, 0u64) -> true,
                 _ -> false
-            }
+            };
+            outcome
         }
+
         machine wait_and_retry(
             gate: @|kernel|::Gate,
             mb: @mutable Mailbox,
             rep_wt: u64,
             pat: @[u64; 32],
             len: u64
-        ) -> bool
+        ) -> bool8
             requires len <= 256u64
             reaches none
             blocks?
@@ -741,9 +767,11 @@ machine retained(
     _ = blocks? |kernel|::Kernel::memory_release(gate, reader);
     _ = |helpers|::send_word(gate, ctrl2.send, 0x64657361656c6572u64, 8u64);
     let second_child_outcome: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, next);
-    transition |helpers|::ok(reader) && first_child_outcome.status == 0u64 && first_child_outcome.kind == |helpers|::EXIT_RETURNED && first_child_outcome.value == 0u64
-            && unmap_status == 0u64 && unmapped_address == |kernel|::BAD_ADDRESS && remap_status == 0u64 && load_status == 0u64 && retained_words[0] == 0x12345678u64
-            && second_child_outcome.status == 0u64 && second_child_outcome.kind == |helpers|::EXIT_RETURNED && second_child_outcome.value == 0u64 {
+    let condition: bool8 = |helpers|::ok(reader) && first_child_outcome.status == 0u64 && first_child_outcome.kind == |helpers|::EXIT_RETURNED
+        && first_child_outcome.value == 0u64 && unmap_status == 0u64 && unmapped_address == |kernel|::BAD_ADDRESS && remap_status == 0u64 && load_status == 0u64
+        && retained_words[0] == 0x12345678u64 && second_child_outcome.status == 0u64 && second_child_outcome.kind == |helpers|::EXIT_RETURNED
+        && second_child_outcome.value == 0u64;
+    transition condition {
         true -> 0u64,
         _ -> 7045u64
     }
@@ -800,10 +828,11 @@ public machine run(
     mutable p2: [u64; 8];
     _ = |kernel|::Kernel::resource_budget(gate, @mutable b2);
     _ = |kernel|::Kernel::physical_budget(gate, @mutable p2);
-    transition rp == 0u64 && a1 == 0u64 && r1 == 0u64 && r2 == 0u64 && r3 == 0u64 && r4 == 0u64 && r5 == 0u64 && a2 == 0u64 && |helpers|::budgets_equal6(
-            @b2,
-            @baseline
-        ) && |helpers|::budgets_equal2(@p2, @phys) {
+    let condition: bool8 = rp == 0u64 && a1 == 0u64 && r1 == 0u64 && r2 == 0u64 && r3 == 0u64 && r4 == 0u64 && r5 == 0u64 && a2 == 0u64 && |helpers|::budgets_equal6(
+        @b2,
+        @baseline
+    ) && |helpers|::budgets_equal2(@p2, @phys);
+    transition condition {
         true -> announce(gate),
         _ -> |helpers|::write_fail(gate, 7062u64)
     }
@@ -942,9 +971,10 @@ public machine worker(
         let signal: u64 = blocks? |helpers|::notify_accept(gate, input);
         mutable mb: Mailbox = Mailbox { writer: writer, reader: reader, sent: 0u64, received: 0u64 };
         _ = |helpers|::send_word(gate, output, 0x7964616572u64, 5u64);
-        let ok_r: bool = blocks? echo_rounds(gate, @mutable mb, wait, signal, 0u64);
-        transition bh == |kernel|::BAD_HANDLE && pr == |kernel|::BAD_ADDRESS && ts == |kernel|::TOO_SMALL && |helpers|::ok(reader) && d1 == |kernel|::DENIED
-                && d2 == |kernel|::DENIED && ok_r {
+        let ok_r: bool8 = blocks? echo_rounds(gate, @mutable mb, wait, signal, 0u64);
+        let condition: bool8 = bh == |kernel|::BAD_HANDLE && pr == |kernel|::BAD_ADDRESS && ts == |kernel|::TOO_SMALL && |helpers|::ok(reader)
+            && d1 == |kernel|::DENIED && d2 == |kernel|::DENIED && ok_r;
+        transition condition {
             true -> 0u64,
             _ -> 7082u64
         }
@@ -955,7 +985,7 @@ public machine worker(
             wt: u64,
             sig: u64,
             round: u64
-        ) -> bool
+        ) -> bool8
             requires round <= ROUNDS
             reaches none
             blocks?
@@ -965,13 +995,14 @@ public machine worker(
                 true -> blocks? one(gate, mb, wt, sig, round),
                 _ -> true
             }
+
             machine one(
                 gate: @|kernel|::Gate,
                 mb: @mutable Mailbox,
                 wt: u64,
                 sig: u64,
                 round: u64
-            ) -> bool
+            ) -> bool8
                 requires round < ROUNDS
                 reaches none
                 blocks?
@@ -979,12 +1010,13 @@ public machine worker(
             {
                 mutable pat: [u64; 32];
                 let exp_len: u64 = fill_pattern(round, @mutable pat);
-                let ok_recv: bool = blocks? await_and_reply(gate, mb, wt, sig, @pat, exp_len);
+                let ok_recv: bool8 = blocks? await_and_reply(gate, mb, wt, sig, @pat, exp_len);
                 transition ok_recv {
                     true -> blocks? echo_rounds(gate, mb, wt, sig, round + 1u64),
                     _ -> false
                 }
             }
+
             machine await_and_reply(
                 gate: @|kernel|::Gate,
                 mb: @mutable Mailbox,
@@ -992,7 +1024,7 @@ public machine worker(
                 sig: u64,
                 pat: @[u64; 32],
                 exp_len: u64
-            ) -> bool
+            ) -> bool8
                 requires exp_len <= 256u64
                 reaches none
                 blocks?
@@ -1000,12 +1032,14 @@ public machine worker(
             {
                 mutable got: [u64; 32];
                 let n: u64 = blocks? mb_try_recv(gate, mb, @mutable got, 256u64);
-                transition {
+                let outcome: bool8 = match {
                     n == |kernel|::WOULD_BLOCK -> blocks? wait_retry(gate, mb, wt, sig, pat, exp_len),
                     n == exp_len && words_match(@got, pat, exp_len, 0u64) -> blocks? send_back(gate, mb, sig, @got, exp_len),
                     _ -> false
-                }
+                };
+                outcome
             }
+
             machine wait_retry(
                 gate: @|kernel|::Gate,
                 mb: @mutable Mailbox,
@@ -1013,7 +1047,7 @@ public machine worker(
                 sig: u64,
                 pat: @[u64; 32],
                 exp_len: u64
-            ) -> bool
+            ) -> bool8
                 requires exp_len <= 256u64
                 reaches none
                 blocks?
@@ -1025,13 +1059,14 @@ public machine worker(
                     _ -> false
                 }
             }
+
             machine send_back(
                 gate: @|kernel|::Gate,
                 mb: @mutable Mailbox,
                 sig: u64,
                 got: @[u64; 32],
                 len: u64
-            ) -> bool
+            ) -> bool8
                 requires len <= 256u64
                 reaches none
                 blocks?

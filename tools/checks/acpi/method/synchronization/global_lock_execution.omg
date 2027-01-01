@@ -22,7 +22,7 @@ const CHEK: u32 = 0x4b454843;
 const RESERVED: u32 = 0x12345678;
 data Simulation [copy] {
     ownership: |lock|::Ownership;
-    local_only: bool;
+    local_only: bool8;
     word: u32;
     exchanges: u64;
 }
@@ -31,15 +31,16 @@ machine run(
     body: @[u8],
     size: |integers|::IntegerSize,
     expected: u64
-) -> bool {
+) -> bool8 {
     exercise(body, size, expected, false) && exercise(body, size, expected, true)
 }
+
 machine exercise(
     body: @[u8],
     size: |integers|::IntegerSize,
     expected: u64,
-    local_only: bool
-) -> bool {
+    local_only: bool8
+) -> bool8 {
     mutable loaded: |init|::Initialized = |fixture|::load(body, size);
     let state: @mutable |program|::Program = @mutable loaded.program;
     mutable runtime: |rt|::Runtime;
@@ -57,7 +58,7 @@ machine exercise(
 machine diagnostics(
     body: @[u8],
     size: |integers|::IntegerSize
-) -> bool {
+) -> bool8 {
     let loaded: |init|::Initialized = |fixture|::load(body, size);
     let mask: u64 = |integers|::integer_mask(size);
     loaded.outcome in |init|::InitializationOutcome::Loaded && response(loaded.program, size, 0, true, 0) && response(loaded.program, size, 1, true, 1)
@@ -68,28 +69,28 @@ machine response(
     initial: |program|::Program,
     size: |integers|::IntegerSize,
     argument: u64,
-    debugger: bool,
+    debugger: bool8,
     expected: u64
-) -> bool {
+) -> bool8 {
     mutable state: |program|::Program = initial;
     mutable runtime: |rt|::Runtime;
     state.store.debug_output = match debugger {
         true -> |model|::DebugOutput::RequireService,
         false -> |model|::DebugOutput::NoDebugger
     };
-    let entered: bool = start(@state, @mutable runtime, size, CHEK, argument);
+    let entered: bool8 = start(@state, @mutable runtime, size, CHEK, argument);
     let status: |exec|::ExecutionOutcome = advance(@mutable state, @mutable runtime);
     let result: |engine|::ExecutionResult = |engine|::finish_method_with_source(@state.source, @mutable state.store, @runtime, size);
-    entered &&
-    state.store.space.count == initial.store.space.count && match debugger && argument != 0 {
-        true -> status == |exec|::ExecutionOutcome::UnresolvedService && !runtime.finished && |methods|::error(
-            result,
-            |exec|::ExecutionOutcome::UnresolvedService
-        ) && match result.host_request {
-            |exec|::HostRequest::DebugBytes { string, length, bytes } -> string && length == 34 && message(@bytes, "Failed to acquire the global lock!", 0),
-            _ -> false
-        }, false -> status == |exec|::ExecutionOutcome::Success && runtime.finished && runtime.locks.count == 0 && result.host_request in |exec|::HostRequest::None
-            && |methods|::number(result, expected)
+    entered && state.store.space.count == initial.store.space.count && match debugger && argument != 0 {
+        true ->
+            status == |exec|::ExecutionOutcome::UnresolvedService && !runtime.finished && |methods|::error(result, |exec|::ExecutionOutcome::UnresolvedService)
+                && match result.host_request {
+                |exec|::HostRequest::DebugBytes { string, length, bytes } -> string && length == 34 && message(@bytes, "Failed to acquire the global lock!", 0),
+                _ -> false
+            },
+        false ->
+            status == |exec|::ExecutionOutcome::Success && runtime.finished && runtime.locks.count == 0 && result.host_request in |exec|::HostRequest::None
+                && |methods|::number(result, expected)
     }
 }
 
@@ -97,7 +98,7 @@ machine message(
     actual: @[u8; 256],
     expected: @[u8],
     at: u64
-) -> bool
+) -> bool8
     requires at <= 34
     terminates by 34 - at
 {
@@ -114,10 +115,10 @@ machine start(
     size: |integers|::IntegerSize,
     name: u32,
     argument: u64
-) -> bool {
+) -> bool8 {
     let target: |model|::Lookup = |namespace|::get_in(@state.store.space, |methods|::path(name));
     let id: u64 = target.object;
-    transition target.outcome == |model|::Outcome::Success && id < state.store.space.object_count && id < 64 {
+    let dispatch_result: bool8 = match target.outcome == |model|::Outcome::Success && id < state.store.space.object_count && id < 64 {
         false -> false,
         true -> {
             mutable args: [|exec|::Operand; 7];
@@ -147,7 +148,8 @@ machine start(
             runtime.frames[0].namespace_base = state.store.space.count;
             entry.outcome == |exec|::ExecutionOutcome::UnresolvedSynchronization && gate(state, runtime, 0, name, level, argument)
         }
-    }
+    };
+    dispatch_result
 }
 
 // Only this fixture supplies a simulated successful serialized entry.
@@ -159,22 +161,26 @@ machine gate(
     name: u32,
     level: u8,
     argument: u64
-) -> bool
+) -> bool8
     requires at <= 1
 {
     let target: |model|::Lookup = |namespace|::get_in(@state.store.space, |methods|::path(name));
     let frame: @|exec|::Frame = @runtime.frames[at];
-    let requested: bool = match frame.host_request {
+    let requested: bool8 = match frame.host_request {
         |exec|::HostRequest::SerializedMethod { path, sync_level } -> path.absolute && path.count == 1 && path.segments[0] == name && sync_level == level,
         _ -> false
     };
-    let bound: bool = match frame.arguments[0] {
+    let bound: bool8 = match frame.arguments[0] {
         |exec|::Binding::Uninitialized -> name == MAIN && at == 0,
         |exec|::Binding::Integer { number } -> name == CHEK && number == argument,
         _ -> false
     };
-    transition requested && bound && runtime.count == at && runtime.locks.count == at && frame.pc == frame.body.start && frame.method_gate in |exec|::MethodGate::None
-            && target.outcome == |model|::Outcome::Success && target.object < 64 && |private_sync|::enter(@mutable runtime.locks, target.object, level) == |exec|::ExecutionOutcome::Success {
+    let dispatch_result: bool8 = match requested && bound && runtime.count == at && runtime.locks.count == at && frame.pc == frame.body.start
+            && frame.method_gate in |exec|::MethodGate::None && target.outcome == |model|::Outcome::Success && target.object < 64 && |private_sync|::enter(
+            @mutable runtime.locks,
+            target.object,
+            level
+        ) == |exec|::ExecutionOutcome::Success {
         false -> false,
         true -> {
             runtime.frames[0].host_request = |exec|::HostRequest::None;
@@ -184,7 +190,8 @@ machine gate(
             runtime.outcome = |exec|::ExecutionOutcome::Success;
             true
         }
-    }
+    };
+    dispatch_result
 }
 
 machine sequence(
@@ -192,8 +199,8 @@ machine sequence(
     runtime: @mutable |rt|::Runtime,
     size: |integers|::IntegerSize,
     expected: u64,
-    local_only: bool
-) -> bool {
+    local_only: bool8
+) -> bool8 {
     mutable sim: Simulation;
     sim.local_only = local_only;
     let exchanges: u64 = match local_only {
@@ -202,9 +209,9 @@ machine sequence(
     };
     sim.word = RESERVED;
     let base: u64 = state.store.space.count;
-    let acquired: bool = acquire(state, runtime, @mutable sim, 1) && acquire(state, runtime, @mutable sim, 2) && acquire(state, runtime, @mutable sim, 3)
+    let acquired: bool8 = acquire(state, runtime, @mutable sim, 1) && acquire(state, runtime, @mutable sim, 2) && acquire(state, runtime, @mutable sim, 3)
         && acquire(state, runtime, @mutable sim, 4);
-    let released: bool = acquired && release(state, runtime, @mutable sim, 3) && release(state, runtime, @mutable sim, 2) && release(
+    let released: bool8 = acquired && release(state, runtime, @mutable sim, 3) && release(state, runtime, @mutable sim, 2) && release(
         state,
         runtime,
         @mutable sim,
@@ -230,9 +237,9 @@ machine acquire(
     runtime: @mutable |rt|::Runtime,
     sim: @mutable Simulation,
     depth: u64
-) -> bool {
-    let stopped: bool = advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization;
-    let global: bool = match runtime.frames[0].host_request {
+) -> bool8 {
+    let stopped: bool8 = advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization;
+    let global: bool8 = match runtime.frames[0].host_request {
         |exec|::HostRequest::MutexAcquire { target, timeout } -> target in |exec|::MutexTarget::FirmwareGlobal && timeout == 0xffff,
         _ -> false
     };
@@ -241,8 +248,8 @@ machine acquire(
         true -> |lock|::acquire_without_facs(sim.ownership, 1, 0xffff),
         false -> |lock|::acquire(sim.ownership, 1, 0xffff, sim.word)
     };
-    transition stopped && global && runtime.count == 1 && runtime.locks.count == 1 && word.outcome == |model|::Outcome::Success && word.value == 0xffff
-            && apply(sim, plan, depth) {
+    let dispatch_result: bool8 = match stopped && global && runtime.count == 1 && runtime.locks.count == 1 && word.outcome == |model|::Outcome::Success
+            && word.value == 0xffff && apply(sim, plan, depth) {
         false -> false,
         true -> {
             runtime.frames[0].pc = word.next;
@@ -251,7 +258,8 @@ machine acquire(
             advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization && runtime.frames[0].host_request in |exec|::HostRequest::SerializedMethod
                 && gate(state, runtime, 1, CHEK, 15, 0)
         }
-    }
+    };
+    dispatch_result
 }
 
 machine release(
@@ -259,9 +267,9 @@ machine release(
     runtime: @mutable |rt|::Runtime,
     sim: @mutable Simulation,
     depth: u64
-) -> bool {
-    let stopped: bool = advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization;
-    let global: bool = match runtime.frames[0].host_request {
+) -> bool8 {
+    let stopped: bool8 = advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization;
+    let global: bool8 = match runtime.frames[0].host_request {
         |exec|::HostRequest::MutexRelease { target } -> target in |exec|::MutexTarget::FirmwareGlobal,
         _ -> false
     };
@@ -269,22 +277,23 @@ machine release(
         true -> |lock|::release_without_facs(sim.ownership, 1),
         false -> |lock|::release(sim.ownership, 1, sim.word)
     };
-    transition stopped && global && runtime.count == 1 && runtime.locks.count == 1 && apply(sim, plan, depth) {
+    let dispatch_result: bool8 = match stopped && global && runtime.count == 1 && runtime.locks.count == 1 && apply(sim, plan, depth) {
         false -> false,
         true -> {
             runtime.frames[0].host_request = |exec|::HostRequest::None;
             runtime.outcome = |exec|::ExecutionOutcome::Success;
             true
         }
-    }
+    };
+    dispatch_result
 }
 
 machine apply(
     sim: @mutable Simulation,
     plan: |lock|::Plan,
     expected: u64
-) -> bool {
-    let accepted: bool = match plan {
+) -> bool8 {
+    let accepted: bool8 = match plan {
         |lock|::Plan::Local { next } -> {
             sim.ownership = next;
             true

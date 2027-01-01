@@ -37,15 +37,17 @@ machine connect(
 {
     let startup: |runtime|::Startup = |runtime|::start(gate);
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition startup {
+    let outcome: u64 = match startup {
         |runtime|::Startup::Ready { environment } ->
             match tick {
                 |time|::Tick::Read { value } -> blocks? attached(gate, @environment, clock, |time|::after(value, 1000)),
                 _ -> (1u64)
             },
         _ -> (1u64)
-    }
+    };
+    outcome
 }
+
 machine attached(
     gate: @|kernel|::Gate,
     env: @|runtime|::Environment,
@@ -59,13 +61,13 @@ machine attached(
     mutable control: |server|::Server;
     mutable parent: |services|::Services;
     let status: u64 = blocks? |owner|::open(gate, @mutable control, deadline);
-    transition status == 0 {
+    let outcome: u64 = match status == 0 {
         true -> {
             let opened: u64 = blocks? |services|::open(gate, @mutable parent, env, deadline);
-            transition opened == 0 {
+            match opened == 0 {
                 true -> {
                     let ready: u64 = blocks? |services|::interaction(gate, @mutable parent, clock, 1, 1);
-                    transition ready == 0 {
+                    match ready == 0 {
                         true -> blocks? active(gate, clock),
                         false -> (ready)
                     }
@@ -74,7 +76,8 @@ machine attached(
             }
         },
         false -> (status)
-    }
+    };
+    outcome
 }
 
 machine active(
@@ -90,6 +93,7 @@ machine active(
     let length: u64 = copy(message, @mutable line, 0);
     let sent: u64 = |kernel|::Kernel::write_bytes(gate, @line, length);
     blocks? spin(gate, clock, 0)
+
     machine copy(
         message: @[u8],
         line: @mutable [u8; 256],
@@ -99,13 +103,14 @@ machine active(
         ensures result <= 256
         terminates by 256 - at
     {
-        transition at < message.length && at < 256 {
+        let outcome: u64 = match at < message.length && at < 256 {
             true -> {
                 line[at] = message[at];
                 copy(message, line, at + 1)
             },
             false -> (at)
-        }
+        };
+        outcome
     }
 }
 

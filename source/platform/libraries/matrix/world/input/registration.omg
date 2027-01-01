@@ -17,14 +17,15 @@ public data Registered [copy] {
     case Created(value: u64);
     case Refused(code: u64);
 }
+
 // Owner words from INPUT_GROUP_CREATE to INPUT_SELECT. Creation replies with the
 // fresh local name; injection accepts only a registered, retained channel.
 public machine owner_command(
     world: @mutable |level|::World,
     words: @[u64; 8]
 ) -> [u64; 8] {
-    let injectable: bool = registered(world, words[1]);
-    transition {
+    let injectable: bool8 = registered(world, words[1]);
+    let outcome: [u64; 8] = match {
         words[0] == |main|::INPUT_GROUP_CREATE && |geometry|::zeros_from(words, 1u64) -> created(register_group(world)),
         words[0] == |main|::INPUT_CHANNEL_CREATE && words[1] <= 0xffffffffu64 && |geometry|::zeros_from(words, 2u64) ->
             created(register_stream(world, words[1])),
@@ -39,16 +40,20 @@ public machine owner_command(
         words[0] == |main|::INPUT_KEY && injectable && |geometry|::zeros_from(words, 4u64) ->
             (|geometry|::error(|keys|::route(world, |names|::local(words[1]), words[2], words[3]))),
         _ -> (|geometry|::error(|main|::DENIED))
-    }
+    };
+    outcome
+
     machine created(
         result: Registered
     ) -> [u64; 8] {
-        transition result {
+        let outcome: [u64; 8] = match result {
             Registered::Created { value } -> (named(value)),
             Registered::Refused { code } -> (|geometry|::error(code))
-        }
+        };
+        outcome
     }
 }
+
 machine named(
     value: u64
 ) -> [u64; 8] {
@@ -56,34 +61,39 @@ machine named(
     words[1] = value;
     words
 }
+
 // A live local channel whose group is retained by this owner.
 machine registered(
     world: @|level|::World,
     id: u64
-) -> bool {
+) -> bool8 {
     let index: u64 = |input_main|::stream_of(@world.input, |names|::local(id));
     transition id != 0u64 && id <= 0xffffffffu64 && index < 4u64 {
         true -> live(world, index),
         _ -> (false)
     }
+
     machine live(
         world: @|level|::World,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index < 4u64
     {
         let group: u64 = world.input.streams[index].group;
         !world.input.streams[index].retiring && world.input.groups[group].retained
     }
 }
+
 // A fresh local group that this owner retains until it releases it.
 public machine register_group(
     world: @mutable |level|::World
 ) -> Registered {
-    transition |geometry|::valid_grant(world.parent) {
+    let condition: bool8 = |geometry|::valid_grant(world.parent);
+    transition condition {
         true -> reaped(world),
         _ -> (Registered::Refused { code: |main|::DENIED })
     }
+
     machine reaped(
         world: @mutable |level|::World
     ) -> Registered {
@@ -95,6 +105,7 @@ public machine register_group(
             _ -> (Registered::Refused { code: |main|::NO_MEMORY })
         }
     }
+
     machine allocated(
         world: @mutable |level|::World,
         id: u64,
@@ -110,15 +121,18 @@ public machine register_group(
         Registered::Created { value: id }
     }
 }
+
 // A fresh local stream in a retained group.
 public machine register_stream(
     world: @mutable |level|::World,
     group: u64
 ) -> Registered {
-    transition |geometry|::valid_grant(world.parent) {
+    let condition: bool8 = |geometry|::valid_grant(world.parent);
+    transition condition {
         true -> reaped(world, group),
         _ -> (Registered::Refused { code: |main|::DENIED })
     }
+
     machine reaped(
         world: @mutable |level|::World,
         group: u64
@@ -130,6 +144,7 @@ public machine register_stream(
             _ -> (Registered::Refused { code: |main|::DENIED })
         }
     }
+
     machine held(
         world: @mutable |level|::World,
         group: u64,
@@ -144,6 +159,7 @@ public machine register_stream(
             _ -> bound(world, group, last + 1u64)
         }
     }
+
     machine bound(
         world: @mutable |level|::World,
         group: u64,
@@ -156,22 +172,26 @@ public machine register_stream(
         }
     }
 }
+
 public machine release_group(
     world: @mutable |level|::World,
     id: u64
 ) -> u64 {
     retire_group_named(world, |names|::local(id))
 }
+
 // A retained group ends once no stream routes through it; recipients then
 // receive GROUP_RETIRED after their channel boundaries.
 public machine retire_group_named(
     world: @mutable |level|::World,
     id: |names|::Name
 ) -> u64 {
-    transition |geometry|::valid_grant(world.parent) {
+    let condition: bool8 = |geometry|::valid_grant(world.parent);
+    transition condition {
         true -> reaped(world, id),
         _ -> (|main|::DENIED)
     }
+
     machine reaped(
         world: @mutable |level|::World,
         id: |names|::Name
@@ -183,6 +203,7 @@ public machine retire_group_named(
             _ -> (|main|::DENIED)
         }
     }
+
     machine found(
         world: @mutable |level|::World,
         id: |names|::Name,
@@ -190,13 +211,14 @@ public machine retire_group_named(
     ) -> u64
         requires index < 4u64
     {
-        let in_use: bool = |input_main|::group_in_use(@world.input, index);
+        let in_use: bool8 = |input_main|::group_in_use(@world.input, index);
         transition {
             !world.input.groups[index].retained -> (|main|::DENIED),
             in_use -> (|main|::BUSY),
             _ -> ending(world, id, index)
         }
     }
+
     machine ending(
         world: @mutable |level|::World,
         id: |names|::Name,
@@ -210,21 +232,25 @@ public machine retire_group_named(
         0u64
     }
 }
+
 public machine retire_stream(
     world: @mutable |level|::World,
     id: u64
 ) -> u64 {
     retire_named(world, |names|::local(id))
 }
+
 public machine retire_named(
     world: @mutable |level|::World,
     id: |names|::Name
 ) -> u64 {
     let index: u64 = |input_main|::stream_of(@world.input, id);
-    transition |geometry|::valid_grant(world.parent) && |names|::valid(id) && index < 4u64 {
+    let condition: bool8 = |geometry|::valid_grant(world.parent) && |names|::valid(id) && index < 4u64;
+    transition condition {
         true -> found(world, id, index),
         _ -> (|main|::DENIED)
     }
+
     machine found(
         world: @mutable |level|::World,
         id: |names|::Name,
@@ -237,6 +263,7 @@ public machine retire_named(
             _ -> ending(world, id, index)
         }
     }
+
     machine ending(
         world: @mutable |level|::World,
         id: |names|::Name,
@@ -249,6 +276,7 @@ public machine retire_named(
         0u64
     }
 }
+
 // Stop accepting on the stream and give every recipient its RETIRED boundary.
 public machine retire_index(
     world: @mutable |level|::World,
@@ -261,6 +289,7 @@ public machine retire_index(
     |input_main|::cancel(@mutable world.input.streams[index]);
     retire_in_children(world, index, id, 0u64);
 }
+
 machine retire_in_children(
     world: @mutable |level|::World,
     index: u64,
@@ -274,6 +303,7 @@ machine retire_in_children(
         true -> retired_in(world, index, id, slot),
         _ -> done()
     }
+
     machine retired_in(
         world: @mutable |level|::World,
         index: u64,
@@ -289,6 +319,7 @@ machine retire_in_children(
         }
     }
 }
+
 machine retire_group_in_children(
     world: @mutable |level|::World,
     index: u64,
@@ -302,6 +333,7 @@ machine retire_group_in_children(
         true -> retired_in(world, index, id, slot),
         _ -> done()
     }
+
     machine retired_in(
         world: @mutable |level|::World,
         index: u64,
@@ -317,6 +349,7 @@ machine retire_group_in_children(
         }
     }
 }
+
 // Release what no recipient holds any more: dead producer grants, drained
 // retiring streams, groups without streams that nobody retains, drained groups.
 public machine reap(
@@ -326,6 +359,7 @@ public machine reap(
     reap_streams(world, 0u64);
     reap_groups(world, 0u64);
 }
+
 machine reap_streams(
     world: @mutable |level|::World,
     index: u64
@@ -337,6 +371,7 @@ machine reap_streams(
         true -> checked(world, index),
         _ -> done()
     }
+
     machine checked(
         world: @mutable |level|::World,
         index: u64
@@ -345,12 +380,13 @@ machine reap_streams(
         terminates by index -> |nat|::Nat::IncreasingTo(4u64)
     {
         let id: |names|::Name = world.input.streams[index].id;
-        let retained: bool = stream_retained(world, index, id, 0u64);
+        let retained: bool8 = stream_retained(world, index, id, 0u64);
         transition world.input.streams[index].retiring && !retained {
             true -> emptied(world, index),
             _ -> reap_streams(world, index + 1u64)
         }
     }
+
     machine emptied(
         world: @mutable |level|::World,
         index: u64
@@ -365,12 +401,13 @@ machine reap_streams(
         }
     }
 }
+
 machine stream_retained(
     world: @|level|::World,
     index: u64,
     id: |names|::Name,
     slot: u64
-) -> bool
+) -> bool8
     requires slot <= 5u64 && index <= 3u64
     terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
 {
@@ -378,21 +415,24 @@ machine stream_retained(
         true -> checked(world, index, id, slot),
         _ -> (false)
     }
+
     machine checked(
         world: @|level|::World,
         index: u64,
         id: |names|::Name,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot < 5u64 && index <= 3u64
         terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
     {
-        transition |children|::retains_input(@world.children[slot], index, id) {
+        let condition: bool8 = |children|::retains_input(@world.children[slot], index, id);
+        transition condition {
             true -> (true),
             _ -> stream_retained(world, index, id, slot + 1u64)
         }
     }
 }
+
 machine reap_groups(
     world: @mutable |level|::World,
     index: u64
@@ -404,6 +444,7 @@ machine reap_groups(
         true -> checked(world, index),
         _ -> done()
     }
+
     machine checked(
         world: @mutable |level|::World,
         index: u64
@@ -412,12 +453,14 @@ machine reap_groups(
         terminates by index -> |nat|::Nat::IncreasingTo(4u64)
     {
         let id: |names|::Name = world.input.groups[index].id;
-        let in_use: bool = |input_main|::group_in_use(@world.input, index);
-        transition |names|::valid(id) && !world.input.groups[index].retained && !world.input.groups[index].retiring && !in_use {
+        let in_use: bool8 = |input_main|::group_in_use(@world.input, index);
+        let condition: bool8 = |names|::valid(id) && !world.input.groups[index].retained && !world.input.groups[index].retiring && !in_use;
+        transition condition {
             true -> ending(world, index, id),
             _ -> drained(world, index, id)
         }
     }
+
     // An unretained group ends with its last stream.
     machine ending(
         world: @mutable |level|::World,
@@ -433,6 +476,7 @@ machine reap_groups(
             _ -> drained(world, index, id)
         }
     }
+
     machine drained(
         world: @mutable |level|::World,
         index: u64,
@@ -441,12 +485,13 @@ machine reap_groups(
         requires index < 4u64
         terminates by index -> |nat|::Nat::IncreasingTo(4u64)
     {
-        let retained: bool = group_retained(world, index, id, 0u64);
+        let retained: bool8 = group_retained(world, index, id, 0u64);
         transition world.input.groups[index].retiring && !retained {
             true -> emptied(world, index),
             _ -> reap_groups(world, index + 1u64)
         }
     }
+
     machine emptied(
         world: @mutable |level|::World,
         index: u64
@@ -461,12 +506,13 @@ machine reap_groups(
         }
     }
 }
+
 machine group_retained(
     world: @|level|::World,
     index: u64,
     id: |names|::Name,
     slot: u64
-) -> bool
+) -> bool8
     requires slot <= 5u64 && index <= 3u64
     terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
 {
@@ -474,33 +520,37 @@ machine group_retained(
         true -> checked(world, index, id, slot),
         _ -> (false)
     }
+
     machine checked(
         world: @|level|::World,
         index: u64,
         id: |names|::Name,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot < 5u64 && index <= 3u64
         terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
     {
-        transition |children|::retains_input_group(@world.children[slot], index, id) {
+        let condition: bool8 = |children|::retains_input_group(@world.children[slot], index, id);
+        transition condition {
             true -> (true),
             _ -> group_retained(world, index, id, slot + 1u64)
         }
     }
 }
+
 // Before taking another upstream snapshot, let recipients drain their boundaries
 // so a replacement channel cannot arrive while an old binding still holds its slot.
 public machine ready(
     world: @mutable |level|::World
-) -> bool {
+) -> bool8 {
     reap(world);
     !any_retiring(@world.input, 0u64)
 }
+
 machine any_retiring(
     input: @|input_main|::Input,
     index: u64
-) -> bool
+) -> bool8
     requires index <= 4u64
     terminates by index -> |nat|::Nat::IncreasingTo(4u64)
 {
@@ -508,10 +558,11 @@ machine any_retiring(
         true -> checked(input, index),
         _ -> (false)
     }
+
     machine checked(
         input: @|input_main|::Input,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index < 4u64
         terminates by index -> |nat|::Nat::IncreasingTo(4u64)
     {
@@ -521,6 +572,7 @@ machine any_retiring(
         }
     }
 }
+
 // Move a local group's keyboard selection to child `target` (slot plus one; zero clears).
 public machine select(
     world: @mutable |level|::World,
@@ -528,10 +580,12 @@ public machine select(
     target: u64
 ) -> u64 {
     let index: u64 = |input_main|::group_of(@world.input, |names|::local(id));
-    transition |geometry|::valid_grant(world.parent) && id != 0u64 && index < 4u64 && target <= 5u64 {
+    let condition: bool8 = |geometry|::valid_grant(world.parent) && id != 0u64 && index < 4u64 && target <= 5u64;
+    transition condition {
         true -> found(world, index, target),
         _ -> (|main|::DENIED)
     }
+
     machine found(
         world: @mutable |level|::World,
         index: u64,
@@ -539,13 +593,15 @@ public machine select(
     ) -> u64
         requires index < 4u64 && target <= 5u64
     {
-        transition {
+        let outcome: u64 = match {
             world.input.groups[index].retiring -> (|main|::DENIED),
             target == 0u64 -> selected(world, index, target),
             !world.children[target -1u64].locked && |geometry|::valid_grant(world.children[target -1u64].grant) -> selected(world, index, target),
             _ -> (|main|::DENIED)
-        }
+        };
+        outcome
     }
+
     machine selected(
         world: @mutable |level|::World,
         index: u64,
@@ -557,5 +613,6 @@ public machine select(
         0u64
     }
 }
+
 machine done() {
 }

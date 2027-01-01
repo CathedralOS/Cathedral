@@ -12,10 +12,11 @@ machine event(
 ) -> |screen|::Event {
     |screen|::Event { kind: kind, a: key, b: raw }
 }
+
 machine key(
     symbol: u64
 ) -> u64 {
-    transition {
+    let outcome: u64 = match {
         symbol >= 97 && symbol <= 122 -> symbol - 32,
         symbol >= 0xffbe && symbol <= 0xffc9 -> symbol - 0xffbe + 112,
         symbol >= 0xffb0 && symbol <= 0xffb9 -> symbol - 0xffb0 + 48,
@@ -45,25 +46,27 @@ machine key(
                         _ -> 0
                     }
             }
-    }
+    };
+    outcome
 }
+
 machine keyboard(
     c: @mutable |x|::Connection,
     packet: @[u8; 32],
-    press: bool
+    press: bool8
 ) -> |screen|::Event {
     let code: u64 = packet[1] as u64;
     let symbol: u64 = c.keys[code * 2] as u64;
     let shifted: u64 = c.keys[code * 2 + 1] as u64;
     let flags: u64 = packet[28] as u64;
-    let letter: bool = symbol >= 97 && symbol <= 122;
-    let upper: bool = (flags & 1 != 0) != (letter && flags & 2 != 0);
+    let letter: bool8 = symbol >= 97 && symbol <= 122;
+    let upper: bool8 = (flags & 1 != 0) != (letter && flags & 2 != 0);
     let text: u64 = match upper && shifted != 0 {
         true -> shifted,
         _ -> symbol
     };
     let value: u64 = key(symbol);
-    let repeat: bool = c.held[code];
+    let repeat: bool8 = c.held[code];
     c.held[code] = press;
     c.text = match {
         !press || flags & 12 != 0 -> 0,
@@ -71,7 +74,7 @@ machine keyboard(
         value == 13 || value == 9 || value == 8 -> value,
         _ -> 0
     };
-    transition {
+    let outcome: |screen|::Event = match {
         !press -> event(257, value, 0),
         value == 115 && flags & 8 != 0 -> event(16, 0, 0),
         _ ->
@@ -83,15 +86,17 @@ machine keyboard(
                     _ -> 0
                 }
             )
-    }
+    };
+    outcome
 }
+
 public machine poll(
     c: @mutable |x|::Connection
 ) -> |screen|::Event
     terminates?
 {
     mutable packet: [u8; 32];
-    transition {
+    let outcome: |screen|::Event = match {
         c.lost -> event(16, 0, 0),
         c.text != 0 -> {
             let text: u64 = c.text;
@@ -104,7 +109,7 @@ public machine poll(
         },
         _ -> {
             let read: i32 = |channel|::event(c.fd, @mutable packet);
-            transition {
+            match {
                 read == 0 -> event(0, 0, 0),
                 read < 0 -> {
                     c.lost = true;
@@ -113,7 +118,8 @@ public machine poll(
                 _ -> decode(c, @packet)
             }
         }
-    }
+    };
+    outcome
 }
 
 // Decode exactly one fixed-size X11 core event. The high bit is SendEvent,
@@ -124,7 +130,7 @@ public machine decode(
 ) -> |screen|::Event {
     let kind: u8 = packet[0] & 127;
     let coordinate: u64 = |bytes|::load_u32_le(@packet[..], 24) as u64;
-    transition {
+    let outcome: |screen|::Event = match {
         kind == 0 || kind == 17 -> {
             c.lost = true;
             event(16, 0, 0)
@@ -143,7 +149,7 @@ public machine decode(
         kind == 10 -> {
             c.focus = false;
             c.buttons = false;
-            let keys: [bool; 256];
+            let keys: [bool8; 256];
             c.held = keys;
             event(8, 0, 0)
         },
@@ -159,5 +165,6 @@ public machine decode(
         kind == 4 && packet[1] == 5 -> event(522, 0xff880000, coordinate),
         kind == 6 -> event(512, 0, coordinate),
         _ -> event(1, 0, 0)
-    }
+    };
+    outcome
 }

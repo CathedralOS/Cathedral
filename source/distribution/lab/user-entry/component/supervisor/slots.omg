@@ -13,7 +13,18 @@ use {runtime}/waiting.omg;
 use {runtime}/admission/offer.omg;
 use {runtime}/admission/pending.omg;
 use {protocol}/services.omg;
-public machine step(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, now: u64) -> u64 reaches none blocks? terminates? requires slot <= 1u64 {
+
+public machine step(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+    requires slot <= 1u64
+{
     transition {
         context.stopping[slot] -> blocks? collecting(gate, context, slot),
         context.slots[slot].pending != 0u64 -> blocks? admitting(gate, context, slot),
@@ -23,42 +34,106 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |main|::State, slot
         _ -> blocks? receive(gate, context, slot, now)
     }
 }
-machine admitting(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
+
+machine admitting(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64
+) -> u64
+    reaches none
+    requires slot <= 1u64
+    blocks?
+    terminates?
+{
     let clock: u64 = admission_clock(context, slot);
     let progress: |pending|::Progress = blocks? |pending|::poll(gate, @mutable context.slots[slot], clock, 300u64, false);
     transition progress {
         |pending|::Progress::Failed { code } -> failed(context, slot, code),
         _ -> (0u64)
     }
-    machine failed(context: @mutable |main|::State, slot: u64, code: u64) -> u64 requires slot <= 1u64 {
+
+    machine failed(
+        context: @mutable |main|::State,
+        slot: u64,
+        code: u64
+    ) -> u64
+        requires slot <= 1u64
+    {
         // The fault must return before collection, with the real task ticket and
         // acquired control intact, and no names for the moved broker endpoints.
-        transition !context.invalid_clock[slot] || (code == |kernel|::BAD_HANDLE
-            && context.slots[slot].live && context.slots[slot].task != 0u64
-            && context.slots[slot].pending == 0u64 && context.slots[slot].control.sender != 0u64
-            && context.slots[slot].handoff[0] == 0u64 && context.slots[slot].handoff[1] == 0u64) {
+        transition !context.invalid_clock[slot] || (code == |kernel|::BAD_HANDLE && context.slots[slot].live && context.slots[slot].task != 0u64
+                && context.slots[slot].pending == 0u64 && context.slots[slot].control.sender != 0u64 && context.slots[slot].handoff[0] == 0u64
+                && context.slots[slot].handoff[1] == 0u64) {
             true -> retained(context, slot, code),
             _ -> (324u64)
         }
     }
-    machine retained(context: @mutable |main|::State, slot: u64, code: u64) -> u64 requires slot <= 1u64 {
+
+    machine retained(
+        context: @mutable |main|::State,
+        slot: u64,
+        code: u64
+    ) -> u64
+        requires slot <= 1u64
+    {
         context.admission_failures[slot] = code;
         context.stopping[slot] = true;
         0u64
     }
 }
-machine admission_clock(context: @|main|::State, slot: u64) -> u64 requires slot <= 1u64 {
-    transition context.invalid_clock[slot] { true -> (0u64), _ -> (context.clock) }
+
+machine admission_clock(
+    context: @|main|::State,
+    slot: u64
+) -> u64
+    requires slot <= 1u64
+{
+    transition context.invalid_clock[slot] {
+        true -> (0u64),
+        _ -> (context.clock)
+    }
 }
-machine departed(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
- blocks? reclaim(gate, context, slot);
+
+machine departed(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64
+) -> u64
+    reaches none
+    requires slot <= 1u64
+    blocks?
+    terminates?
+{
+    blocks? reclaim(gate, context, slot);
     0u64
 }
-machine held(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, now: u64) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
+
+machine held(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64,
+    now: u64
+) -> u64
+    reaches none
+    requires slot <= 1u64
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |server_main|::maintain(gate, @mutable context.slots[slot].listener, now);
- blocks? storage(gate, context, slot, now)
+    blocks? storage(gate, context, slot, now)
 }
-machine receive(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, now: u64) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
+
+machine receive(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64,
+    now: u64
+) -> u64
+    reaches none
+    requires slot <= 1u64
+    blocks?
+    terminates?
+{
     let event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.slots[slot].listener, now);
     transition event {
         |server_main|::Event::Request { frame } -> blocks? request(gate, context, slot, now, frame),
@@ -66,7 +141,19 @@ machine receive(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u6
         |server_main|::Event::Failed { code } -> blocks? departed(gate, context, slot)
     }
 }
-machine request(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, now: u64, frame: |connection_main|::Frame) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
+
+machine request(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    requires slot <= 1u64
+    blocks?
+    terminates?
+{
     let issued: |server_main|::Ticket = |server_main|::ticket(@context.slots[slot].listener);
     transition {
         frame.bytes != 64u64 -> blocks? departed(gate, context, slot),
@@ -75,24 +162,73 @@ machine request(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u6
         _ -> blocks? echo(gate, context, slot, now, issued, frame)
     }
 }
-machine acquire(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, now: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
+
+machine acquire(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64,
+    now: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    requires slot <= 1u64
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |offer|::reply(gate, @mutable context.slots[slot], issued, @frame.payload);
- blocks? storage(gate, context, slot, now)
+    blocks? storage(gate, context, slot, now)
 }
-machine echo(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, now: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
+
+machine echo(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64,
+    now: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    requires slot <= 1u64
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |server_main|::reply_to(gate, @mutable context.slots[slot].listener, issued, @frame.payload);
     context.handled = (context.handled +% 1u64);
- blocks? storage(gate, context, slot, now)
+    blocks? storage(gate, context, slot, now)
 }
+
 // Readiness on the provider's storage receiver includes closure; count only
 // delivered messages. The child's departure is reclaimed through its listener.
-machine storage(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, now: u64) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
+machine storage(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64,
+    now: u64
+) -> u64
+    reaches none
+    requires slot <= 1u64
+    blocks?
+    terminates?
+{
     let receiver: u64 = context.slots[slot].storage.receiver;
     transition receiver != 0u64 {
         true -> blocks? ready(gate, context, slot, now, receiver),
         _ -> (0u64)
     }
-    machine ready(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, now: u64, receiver: u64) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
+
+    machine ready(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::State,
+        slot: u64,
+        now: u64,
+        receiver: u64
+    ) -> u64
+        reaches none
+        requires slot <= 1u64
+        blocks?
+        terminates?
+    {
         mutable interests: [u64; 8];
         interests[1] = receiver;
         let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
@@ -101,7 +237,16 @@ machine storage(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u6
             _ -> (0u64)
         }
     }
-    machine message(gate: @|kernel|::Gate, context: @mutable |main|::State, receiver: u64) -> u64 reaches none blocks? terminates? {
+
+    machine message(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::State,
+        receiver: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable bytes: [u64; 8];
         let received: u64 = blocks? |kernel|::Kernel::receive(gate, receiver, @mutable bytes);
         transition received <= 64u64 {
@@ -109,45 +254,101 @@ machine storage(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u6
             _ -> (0u64)
         }
     }
-    machine counted(context: @mutable |main|::State) -> u64 {
+
+    machine counted(
+        context: @mutable |main|::State
+    ) -> u64 {
         context.stored = (context.stored +% 1u64);
         0u64
     }
 }
+
 // Stop, collect and release the slot; remember how the child ended.
-public machine reclaim(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64) reaches none blocks? terminates? requires slot <= 1u64 {
+public machine reclaim(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64
+)
+    reaches none
+    blocks?
+    terminates?
+    requires slot <= 1u64
+{
     context.stopping[slot] = false;
     transition {
         context.slots[slot].pending != 0u64 -> blocks? abandon(gate, context, slot),
         context.slots[slot].live -> blocks? stopping(gate, context, slot),
         _ -> done()
     }
-    machine abandon(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64) reaches none requires slot <= 1u64 blocks? terminates? {
- blocks? |admission_main|::release(gate, @mutable context.slots[slot]);
+
+    machine abandon(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 1u64
+        blocks?
+        terminates?
+    {
+        blocks? |admission_main|::release(gate, @mutable context.slots[slot]);
         context.exits[slot] = 3u64;
     }
-    machine stopping(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64) reaches none requires slot <= 1u64 blocks? terminates? {
+
+    machine stopping(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 1u64
+        blocks?
+        terminates?
+    {
         let exit: |task_main|::Exit = blocks? |admission_main|::stop(gate, @mutable context.slots[slot]);
         context.exits[slot] = kind(exit);
     }
 }
-machine kind(exit: |task_main|::Exit) -> u64 {
+
+machine kind(
+    exit: |task_main|::Exit
+) -> u64 {
     transition exit {
         |task_main|::Exit::Returned { status } -> returned(status),
         |task_main|::Exit::Fault { vector, error, address, instruction } -> (2u64),
         |task_main|::Exit::Cancelled -> (3u64),
         |task_main|::Exit::Failed { code } -> (4u64)
     }
-    machine returned(status: u64) -> u64 {
-        transition status == 0u64 { true -> (1u64), _ -> (5u64) }
+
+    machine returned(
+        status: u64
+    ) -> u64 {
+        transition status == 0u64 {
+            true -> (1u64),
+            _ -> (5u64)
+        }
     }
 }
-public machine watch(context: @|main|::State, slot: u64, set: @mutable |waiting|::Set) requires slot <= 1u64 {
+
+public machine watch(
+    context: @|main|::State,
+    slot: u64,
+    set: @mutable |waiting|::Set
+)
+    requires slot <= 1u64
+{
     transition context.slots[slot].live && !context.stopping[slot] {
         true -> watched(context, slot, set),
         _ -> done()
     }
-    machine watched(context: @|main|::State, slot: u64, set: @mutable |waiting|::Set) requires slot <= 1u64 {
+
+    machine watched(
+        context: @|main|::State,
+        slot: u64,
+        set: @mutable |waiting|::Set
+    )
+        requires slot <= 1u64
+    {
         |server_main|::watch(@context.slots[slot].listener, set);
         transition context.slots[slot].storage.receiver != 0u64 {
             true -> |waiting|::add(set, |waiting|::IPC, context.slots[slot].storage.receiver),
@@ -155,35 +356,79 @@ public machine watch(context: @|main|::State, slot: u64, set: @mutable |waiting|
         }
     }
 }
-public machine flag(live: bool) -> u64 {
-    transition live { true -> (1u64), _ -> (0u64) }
-}
-machine done() {}
 
-public machine collecting(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64) -> u64 reaches none blocks? terminates? requires slot <= 1u64 {
+public machine flag(
+    live: bool8
+) -> u64 {
+    transition live {
+        true -> (1u64),
+        _ -> (0u64)
+    }
+}
+
+machine done() {
+}
+
+public machine collecting(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    slot: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+    requires slot <= 1u64
+{
     let result: |retirement|::Retirement = |retirement|::poll(gate, @mutable context.slots[slot]);
     transition result {
         |retirement|::Retirement::Pending -> (0u64),
         |retirement|::Retirement::Failed { code } -> (code),
         |retirement|::Retirement::Ready { outcome } -> blocks? collected(gate, context, slot, outcome)
     }
-    machine collected(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, outcome: |retirement|::Outcome) -> u64 reaches none requires slot <= 1u64 blocks? terminates? {
- blocks? |admission_main|::release(gate, @mutable context.slots[slot]);
+
+    machine collected(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::State,
+        slot: u64,
+        outcome: |retirement|::Outcome
+    ) -> u64
+        reaches none
+        requires slot <= 1u64
+        blocks?
+        terminates?
+    {
+        blocks? |admission_main|::release(gate, @mutable context.slots[slot]);
         context.stopping[slot] = false;
         context.exits[slot] = finished_kind(outcome, context.admission_failures[slot]);
         0u64
     }
 }
-machine finished_kind(outcome: |retirement|::Outcome, failure: u64) -> u64 {
-    transition failure != 0u64 { true -> (failure), _ -> stopped_kind(outcome) }
+
+machine finished_kind(
+    outcome: |retirement|::Outcome,
+    failure: u64
+) -> u64 {
+    transition failure != 0u64 {
+        true -> (failure),
+        _ -> stopped_kind(outcome)
+    }
 }
-machine stopped_kind(outcome: |retirement|::Outcome) -> u64 {
+
+machine stopped_kind(
+    outcome: |retirement|::Outcome
+) -> u64 {
     transition outcome {
         |retirement|::Outcome::Collected { exit } -> kind(exit),
         |retirement|::Outcome::Aborted { code } -> aborted(code),
         |retirement|::Outcome::Empty -> (0u64)
     }
-    machine aborted(code: u64) -> u64 {
-        transition code == |kernel|::REVOKED { true -> (3u64), _ -> (code) }
+
+    machine aborted(
+        code: u64
+    ) -> u64 {
+        transition code == |kernel|::REVOKED {
+            true -> (3u64),
+            _ -> (code)
+        }
     }
 }

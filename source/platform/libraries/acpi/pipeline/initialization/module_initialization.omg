@@ -36,7 +36,7 @@ public data Initialized {
 }
 data Cursor {
     runtime: |runtime_model|::Runtime;
-    active: bool;
+    active: bool8;
     term_start: u64;
     term_end: u64;
     term_budget: u64;
@@ -45,6 +45,7 @@ data Cursor {
     work: u64;
     execution: |execution|::ExecutionOutcome;
 }
+
 public machine prepare(
     input: [u8; 1024],
     length: u64,
@@ -55,6 +56,7 @@ public machine prepare(
 ) -> Initialized {
     prepare_with_debug_output(input, length, unit, size, term_budget, value_budget, |model|::DebugOutput::RequireService)
 }
+
 public machine prepare_with_debug_output(
     input: [u8; 1024],
     length: u64,
@@ -81,6 +83,7 @@ public machine prepare_firmware(
     let locations: |table_locations|::Locations;
     prepare_firmware_with_locations(input, length, unit, size, term_budget, value_budget, debug_output, locations)
 }
+
 public machine prepare_firmware_with_locations(
     input: [u8; 1024],
     length: u64,
@@ -94,6 +97,7 @@ public machine prepare_firmware_with_locations(
     let catalog: |table_catalog|::Catalog;
     prepare_firmware_with_tables(input, length, unit, size, term_budget, value_budget, debug_output, locations, catalog)
 }
+
 public machine prepare_firmware_with_tables(
     input: [u8; 1024],
     length: u64,
@@ -106,14 +110,15 @@ public machine prepare_firmware_with_tables(
     catalog: |table_catalog|::Catalog
 ) -> Initialized {
     let seeded: |model|::NamespaceResult = |namespace|::firmware_namespace();
-    transition seeded.outcome == |model|::Outcome::Success {
+    let dispatch_result: Initialized = match seeded.outcome == |model|::Outcome::Success {
         true -> prepare_seeded(input, length, unit, size, term_budget, value_budget, debug_output, seeded.space, locations, catalog),
         false -> {
             mutable failure: Initialized;
             failure.outcome = InitializationOutcome::NamespaceFailure { reason: seeded.outcome };
             failure
         }
-    }
+    };
+    dispatch_result
 }
 
 machine prepare_seeded(
@@ -129,7 +134,7 @@ machine prepare_seeded(
     catalog: |table_catalog|::Catalog
 ) -> Initialized {
     mutable result: Initialized;
-    transition {
+    let dispatch_result: Initialized = match {
         length > 1024 || term_budget > 1024 || value_budget > 1024 -> {
             result.outcome = InitializationOutcome::NamespaceFailure { reason: |model|::Outcome::InvalidState };
             result
@@ -151,7 +156,7 @@ machine prepare_seeded(
             result.host_request = loaded.host_request;
             result.steps = loaded.steps;
             result.offset = loaded.offset;
-            transition result.outcome in InitializationOutcome::Loaded {
+            match result.outcome in InitializationOutcome::Loaded {
                 true -> {
                     result.program.loaded = true;
                     result
@@ -163,7 +168,8 @@ machine prepare_seeded(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 public data LoadResult [copy] {
@@ -173,6 +179,7 @@ public data LoadResult [copy] {
     steps: u64;
     offset: u64;
 }
+
 machine load_scoped(
     state: @mutable |program|::Program,
     start: u64,
@@ -189,6 +196,7 @@ machine load_scoped(
         false -> cursor_result(state, @cursor, status, cursor.execution, cursor.load.offset, cursor.work)
     }
 }
+
 machine cursor_result(
     state: @|program|::Program,
     cursor: @Cursor,
@@ -207,6 +215,7 @@ machine cursor_result(
     };
     loaded
 }
+
 machine result(
     status: |model|::Outcome,
     execution: |execution|::ExecutionOutcome,
@@ -240,6 +249,7 @@ machine begin(
     cursor.load.at = start;
     cursor.load.offset = start;
 }
+
 machine scan(
     input: @[u8; 1024],
     state: @mutable |program|::Program,
@@ -249,7 +259,7 @@ machine scan(
 ) -> |model|::Outcome
     terminates by remaining
 {
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         cursor.load.done -> capture(input, state),
         remaining == 0 || cursor.work >= budget -> {
             cursor.load.offset = cursor.load.at;
@@ -258,19 +268,20 @@ machine scan(
         _ -> {
             let available: u64 = budget - cursor.work;
             let token: |model|::Read = |bytes|::opcode(input, cursor.load.end, cursor.load.at);
-            let executing: bool = cursor.load.at < cursor.load.end && !cursor.load.scanning_externals && token.outcome == |model|::Outcome::Success
+            let executing: bool8 = cursor.load.at < cursor.load.end && !cursor.load.scanning_externals && token.outcome == |model|::Outcome::Success
                 && |engine|::module_opcode(token.value) && !import_block(input, cursor.load.end, token);
             let status: |model|::Outcome = match cursor.active || executing {
                 true -> execute(input, state, cursor, available),
                 false -> declare(input, state, cursor, available)
             };
-            transition {
+            match {
                 status != |model|::Outcome::Success || cursor.execution != |execution|::ExecutionOutcome::Success || !(cursor.runtime.table_request in |runtime_model|::TableRequest::None) ->
                     status,
                 _ -> scan(input, state, cursor, budget, remaining - 1)
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 machine declare(
@@ -280,26 +291,28 @@ machine declare(
     remaining: u64
 ) -> |model|::Outcome {
     let status: |model|::Outcome = load_one(input, state, @mutable cursor.load);
-    transition retry_size(input, @mutable cursor.load, status) {
+    let outcome: |model|::Outcome = match retry_size(input, @mutable cursor.load, status) {
         true -> execute(input, state, cursor, remaining),
         false -> {
             cursor.work = cursor.work +% 1;
             status
         }
-    }
+    };
+    outcome
 }
+
 // Only the static parser can identify a failed size operand. All earlier
 // namespace, envelope and budget errors retain their original offsets.
 machine retry_size(
     input: @[u8; 1024],
     load: @mutable |model|::LoadState,
     status: |model|::Outcome
-) -> bool {
+) -> bool8 {
     let at: u64 = load.offset;
-    transition status == |model|::Outcome::UnsupportedSyntax && load.pending_size && load.done && at < load.end && at < 1024 {
+    let dispatch_result: bool8 = match status == |model|::Outcome::UnsupportedSyntax && load.pending_size && load.done && at < load.end && at < 1024 {
         false -> false,
         true -> {
-            let eligible: bool = |package_size_terms|::runtime_operand(input, load.end, at);
+            let eligible: bool8 = |package_size_terms|::runtime_operand(input, load.end, at);
             match eligible {
                 true -> {
                     load.done = false;
@@ -311,8 +324,10 @@ machine retry_size(
             };
             eligible
         }
-    }
+    };
+    dispatch_result
 }
+
 machine load_one(
     input: @[u8; 1024],
     state: @mutable |program|::Program,
@@ -324,17 +339,18 @@ machine load_one(
     state.store.space = load.space;
     status
 }
+
 machine execute(
     input: @[u8; 1024],
     state: @mutable |program|::Program,
     cursor: @mutable Cursor,
     remaining: u64
 ) -> |model|::Outcome {
-    transition cursor.active {
+    let outcome: |model|::Outcome = match cursor.active {
         true -> continue_term(input, state, cursor),
         false -> {
             let initialized: |model|::Outcome = capture(input, state);
-            transition initialized == |model|::Outcome::Success {
+            match initialized == |model|::Outcome::Success {
                 false -> initialized,
                 true -> {
                     cursor.term_start = cursor.load.at;
@@ -354,7 +370,7 @@ machine execute(
                         |execution|::DeclarationContext::Table { value_budget: cursor.load.value_budget },
                         @mutable cursor.runtime
                     );
-                    transition cursor.execution == |execution|::ExecutionOutcome::Success {
+                    match cursor.execution == |execution|::ExecutionOutcome::Success {
                         false -> {
                             cursor.load.offset = cursor.term_start;
                             |model|::Outcome::Success
@@ -368,8 +384,10 @@ machine execute(
                 }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine continue_term(
     input: @[u8; 1024],
     state: @mutable |program|::Program,
@@ -387,6 +405,7 @@ machine continue_term(
     cursor.runtime = runtime;
     status
 }
+
 // Pause only at a complete declaration in an executed block of the table
 // frame. The loader sees the block's exact extent and retains its definitions.
 machine resume(
@@ -409,7 +428,7 @@ machine resume(
     cursor.load.offset = term.offset;
     cursor.load.at = term.next;
     cursor.execution = term.outcome;
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         term.outcome != |execution|::ExecutionOutcome::Success -> |model|::Outcome::Success,
         !(runtime.table_request in |runtime_model|::TableRequest::None) -> |model|::Outcome::Success,
         !|engine|::persistent_declaration(input, runtime) -> |model|::Outcome::Success,
@@ -420,21 +439,23 @@ machine resume(
         _ -> {
             let status: |model|::Outcome = declare_in_block(input, state, cursor, runtime);
             runtime.steps = runtime.steps +% 1;
-            transition status == |model|::Outcome::Success && cursor.execution == |execution|::ExecutionOutcome::Success {
+            match status == |model|::Outcome::Success && cursor.execution == |execution|::ExecutionOutcome::Success {
                 false -> status,
                 true -> {
                     runtime.frames[0].cache_count = 0;
                     runtime.frames[0].namespace_base = state.store.space.count;
                     let initialized: |model|::Outcome = capture(input, state);
-                    transition initialized == |model|::Outcome::Success {
+                    match initialized == |model|::Outcome::Success {
                         false -> initialized,
                         true -> resume(input, state, cursor, runtime, start, end, budget, turns - 1)
                     }
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 // Borrow the table loader at the executing scope. Its outer traversal stays
 // suspended while the VM walks the newly entered namespace body.
 machine declare_in_block(
@@ -447,7 +468,7 @@ machine declare_in_block(
     let outer_depth: u64 = cursor.load.depth;
     let outer_end: u64 = cursor.load.end;
     let active: u64 = |control|::active_scopes(@runtime.frames[0], 0, 0);
-    transition outer_depth <= 8 && active <= 8 - outer_depth {
+    let outcome: |model|::Outcome = match outer_depth <= 8 && active <= 8 - outer_depth {
         false -> |model|::Outcome::Depth,
         true -> {
             let depth: u64 = outer_depth + active;
@@ -477,22 +498,25 @@ machine declare_in_block(
             cursor.load.end = outer_end;
             status
         }
-    }
+    };
+    outcome
 }
+
 machine capture(
     input: @[u8; 1024],
     state: @mutable |program|::Program
 ) -> |model|::Outcome {
     let end: u64 = state.store.space.object_count;
     let captured: |model|::Outcome = |members|::capture(input, state.length, state.unit, @mutable state.store, @mutable state.wide_members, 0, end);
-    transition captured == |model|::Outcome::Success {
+    let outcome: |model|::Outcome = match captured == |model|::Outcome::Success {
         false -> captured,
         true -> {
             let selected: |model|::Outcome = |members|::select(@mutable state.store, @state.wide_members, state.initial_size, 0);
             state.wide_members.count = 0;
             selected
         }
-    }
+    };
+    outcome
 }
 
 // iASL encloses its External metadata in If (Zero). Keep those declarations
@@ -501,13 +525,14 @@ machine import_block(
     input: @[u8; 1024],
     end: u64,
     token: |model|::Read
-) -> bool {
-    transition token.value == 0xa0 {
+) -> bool8 {
+    let dispatch_result: bool8 = match token.value == 0xa0 {
         false -> false,
         true -> {
             let block: |model|::Envelope = |external_metadata|::block(@input[..], end, token.next);
             let first: |model|::Read = |bytes|::opcode(input, block.end, block.body);
             block.outcome == |model|::Outcome::Success && first.outcome == |model|::Outcome::Success && first.value == 0x15
         }
-    }
+    };
+    dispatch_result
 }

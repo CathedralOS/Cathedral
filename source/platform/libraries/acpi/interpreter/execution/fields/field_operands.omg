@@ -15,7 +15,7 @@ machine read(
     id: u64
 ) -> |execution|::ExecutionOutcome {
     let result: |fields|::FieldValueRead = |fields|::read(input, frame.source_length, frame.body.unit, store, id, frame.size);
-    transition result {
+    let outcome: |execution|::ExecutionOutcome = match result {
         |fields|::FieldValueRead::Integer { number } -> |operands|::contribute_integer(frame, number),
         |fields|::FieldValueRead::Buffer { length, bytes } ->
             match frame.operation_count == 0 {
@@ -23,7 +23,8 @@ machine read(
                 false -> |byte_result|::explicit(input, store, frame, |execution|::Target::Null, false, length, bytes)
             },
         |fields|::FieldValueRead::Failure { reason } -> failure(reason)
-    }
+    };
+    outcome
 }
 
 // DerefOf(RefOf(Field)) may pass a field identity through several Returns.
@@ -34,12 +35,12 @@ machine contribute(
     frame: @mutable |execution|::Frame,
     operand: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
-    transition operand {
+    let outcome: |execution|::ExecutionOutcome = match operand {
         |execution|::Operand::Object { object_id } ->
             match identity(store, operand) {
                 true -> {
                     let parent: |execution|::Operation = |operands|::current_operation(frame);
-                    transition frame.operation_count == 0 || parent.opcode == 0xa4 || parent.opcode == 0x87 || parent.opcode == 0x8e {
+                    match frame.operation_count == 0 || parent.opcode == 0xa4 || parent.opcode == 0x87 || parent.opcode == 0x8e {
                         true -> |operands|::contribute_operand(frame, operand),
                         false ->
                             match region_field(store, object_id) {
@@ -51,28 +52,32 @@ machine contribute(
                 false -> |operands|::contribute_operand(frame, operand)
             },
         _ -> |operands|::contribute_operand(frame, operand)
-    }
+    };
+    outcome
 }
 
 machine identity(
     store: @|model|::ObjectStore,
     operand: |execution|::Operand
-) -> bool {
-    match operand {
+) -> bool8 {
+    let outcome: bool8 = match operand {
         |execution|::Operand::Object { object_id } -> |named_field_store|::is_field(store, object_id) || region_field(store, object_id),
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine region_field(
     store: @|model|::ObjectStore,
     id: u64
-) -> bool {
-    match id < 64 && id < store.space.object_count && store.space.object_count <= 64 {
+) -> bool8 {
+    let outcome: bool8 = match id < 64 && id < store.space.object_count && store.space.object_count <= 64 {
         true -> store.space.objects[id].value in |model|::Value::FieldUnit,
         false -> false
-    }
+    };
+    outcome
 }
+
 machine pending_read(
     frame: @mutable |execution|::Frame,
     id: u64
@@ -85,7 +90,7 @@ machine pending_read(
 machine failure(
     reason: |fields|::FieldReadFailure
 ) -> |execution|::ExecutionOutcome {
-    match reason {
+    let outcome: |execution|::ExecutionOutcome = match reason {
         |fields|::FieldReadFailure::Bounds -> |execution|::ExecutionOutcome::Bounds,
         |fields|::FieldReadFailure::Capacity -> |execution|::ExecutionOutcome::Capacity,
         |fields|::FieldReadFailure::Encoding -> |execution|::ExecutionOutcome::Encoding,
@@ -93,7 +98,8 @@ machine failure(
         |fields|::FieldReadFailure::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
         |fields|::FieldReadFailure::UnsupportedValue -> |execution|::ExecutionOutcome::UnsupportedValue,
         _ -> |execution|::ExecutionOutcome::InvalidState
-    }
+    };
+    outcome
 }
 
 // Increment and Decrement read a field as an Integer before writing the
@@ -105,18 +111,20 @@ machine integer(
     id: u64
 ) -> |execution|::SlotResult {
     let field: |fields|::FieldValueRead = |fields|::read(input, frame.source_length, frame.body.unit, store, id, frame.size);
-    transition field {
+    let outcome: |execution|::SlotResult = match field {
         |fields|::FieldValueRead::Integer { number } -> integer_result(|execution|::ExecutionOutcome::Success, number),
         |fields|::FieldValueRead::Buffer { length, bytes } -> {
             let read: |integers|::IntegerResult = |conversions|::buffer_to_integer(frame.size, @bytes, length, |conversions|::EmptyPolicy::Reject);
-            transition read.error == 0 {
+            match read.error == 0 {
                 true -> integer_result(|execution|::ExecutionOutcome::Success, read.value),
                 false -> integer_result(|execution|::ExecutionOutcome::UnsupportedValue, 0)
             }
         },
         |fields|::FieldValueRead::Failure { reason } -> integer_result(failure(reason), 0)
-    }
+    };
+    outcome
 }
+
 machine integer_result(
     status: |execution|::ExecutionOutcome,
     number: u64

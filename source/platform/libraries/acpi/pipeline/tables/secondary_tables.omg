@@ -31,6 +31,7 @@ public machine append(
     mutable unknown: [u8; 36];
     append_at(state, unit, terms, term_budget, value_budget, |names|::root(), @unknown)
 }
+
 // A checked platform stream can repeat an image. A repeated header and
 // identical AML must not execute its module effects a second time.
 public machine install_checked(
@@ -40,7 +41,7 @@ public machine install_checked(
 ) -> |initialization|::LoadResult
     requires image.length >= 36
 {
-    transition {
+    let outcome: |initialization|::LoadResult = match {
         !state.loaded || !state.initialized_for_width || state.device_initialization_started || budget > 1024 -> failure(|model|::Outcome::InvalidState),
         |table_sources|::loaded_image(@state.sources, @state.source, image, image.length, 0) ->
             |initialization|::result(|model|::Outcome::Success, |exec|::ExecutionOutcome::Success, 0, 0),
@@ -48,8 +49,10 @@ public machine install_checked(
             let unit: u64 = |table_sources|::next_unit(@state.sources);
             append_checked_at(state, unit, image, budget, budget, |names|::root())
         }
-    }
+    };
+    outcome
 }
+
 // The caller has validated this definition block and selected its declared extent.
 public machine append_checked_at(
     state: @mutable |program|::Program,
@@ -65,6 +68,7 @@ public machine append_checked_at(
     |table_sources|::keep_header(@mutable header, image, 0);
     append_at(state, unit, @image[36..image.length], term_budget, value_budget, scope, @header)
 }
+
 machine append_at(
     state: @mutable |program|::Program,
     unit: u64,
@@ -74,11 +78,11 @@ machine append_at(
     scope: |model|::Path,
     header: @[u8; 36]
 ) -> |initialization|::LoadResult {
-    transition {
+    let outcome: |initialization|::LoadResult = match {
         !state.loaded || !state.initialized_for_width || term_budget > 1024 || value_budget > 1024 -> failure(|model|::Outcome::InvalidState),
         _ -> {
             let admit: |table_sources|::Admission = |table_sources|::admit(@state.sources, @state.source, state.length, state.unit, unit, terms);
-            transition admit {
+            match admit {
                 |table_sources|::Admission::Failure { reason } -> failure(reason),
                 |table_sources|::Admission::Existing { slot } -> retry(state, slot, header),
                 |table_sources|::Admission::Append ->
@@ -88,14 +92,16 @@ machine append_at(
                     }
             }
         }
-    }
+    };
+    outcome
 }
+
 machine retry(
     state: @mutable |program|::Program,
     slot: u64,
     header: @[u8; 36]
 ) -> |initialization|::LoadResult {
-    transition {
+    let outcome: |initialization|::LoadResult = match {
         slot >= 16 -> failure(|model|::Outcome::InvalidState),
         header[0] != 0 && state.sources.headers[slot][0] != 0 && !|table_sources|::same_header(@state.sources.headers[slot], @header[..], 0) ->
             failure(|model|::Outcome::NameCollision),
@@ -108,8 +114,10 @@ machine retry(
             };
             |initialization|::result(|model|::Outcome::Success, |exec|::ExecutionOutcome::Success, 0, 0)
         }
-    }
+    };
+    outcome
 }
+
 // Install the SSDT held by an existing AML Buffer. The caller supplies the
 // source identity, just as for a separately supplied TermList.
 public machine append_buffer(
@@ -120,7 +128,7 @@ public machine append_buffer(
     value_budget: u64
 ) -> |initialization|::LoadResult {
     let block: |table_buffer|::DefinitionBlock = |table_buffer|::read(@state.source, state.length, state.unit, @state.store, object);
-    transition block {
+    let outcome: |initialization|::LoadResult = match block {
         |table_buffer|::DefinitionBlock::Failure { reason } -> input_failure(reason),
         |table_buffer|::DefinitionBlock::HeaderError { error } -> input_failure(|table_buffer|::header_outcome(error)),
         |table_buffer|::DefinitionBlock::Valid { bytes, length } ->
@@ -128,18 +136,22 @@ public machine append_buffer(
                 true -> append_checked_at(state, unit, @bytes[0..length], term_budget, value_budget, |names|::root()),
                 false -> failure(|model|::Outcome::InvalidState)
             }
-    }
+    };
+    outcome
 }
+
 machine input_failure(
     reason: |exec|::ExecutionOutcome
 ) -> |initialization|::LoadResult {
     |initialization|::result(|model|::Outcome::Success, reason, 0, 0)
 }
+
 machine failure(
     reason: |model|::Outcome
 ) -> |initialization|::LoadResult {
     |initialization|::result(reason, |exec|::ExecutionOutcome::Success, 0, 0)
 }
+
 machine install(
     state: @mutable |program|::Program,
     unit: u64,
@@ -152,7 +164,7 @@ machine install(
     mutable staged: |program|::Program = $state;
     let start: u64 = staged.length;
     let saved: |model|::Outcome = reserve(@mutable staged, unit, terms, header);
-    transition saved == |model|::Outcome::Success {
+    let dispatch_result: |initialization|::LoadResult = match saved == |model|::Outcome::Success {
         false -> failure(saved),
         true -> {
             let loaded: |initialization|::LoadResult = |initialization|::load_scoped(@mutable staged, start, term_budget, value_budget, scope);
@@ -164,8 +176,10 @@ machine install(
             };
             loaded
         }
-    }
+    };
+    dispatch_result
 }
+
 // The entire enclosing load is transactional. Reserve the bytes and identity
 // before the first instruction so a nested load sees every active table.
 machine reserve(
@@ -176,7 +190,7 @@ machine reserve(
 ) -> |model|::Outcome {
     let start: u64 = state.length;
     let slot: u64 = state.sources.count;
-    transition {
+    let outcome: |model|::Outcome = match {
         start > 1024 || slot >= 16 -> |model|::Outcome::Capacity,
         terms.length > 1024 - start -> |model|::Outcome::Capacity,
         _ -> {
@@ -188,8 +202,10 @@ machine reserve(
             state.length = end;
             |model|::Outcome::Success
         }
-    }
+    };
+    outcome
 }
+
 machine copy(
     image: @mutable [u8; 1024],
     start: u64,
@@ -199,11 +215,11 @@ machine copy(
     requires at <= terms.length
     terminates by terms.length - at
 {
-    transition at < terms.length && start < 1024 && at < 1024 - start {
+    match at < terms.length && start < 1024 && at < 1024 - start {
         true -> {
             image[start + at] = terms[at];
             copy(image, start, terms, at + 1)
         },
         false -> {}
-    }
+    };
 }

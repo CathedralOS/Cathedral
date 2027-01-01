@@ -23,7 +23,7 @@ public data Pass [copy] {
     outer: |geometry|::Plan;
     index: u64;
     words: [u64; 257];
-    valid: bool;
+    valid: bool8;
 }
 public data Start [copy] {
     case Unsupported;
@@ -40,12 +40,13 @@ public data Step [copy] {
     case Integer(value: u64);
     case Buffer(length: u64, bytes: [u8; 256]);
 }
+
 public machine begin(
     request: @|fields|::Request,
     size: |integers|::IntegerSize,
     correlation: u64
 ) -> Start {
-    transition request {
+    let outcome: Start = match request {
         |fields|::Request::Index { selector, data_register, field, access } ->
             match access in |fields|::Access::Read {
                 false -> Start::Unsupported,
@@ -61,8 +62,10 @@ public machine begin(
                     }
             },
         _ -> Start::Unsupported
-    }
+    };
+    outcome
 }
+
 machine prepare(
     selector: |fields|::Register,
     data_register: |fields|::Register,
@@ -76,7 +79,7 @@ machine prepare(
         field: data_register.field,
         access: |fields|::Access::Read
     };
-    transition |reads|::begin(@register_read, size, correlation) {
+    let outcome: Start = match |reads|::begin(@register_read, size, correlation) {
         |reads|::Admission::Ready { transfer,.. } -> {
             mutable pass: Pass;
             pass.selector = selector;
@@ -90,8 +93,10 @@ machine prepare(
             }
         },
         _ -> Start::InvalidGeometry
-    }
+    };
+    outcome
 }
+
 machine select_datum(
     pass: @mutable Pass
 ) {
@@ -114,11 +119,12 @@ machine select_datum(
         }
     };
 }
+
 public machine step(
     pass: @Pass
 ) -> Step {
     let i: u64 = pass.index;
-    transition {
+    let outcome: Step = match {
         !pass.valid || pass.outer.count == 0 || pass.outer.count > 257 || i > pass.outer.count -> Step::Invalid,
         i == pass.outer.count ->
             match |assemble|::assemble(|field_model|::DeclarationKind::Field, @pass.field, pass.outer.region_bytes, pass.reader.size, @pass.words, i) {
@@ -136,8 +142,10 @@ public machine step(
                         _ -> Step::Invalid
                     }
             }
-    }
+    };
+    outcome
 }
+
 public machine complete_selector(
     pass: @mutable Pass,
     datum: u64,
@@ -148,13 +156,14 @@ public machine complete_selector(
         false -> |writes|::Acceptance::Rejected
     }
 }
+
 public machine supply_word(
     pass: @mutable Pass,
     datum: u64,
     request: |reads|::WordRequest,
     word: u64
-) -> bool {
-    transition pass.valid && datum == pass.index && datum < 257 && datum < pass.outer.count && pass.selection.state == |writes|::TransferState::Finished {
+) -> bool8 {
+    let outcome: bool8 = match pass.valid && datum == pass.index && datum < 257 && datum < pass.outer.count && pass.selection.state == |writes|::TransferState::Finished {
         false -> (false),
         true ->
             match |reads|::accept(@mutable pass.reader, request, word) {
@@ -179,8 +188,10 @@ public machine supply_word(
                     true
                 }
             }
-    }
+    };
+    outcome
 }
+
 machine advance(
     pass: @mutable Pass,
     datum: u64,

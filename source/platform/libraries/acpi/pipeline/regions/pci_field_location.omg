@@ -24,7 +24,7 @@ public machine locate(
     object: u64,
     budget: u64
 ) -> Location {
-    transition |region_field|::resolve(state, object) {
+    let outcome: Location = match |region_field|::resolve(state, object) {
         |region_field|::Binding::InvalidState -> Location::InvalidState,
         |region_field|::Binding::UnsupportedField -> Location::UnsupportedField,
         |region_field|::Binding::Bound { region_object, region, kind, field } ->
@@ -36,26 +36,31 @@ public machine locate(
                         |fields|::PlanResult::Ready { plan } -> checked(state, region_object, region.base, plan, budget)
                     }
             }
-    }
+    };
+    outcome
 }
+
 data Footprint [copy] {
     case UnsupportedWidth;
     case OutsideFunction;
     case Unaligned;
     case Valid;
 }
+
 machine footprint(
     base: u64,
     plan: @|fields|::Plan
 ) -> Footprint {
     // The planner emits consecutive naturally aligned units of one width.
-    transition {
+    let outcome: Footprint = match {
         plan.width != 1 && plan.width != 2 && plan.width != 4 -> Footprint::UnsupportedWidth,
         base > 4096 || plan.end > 4096 - base || plan.start >= plan.end -> Footprint::OutsideFunction,
         !|snapshot|::native_access_valid((base + plan.start) as u16, plan.width as u8) -> Footprint::Unaligned,
         _ -> Footprint::Valid
-    }
+    };
+    outcome
 }
+
 machine checked(
     state: @mutable |program|::Program,
     region: u64,
@@ -63,7 +68,7 @@ machine checked(
     plan: |fields|::Plan,
     budget: u64
 ) -> Location {
-    transition footprint(base, @plan) {
+    let dispatch_result: Location = match footprint(base, @plan) {
         Footprint::UnsupportedWidth -> Location::UnsupportedWidth,
         Footprint::OutsideFunction -> Location::OutsideFunction,
         Footprint::Unaligned -> Location::Unaligned,
@@ -74,5 +79,6 @@ machine checked(
                 false -> Location::AddressFailure { observation: address }
             }
         }
-    }
+    };
+    dispatch_result
 }

@@ -31,7 +31,7 @@ data ExchangeResult [copy] {
 }
 
 data PollResult [copy] {
-    ok: bool;
+    ok: bool8;
     status: u64;
     hdr: |watch_wire|::WatchBatchHeader;
     ev_count: u64;
@@ -46,6 +46,7 @@ machine copy_into_32(
     reaches none
 {
     copy_bytes(destination_bytes, source_bytes, 0u64, source_bytes.length)
+
     machine copy_bytes(
         destination_bytes: @mutable [u8; 32],
         source_bytes: @[u8],
@@ -61,6 +62,7 @@ machine copy_into_32(
             _ -> done()
         }
     }
+
     machine copy_byte(
         destination_bytes: @mutable [u8; 32],
         source_bytes: @[u8],
@@ -74,6 +76,7 @@ machine copy_into_32(
         destination_bytes[byte_index] = source_bytes[byte_index];
         copy_bytes(destination_bytes, source_bytes, byte_index + 1u64, byte_count)
     }
+
     machine done()
         reaches none
     {
@@ -89,6 +92,7 @@ machine copy_into_page(
     reaches none
 {
     copy_bytes(page, page_byte_offset, source_bytes, 0u64, source_bytes.length)
+
     machine copy_bytes(
         page: @mutable [u8; 4096],
         page_byte_offset: u64,
@@ -109,6 +113,7 @@ machine copy_into_page(
             _ -> done()
         }
     }
+
     machine copy_byte(
         page: @mutable [u8; 4096],
         page_byte_offset: u64,
@@ -127,6 +132,7 @@ machine copy_into_page(
         page[page_byte_offset + byte_index] = source_bytes[byte_index];
         copy_bytes(page, page_byte_offset, source_bytes, byte_index + 1u64, byte_count)
     }
+
     machine done()
         reaches none
     {
@@ -160,6 +166,7 @@ machine seal_page(
         true -> blocks? write_it(gate, h, page, len),
         _ -> (0u64)
     }
+
     machine write_it(
         gate: @|kernel|::Gate,
         h: u64,
@@ -176,6 +183,7 @@ machine seal_page(
             _ -> blocks? drop_it(gate, h)
         }
     }
+
     machine freeze_it(
         gate: @|kernel|::Gate,
         h: u64
@@ -189,6 +197,7 @@ machine seal_page(
             _ -> blocks? drop_it(gate, h)
         }
     }
+
     machine drop_it(
         gate: @|kernel|::Gate,
         h: u64
@@ -232,6 +241,7 @@ machine call_inline(
         |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
         _ -> (ExchangeResult::Failed { code: 900u64 })
     }
+
     machine check_frame(
         frame: |conn|::Frame
     ) -> ExchangeResult
@@ -277,6 +287,7 @@ machine call_with_object(
         |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
         _ -> (ExchangeResult::Failed { code: 902u64 })
     }
+
     machine check_frame(
         frame: |conn|::Frame
     ) -> ExchangeResult
@@ -395,10 +406,12 @@ machine close_live(
     terminates?
 {
     let reply: ExchangeResult = blocks? call_inline(gate, client, |wire|::WATCH_ACK, watch, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 0u64, 0u64);
-    transition is_ok(reply) && watch >= 1u64 && watch <= 8u64 {
+    let condition: bool8 = is_ok(reply) && watch >= 1u64 && watch <= 8u64;
+    transition condition {
         true -> blocks? cleanup(gate, @mutable client.rings[watch - 1u64], reply),
         _ -> (reply)
     }
+
     machine cleanup(
         gate: @|kernel|::Gate,
         ring: @mutable |live|::Ring,
@@ -446,6 +459,7 @@ machine poll_watch(
         |call|::CallReply::Failed { code } -> err_poll(code),
         _ -> err_poll(920u64)
     }
+
     machine err_poll(
         failure_status: u64
     ) -> PollResult
@@ -456,6 +470,7 @@ machine poll_watch(
         out.status = failure_status;
         out
     }
+
     machine from_ring(
         gate: @|kernel|::Gate,
         client: @Client,
@@ -474,6 +489,7 @@ machine poll_watch(
             _ -> err_poll(926u64)
         }
     }
+
     machine drain(
         gate: @|kernel|::Gate,
         ring: @|live|::Ring,
@@ -496,10 +512,11 @@ machine poll_watch(
             overflow_at_seq: words[7]
         };
         out.ev_count = words[6];
-        let ok: bool = blocks? read_record(gate, ring, @mutable out.evs, words[4], words[6], 0u64);
+        let ok: bool8 = blocks? read_record(gate, ring, @mutable out.evs, words[4], words[6], 0u64);
         out.ok = ok;
         out
     }
+
     machine read_record(
         gate: @|kernel|::Gate,
         ring: @|live|::Ring,
@@ -507,7 +524,7 @@ machine poll_watch(
         head: u64,
         count: u64,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires i <= count && count <= 8u64
         reaches none
         blocks?
@@ -518,6 +535,7 @@ machine poll_watch(
             _ -> blocks? copy_event(gate, ring, events, head, count, i)
         }
     }
+
     machine copy_event(
         gate: @|kernel|::Gate,
         ring: @|live|::Ring,
@@ -525,7 +543,7 @@ machine poll_watch(
         head: u64,
         count: u64,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires i < count && count <= 8u64
         reaches none
         blocks?
@@ -537,6 +555,7 @@ machine poll_watch(
             _ -> (false)
         }
     }
+
     machine keep(
         gate: @|kernel|::Gate,
         ring: @|live|::Ring,
@@ -545,7 +564,7 @@ machine poll_watch(
         count: u64,
         i: u64,
         event: |watch_wire|::WatchEvent
-    ) -> bool
+    ) -> bool8
         requires i < count && count <= 8u64
         reaches none
         blocks?
@@ -554,6 +573,7 @@ machine poll_watch(
         events[i] = event;
         blocks? read_record(gate, ring, events, head, count, i + 1u64)
     }
+
     machine on_obj_frame(
         gate: @|kernel|::Gate,
         frame: |conn|::Frame,
@@ -570,6 +590,7 @@ machine poll_watch(
             _ -> err_poll(922u64)
         }
     }
+
     machine decode_page(
         words: @[u64; 8],
         page: @[u8; 4096]
@@ -582,6 +603,7 @@ machine poll_watch(
             |watch_wire|::WatchHeaderDecode::Valid { header } -> check_hdr(words, page, header)
         }
     }
+
     machine check_hdr(
         words: @[u64; 8],
         page: @[u8; 4096],
@@ -589,13 +611,14 @@ machine poll_watch(
     ) -> PollResult
         reaches none
     {
-        let match_w: bool = words[1u64] == hdr.watch_id && words[2u64] == hdr.status_flags && words[3u64] == hdr.producer_seq && words[4u64] == hdr.consumer_head
+        let match_w: bool8 = words[1u64] == hdr.watch_id && words[2u64] == hdr.status_flags && words[3u64] == hdr.producer_seq && words[4u64] == hdr.consumer_head
             && words[5u64] == hdr.acked_seq && words[6u64] == hdr.record_count && words[7u64] == hdr.overflow_at_seq && hdr.record_count <= 8u64;
         transition match_w {
             true -> fill_evs(page, hdr),
             _ -> err_poll(924u64)
         }
     }
+
     machine fill_evs(
         page: @[u8; 4096],
         hdr: |watch_wire|::WatchBatchHeader
@@ -608,18 +631,19 @@ machine poll_watch(
         out.status = 0u64;
         out.hdr = hdr;
         out.ev_count = hdr.record_count;
-        let dec_ok: bool = decode_events(page, @mutable out.evs, 0u64, hdr.record_count);
+        let dec_ok: bool8 = decode_events(page, @mutable out.evs, 0u64, hdr.record_count);
         transition dec_ok {
             true -> (out),
             _ -> err_poll(925u64)
         }
     }
+
     machine decode_events(
         page: @[u8; 4096],
         events: @mutable [|watch_wire|::WatchEvent; 8],
         event_index: u64,
         event_count: u64
-    ) -> bool
+    ) -> bool8
         requires event_index <= event_count && event_count <= 8u64
         reaches none
         terminates by event_index -> |nat|::Nat::IncreasingTo(event_count)
@@ -629,12 +653,13 @@ machine poll_watch(
             _ -> (true)
         }
     }
+
     machine decode_event(
         page: @[u8; 4096],
         events: @mutable [|watch_wire|::WatchEvent; 8],
         event_index: u64,
         event_count: u64
-    ) -> bool
+    ) -> bool8
         requires event_index < event_count && event_count <= 8u64
         reaches none
         terminates by event_index -> |nat|::Nat::IncreasingTo(event_count)
@@ -646,13 +671,14 @@ machine poll_watch(
             |watch_wire|::WatchEventDecode::Valid { event } -> store_event(page, events, event_index, event_count, event)
         }
     }
+
     machine store_event(
         page: @[u8; 4096],
         events: @mutable [|watch_wire|::WatchEvent; 8],
         event_index: u64,
         event_count: u64,
         event: |watch_wire|::WatchEvent
-    ) -> bool
+    ) -> bool8
         requires event_index < event_count && event_count <= 8u64
         reaches none
         terminates by event_index -> |nat|::Nat::IncreasingTo(event_count)
@@ -666,7 +692,7 @@ machine verify_entries_nonempty(
     gate: @|kernel|::Gate,
     c: @mutable Client,
     parent: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -677,15 +703,16 @@ machine verify_entries_nonempty(
         |call|::CallReply::Object { frame, object } -> blocks? rel_check(gate, frame, object),
         _ -> (false)
     }
+
     machine rel_check(
         gate: @|kernel|::Gate,
         frame: |conn|::Frame,
         handle: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
-        let ok: bool = frame.bytes == 64u64 && frame.payload[0u64] == 0u64 && frame.payload[1u64] >= 1u64;
+        let ok: bool8 = frame.bytes == 64u64 && frame.payload[0u64] == 0u64 && frame.payload[1u64] >= 1u64;
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
         ok
     }
@@ -742,7 +769,7 @@ machine run_two_object_batch(
 machine mixed_batch_events(
     reply: @PollResult,
     delivery: u64
-) -> bool
+) -> bool8
     reaches none
 {
     let content: |watch_wire|::WatchEvent = reply.evs[0u64];
@@ -756,7 +783,7 @@ machine signal_supervisor(
     gate: @|kernel|::Gate,
     c: @Client,
     cmd: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -767,11 +794,12 @@ machine signal_supervisor(
         true -> blocks? maybe_wait_go(gate, c, cmd),
         _ -> (false)
     }
+
     machine maybe_wait_go(
         gate: @|kernel|::Gate,
         c: @Client,
         cmd: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -781,11 +809,12 @@ machine signal_supervisor(
             _ -> blocks? wait_go(gate, c, cmd)
         }
     }
+
     machine wait_go(
         gate: @|kernel|::Gate,
         c: @Client,
         cmd: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -801,7 +830,7 @@ machine signal_supervisor(
 
 machine is_ok(
     r: ExchangeResult
-) -> bool
+) -> bool8
     reaches none
 {
     transition r {
@@ -813,7 +842,7 @@ machine is_ok(
 machine is_err(
     r: ExchangeResult,
     want: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition r {
@@ -864,7 +893,7 @@ machine run_boot1(
     let original_reply: ExchangeResult = blocks? create_named(gate, c, 1u64, @original_name[..], @initial_bytes[..]);
     let copy_reply: ExchangeResult = blocks? call_inline(gate, c, |wire|::COPY, 6u64, 1u64, 3u64, 0u64, 0u64, 0u64);
     let second_subdirectory_reply: ExchangeResult = blocks? create_named(gate, c, 1u64, @second_subdirectory_name[..], @initial_bytes[..]);
-    let seeded: bool = is_ok(directory_a_reply) && word_at(directory_a_reply, 1u64) == 1u64 && is_ok(directory_b_reply) && word_at(directory_b_reply, 1u64) == 2u64
+    let seeded: bool8 = is_ok(directory_a_reply) && word_at(directory_a_reply, 1u64) == 1u64 && is_ok(directory_b_reply) && word_at(directory_b_reply, 1u64) == 2u64
         && is_ok(outside_reply) && word_at(outside_reply, 1u64) == 3u64 && is_ok(subdirectory_reply) && word_at(subdirectory_reply, 1u64) == 4u64
         && is_ok(leaf_reply) && word_at(leaf_reply, 1u64) == 5u64 && is_ok(original_reply) && word_at(original_reply, 1u64) == 6u64 && is_ok(copy_reply)
         && word_at(copy_reply, 1u64) == 7u64 && is_ok(second_subdirectory_reply) && word_at(second_subdirectory_reply, 1u64) == 8u64;
@@ -889,14 +918,14 @@ machine run_boot1(
         let o_dir: ExchangeResult = blocks? open_live(gate, c, 1u64, 1u64, 0u64, 8u64);
         let o_sub: ExchangeResult = blocks? open_live(gate, c, 2u64, 4u64, |watch_wire|::WATCH_FLAG_RECURSIVE, 8u64);
         let o_sml: ExchangeResult = blocks? open_live(gate, c, 3u64, 1u64, |watch_wire|::WATCH_FLAG_RECURSIVE, 2u64);
-        let ent_ok: bool = blocks? verify_entries_nonempty(gate, c, 1u64);
+        let ent_ok: bool8 = blocks? verify_entries_nonempty(gate, c, 1u64);
         mutable charged: [u64; 8];
         let observed: u64 = |kernel|::Kernel::resource_budget(gate, @mutable charged);
         let w_rec: u64 = word_at(o_rec, 1u64);
         let w_dir: u64 = word_at(o_dir, 1u64);
         let w_sub: u64 = word_at(o_sub, 1u64);
         let w_sml: u64 = word_at(o_sml, 1u64);
-        transition {
+        let outcome: u64 = match {
             !is_err(missing, |abi_user|::INVALID_ARGUMENT) -> (75u64),
             !is_err(oversized, |abi_user|::INVALID_ARGUMENT) -> (76u64),
             !is_ok(o_rec) -> (77u64),
@@ -905,7 +934,8 @@ machine run_boot1(
             measured != 0u64 || observed != 0u64 || charged[3] != c.starting_budget[3] +% 4u64 || charged[4] != c.starting_budget[4] +% 4u64 -> (80u64),
             w_rec == 1u64 && word_at(o_rec, 2u64) == 0u64 && w_dir == 2u64 && w_sub == 3u64 && w_sml == 4u64 -> blocks? seed_deep_path(gate, c, 3u64, 9u64),
             _ -> (11u64)
-        }
+        };
+        outcome
     }
 
     // Grow a separate branch under outside (3). The last two watches
@@ -922,11 +952,12 @@ machine run_boot1(
     {
         let name: [u8; 1] = "n";
         let made: ExchangeResult = blocks? create_named(gate, c, parent, @name[..], @name[..]);
-        transition {
+        let outcome: u64 = match {
             !is_ok(made) || word_at(made, 1u64) != next -> (71u64),
             next < 25u64 -> blocks? seed_deep_path(gate, c, next, next + 1u64),
             _ -> blocks? check_deep_watches(gate, c)
-        }
+        };
+        outcome
     }
 
     machine check_deep_watches(
@@ -944,25 +975,26 @@ machine run_boot1(
         let moved: ExchangeResult = blocks? call_inline(gate, c, |wire|::REPARENT, 25u64, 2u64, 2u64, 0u64, 0u64, 0u64);
         let returned: ExchangeResult = blocks? call_inline(gate, c, |wire|::REPARENT, 25u64, 3u64, 24u64, 0u64, 0u64, 0u64);
         let before_poll: |watch_wire|::WatchEventDecode = blocks? |live|::read(gate, @c.rings[4], 3u64);
-        let arrived: bool = match before_poll {
+        let arrived: bool8 = match before_poll {
             |watch_wire|::WatchEventDecode::Valid { event } -> event.subject == 25u64 && event.new_parent == 24u64,
             _ -> false
         };
-        let left: bool = blocks? verify_branch(gate, c, word_at(far, 1u64));
-        let right: bool = blocks? verify_branch(gate, c, word_at(near, 1u64));
-        transition {
+        let left: bool8 = blocks? verify_branch(gate, c, word_at(far, 1u64));
+        let right: bool8 = blocks? verify_branch(gate, c, word_at(near, 1u64));
+        let outcome: u64 = match {
             !is_ok(far) || !is_ok(near) || !is_ok(wr) -> (72u64),
             !is_ok(moved) || !is_ok(returned) -> (73u64),
             !left || !right || !arrived -> (74u64),
             _ -> blocks? step_content_meta_cow(gate, c)
-        }
+        };
+        outcome
     }
 
     machine verify_branch(
         gate: @|kernel|::Gate,
         c: @mutable Client,
         watch: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -992,17 +1024,15 @@ machine run_boot1(
         let bc: [u8; 7] = "copy-v2";
         let p_copy: ExchangeResult = blocks? publish_body(gate, c, 7u64, 1u64, @bc[..]);
         let p_fail: ExchangeResult = blocks? publish_body(gate, c, 5u64, 99u64, @bc[..]);
-        let ops_ok: bool = is_ok(p_leaf) && word_at(p_leaf, 2u64) == 2u64 && is_ok(m_leaf) && word_at(m_leaf, 2u64) == 3u64 && is_ok(p_copy) && word_at(
-            p_copy,
-            2u64
-        ) == 2u64 && is_err(p_fail, |abi_user|::WOULD_BLOCK);
+        let ops_ok: bool8 = is_ok(p_leaf) && word_at(p_leaf, 2u64) == 2u64 && is_ok(m_leaf) && word_at(m_leaf, 2u64) == 3u64 && is_ok(p_copy)
+            && word_at(p_copy, 2u64) == 2u64 && is_err(p_fail, |abi_user|::WOULD_BLOCK);
         // Check w_rec(1): expects 2 events (EV_CONTENT rev=2, EV_METADATA rev=3); copy & failed write invisible.
         let pr_rec: PollResult = blocks? poll_watch(gate, c, 1u64, 0u64, 0u64, 8u64, 0u64, 0u64);
         // Check w_dir(2) direct-only on dirA: expects 0 events (leaf parent is sub=4).
         let pr_dir: PollResult = blocks? poll_watch(gate, c, 2u64, 0u64, 0u64, 8u64, 0u64, 0u64);
         // Check w_sub(3) on sub: expects 2 events (EV_CONTENT rev=2, EV_METADATA rev=3).
         let pr_sub: PollResult = blocks? poll_watch(gate, c, 3u64, 0u64, 0u64, 8u64, 0u64, 0u64);
-        let ok: bool = ops_ok && pr_rec.ok && pr_rec.ev_count == 2u64 && |watch_wire|::event_kind(pr_rec.evs[0u64].kind_flags) == |watch_wire|::EV_CONTENT
+        let ok: bool8 = ops_ok && pr_rec.ok && pr_rec.ev_count == 2u64 && |watch_wire|::event_kind(pr_rec.evs[0u64].kind_flags) == |watch_wire|::EV_CONTENT
             && pr_rec.evs[0u64].subject == 5u64 && pr_rec.evs[0u64].revision == 2u64 && pr_rec.evs[0u64].old_parent == 4u64 && pr_rec.evs[0u64].new_parent == 4u64
             && |watch_wire|::event_kind(pr_rec.evs[1u64].kind_flags) == |watch_wire|::EV_METADATA && pr_rec.evs[1u64].subject == 5u64 && pr_rec.evs[1u64].revision == 3u64
             && pr_dir.ok && pr_dir.ev_count == 0u64 && pr_sub.ok && pr_sub.ev_count == 2u64 && |watch_wire|::event_kind(pr_sub.evs[0u64].kind_flags) == |watch_wire|::EV_CONTENT
@@ -1033,7 +1063,7 @@ machine run_boot1(
         let p_mv: ExchangeResult = blocks? publish_body(gate, c, 5u64, 3u64, @bm[..]);
         let pr_rec2: PollResult = blocks? poll_watch(gate, c, 1u64, 3u64, 0u64, 8u64, 0u64, 0u64);
         let pr_sub2: PollResult = blocks? poll_watch(gate, c, 3u64, 2u64, 0u64, 8u64, 0u64, 0u64);
-        transition {
+        let outcome: u64 = match {
             !is_err(rep_sc_ref, |abi_user|::DENIED) -> (40u64),
             !(is_ok(rep_out) && word_at(rep_out, 2u64) == 2u64 && word_at(rep_out, 4u64) == 3u64) -> (41u64),
             !(pr_rec1.ok && pr_rec1.ev_count == 1u64) -> (42u64),
@@ -1046,7 +1076,8 @@ machine run_boot1(
             !(pr_sub2.ok && pr_sub2.ev_count == 1u64 && |watch_wire|::event_kind(pr_sub2.evs[0u64].kind_flags) == |watch_wire|::EV_CONTENT && pr_sub2.evs[0u64].subject == 5u64 && pr_sub2.evs[0u64].revision == 4u64) ->
                 (48u64),
             _ -> blocks? step_reparent_return(gate, c)
-        }
+        };
+        outcome
     }
 
     machine step_reparent_return(
@@ -1068,7 +1099,7 @@ machine run_boot1(
         let pr_rec4: PollResult = blocks? poll_watch(gate, c, 1u64, 4u64, 0u64, 8u64, 0u64, 0u64);
         let pr_sub4: PollResult = blocks? poll_watch(gate, c, 3u64, 3u64, 0u64, 8u64, 0u64, 0u64);
 
-        let ok: bool = is_ok(rep_in) && word_at(rep_in, 2u64) == 3u64 && word_at(rep_in, 4u64) == 1u64 && pr_rec3.ok && pr_rec3.ev_count == 1u64
+        let ok: bool8 = is_ok(rep_in) && word_at(rep_in, 2u64) == 3u64 && word_at(rep_in, 4u64) == 1u64 && pr_rec3.ok && pr_rec3.ev_count == 1u64
             && |watch_wire|::event_kind(pr_rec3.evs[0u64].kind_flags) == |watch_wire|::EV_ARRIVED && pr_rec3.evs[0u64].subject == 4u64 && pr_rec3.evs[0u64].old_parent == 0u64
             && pr_rec3.evs[0u64].new_parent == 1u64 && pr_dir3.ok && pr_dir3.ev_count == 1u64 && |watch_wire|::event_kind(pr_dir3.evs[0u64].kind_flags) == |watch_wire|::EV_ARRIVED
             && pr_sub3.ok && pr_sub3.ev_count == 0u64 && is_ok(rep_mv) && word_at(rep_mv, 2u64) == 5u64 && word_at(rep_mv, 4u64) == 8u64 && pr_rec4.ok
@@ -1092,7 +1123,7 @@ machine run_boot1(
         // Step 15: w_sml(4, ring_cap=2) received 5 events without blocking writers!
         // Hostile overshoot (99), drain 2 unread events, hostile rollback, persistent overflow, explicit RESYNC.
         let snapshot: |live|::Snapshot = blocks? |live|::snapshot(gate, @c.rings[3]);
-        let gap_visible: bool = match snapshot {
+        let gap_visible: bool8 = match snapshot {
             |live|::Snapshot::Ready { producer, head, flags, gap } ->
                 producer == 2u64 && head == 0u64 && flags == |watch_wire|::WATCH_ST_OVERFLOW && gap == 3u64,
             _ -> false
@@ -1104,7 +1135,7 @@ machine run_boot1(
         let p2: PollResult = blocks? poll_watch(gate, c, 4u64, 2u64, 0u64, 8u64, 0u64, 0u64);
         let resync: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 1u64, 4u64, |watch_wire|::WATCH_FLAG_RESYNC, 0u64, 0u64, 0u64);
         let p_after: PollResult = blocks? poll_watch(gate, c, 4u64, 2u64, 0u64, 8u64, 0u64, 0u64);
-        let ok: bool = gap_visible && !bad_hi.ok && bad_hi.status == |abi_user|::INVALID_ARGUMENT && p0.ok && p0.ev_count == 2u64 && (p0.hdr.status_flags & |watch_wire|::WATCH_ST_OVERFLOW) != 0u64
+        let ok: bool8 = gap_visible && !bad_hi.ok && bad_hi.status == |abi_user|::INVALID_ARGUMENT && p0.ok && p0.ev_count == 2u64 && (p0.hdr.status_flags & |watch_wire|::WATCH_ST_OVERFLOW) != 0u64
             && p0.hdr.overflow_at_seq == 3u64 && p0.hdr.producer_seq == 2u64 && p0.evs[0u64].event_id == 1u64 && p0.evs[1u64].event_id == 2u64
             && p1.ok && p1.ev_count == 1u64 && p1.evs[0u64].event_id == 2u64 && !bad_rb.ok && bad_rb.status == |abi_user|::INVALID_ARGUMENT && p2.ok
             && p2.ev_count == 0u64 && (p2.hdr.status_flags & |watch_wire|::WATCH_ST_OVERFLOW) != 0u64 && p2.hdr.overflow_at_seq == 3u64 && is_ok(resync)
@@ -1149,14 +1180,15 @@ machine run_boot1(
         _ = blocks? |kernel|::Kernel::yield_now(gate);
         mutable released: [u64; 8];
         let measured: u64 = |kernel|::Kernel::resource_budget(gate, @mutable released);
-        let refunded: bool = measured == 0u64 && released[3] == c.starting_budget[3] && released[4] == c.starting_budget[4];
-        let ok: bool = is_err(sc_root, |abi_user|::DENIED) && !sc_poll.ok && sc_poll.status == |abi_user|::DENIED && is_err(sc_cls, |abi_user|::DENIED)
+        let refunded: bool8 = measured == 0u64 && released[3] == c.starting_budget[3] && released[4] == c.starting_budget[4];
+        let ok: bool8 = is_err(sc_root, |abi_user|::DENIED) && !sc_poll.ok && sc_poll.status == |abi_user|::DENIED && is_err(sc_cls, |abi_user|::DENIED)
             && is_err(sc_pol, |abi_user|::DENIED) && is_ok(cl2) && is_ok(cl3) && is_ok(cl4) && is_ok(replay) && is_ok(br) && mixed_batch_events(@pr_b, 0u64);
-        transition {
+        let outcome: u64 = match {
             !is_ok(last) || !refunded -> (81u64),
             ok -> blocks? step_durable_and_stall1(gate, c),
             _ -> (16u64)
-        }
+        };
+        outcome
     }
 
     machine step_durable_and_stall1(
@@ -1185,7 +1217,7 @@ machine run_boot1(
         let pol_flags: u64 = |watch_wire|::AUDIT_POLICY_ENABLED | |watch_wire|::AUDIT_POLICY_REQUIRED | |watch_wire|::AUDIT_POLICY_FAIL_CLOSED;
         let pol_len: u64 = 4u64 | (2u64 << 32u64);
         let sp: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_POLICY, 0u64, |watch_wire|::WATCH_POLICY_SET, pol_flags, pol_len, 0u64, 0u64);
-        let ok: bool = is_ok(od) && word_at(od, 1u64) == 42u64 && word_at(od, 2u64) == 0u64 && word_at(od, 5u64) == 32u64 && is_ok(sp) && word_at(sp, 1u64) == 1u64
+        let ok: bool8 = is_ok(od) && word_at(od, 1u64) == 42u64 && word_at(od, 2u64) == 0u64 && word_at(od, 5u64) == 32u64 && is_ok(sp) && word_at(sp, 1u64) == 1u64
             && word_at(sp, 2u64) == pol_flags && word_at(sp, 4u64) == 4u64 && word_at(sp, 5u64) == 2u64;
         transition ok {
             true -> blocks? trigger_stall1(gate, c),
@@ -1201,7 +1233,7 @@ machine run_boot1(
         blocks?
         terminates?
     {
-        let armed: bool = blocks? signal_supervisor(gate, c, 1u64);
+        let armed: bool8 = blocks? signal_supervisor(gate, c, 1u64);
         transition armed {
             true -> blocks? stall_pub1(gate, c),
             _ -> (18u64)
@@ -1251,7 +1283,7 @@ machine run_boot2(
     );
     let q_pol: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_POLICY, 0u64, |watch_wire|::WATCH_POLICY_QUERY, 0u64, 0u64, 0u64, 0u64);
     let replay: PollResult = blocks? poll_watch(gate, c, 41u64, 0u64, |watch_wire|::WATCH_FLAG_DURABLE, 8u64, 0u64, 0u64);
-    let ok: bool = mixed_batch_events(@replay, |watch_wire|::EV_FLAG_DURABLE) && !dead_live.ok && dead_live.status == |wire|::MISSING && is_ok(rec_dur)
+    let ok: bool8 = mixed_batch_events(@replay, |watch_wire|::EV_FLAG_DURABLE) && !dead_live.ok && dead_live.status == |wire|::MISSING && is_ok(rec_dur)
         && word_at(rec_dur, 1u64) == 42u64 && word_at(rec_dur, 2u64) == 0u64 && is_ok(q_pol) && word_at(q_pol, 1u64) == 1u64 && word_at(q_pol, 2u64) == 7u64
         && word_at(q_pol, 4u64) == 4u64 && word_at(q_pol, 5u64) == 2u64 && word_at(q_pol, 6u64) == 0u64;
     transition ok {
@@ -1286,7 +1318,7 @@ machine run_boot2(
             0u64,
             0u64
         );
-        let ok: bool = is_ok(p1) && word_at(p1, 2u64) == 7u64 && is_ok(p2) && word_at(p2, 2u64) == 8u64 && is_ok(p3) && word_at(p3, 2u64) == 9u64
+        let ok: bool8 = is_ok(p1) && word_at(p1, 2u64) == 7u64 && is_ok(p2) && word_at(p2, 2u64) == 8u64 && is_ok(p3) && word_at(p3, 2u64) == 9u64
             && is_ok(oa) && word_at(oa, 1u64) == |watch_wire|::AUDIT_SUB_ID && word_at(oa, 2u64) == 3u64 && word_at(oa, 3u64) == 0u64 && word_at(oa, 4u64) == 1u64;
         transition ok {
             true -> blocks? step_pagination_and_dup(gate, c),
@@ -1308,7 +1340,7 @@ machine run_boot2(
         let dup: PollResult = blocks? poll_watch(gate, c, 42u64, 0u64, |watch_wire|::WATCH_FLAG_DURABLE, 2u64, 0u64, 0u64);
         let tail: PollResult = blocks? poll_watch(gate, c, 42u64, 2u64, |watch_wire|::WATCH_FLAG_DURABLE, 4u64, 0u64, 0u64);
         let ack42: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 42u64, 3u64, |watch_wire|::WATCH_ACK_OP_ACK, 0u64, 0u64, 0u64);
-        let ok: bool = pg1.ok && pg1.ev_count == 1u64 && (pg1.hdr.status_flags & |watch_wire|::WATCH_ST_MORE) != 0u64 && pg1.hdr.producer_seq == 3u64
+        let ok: bool8 = pg1.ok && pg1.ev_count == 1u64 && (pg1.hdr.status_flags & |watch_wire|::WATCH_ST_MORE) != 0u64 && pg1.hdr.producer_seq == 3u64
             && pg1.evs[0u64].event_id == 1u64 && pg1.evs[0u64].subject == 5u64 && pg1.evs[0u64].revision == 7u64 && dup.ok && dup.ev_count == 2u64
             && dup.evs[0u64].event_id == 1u64 && dup.evs[1u64].event_id == 2u64 && tail.ok && tail.ev_count == 1u64 && (tail.hdr.status_flags & |watch_wire|::WATCH_ST_MORE) == 0u64
             && tail.evs[0u64].event_id == 3u64 && tail.evs[0u64].revision == 9u64 && is_ok(ack42) && word_at(ack42, 2u64) == 3u64 && word_at(ack42, 3u64) == 0u64
@@ -1357,7 +1389,7 @@ machine run_boot2(
             0u64
         );
         let p5_ok: ExchangeResult = blocks? publish_body(gate, c, 5u64, 10u64, @w5[..]);
-        let ok: bool = is_ok(p4) && word_at(p4, 2u64) == 10u64 && is_err(p5_ref, |abi_user|::NO_MEMORY) && is_ok(h5_still) && word_at(h5_still, 2u64) == 10u64
+        let ok: bool8 = is_ok(p4) && word_at(p4, 2u64) == 10u64 && is_err(p5_ref, |abi_user|::NO_MEMORY) && is_ok(h5_still) && word_at(h5_still, 2u64) == 10u64
             && is_ok(ack_a) && word_at(ack_a, 2u64) == 4u64 && word_at(ack_a, 3u64) == 3u64 && word_at(ack_a, 4u64) == 4u64 && word_at(ack_a, 5u64) == 2u64
             && ret_poll.ok && ret_poll.ev_count == 2u64 && ret_poll.evs[0u64].event_id == 3u64 && ret_poll.evs[1u64].event_id == 4u64 && is_ok(p5_ok)
             && word_at(p5_ok, 2u64) == 11u64;
@@ -1392,7 +1424,7 @@ machine run_boot2(
             0u64,
             0u64
         );
-        let ok: bool = is_ok(sp2) && word_at(sp2, 1u64) == 2u64 && word_at(sp2, 4u64) == 16u64 && word_at(sp2, 6u64) == 6u64 && ev_pol.ok && ev_pol.ev_count == 1u64
+        let ok: bool8 = is_ok(sp2) && word_at(sp2, 1u64) == 2u64 && word_at(sp2, 4u64) == 16u64 && word_at(sp2, 6u64) == 6u64 && ev_pol.ok && ev_pol.ev_count == 1u64
             && ev_pol.evs[0u64].event_id == 6u64 && |watch_wire|::event_kind(ev_pol.evs[0u64].kind_flags) == |watch_wire|::EV_POLICY_CHANGED && ev_pol.evs[0u64].revision == 2u64
             && ev_pol.evs[0u64].aux == pol_flags && is_err(cls_aud, |abi_user|::DENIED);
         transition ok {
@@ -1409,7 +1441,7 @@ machine run_boot2(
         blocks?
         terminates?
     {
-        let armed: bool = blocks? signal_supervisor(gate, c, 2u64);
+        let armed: bool8 = blocks? signal_supervisor(gate, c, 2u64);
         transition armed {
             true -> blocks? stall_pub2(gate, c),
             _ -> (25u64)
@@ -1460,7 +1492,7 @@ machine run_boot3(
     let ack42: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 42u64, 6u64, |watch_wire|::WATCH_ACK_OP_ACK, 0u64, 0u64, 0u64);
     let cls42: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 42u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_DURABLE, 0u64, 0u64, 0u64);
     let gone42: PollResult = blocks? poll_watch(gate, c, 42u64, 0u64, |watch_wire|::WATCH_FLAG_DURABLE, 4u64, 0u64, 0u64);
-    let ok: bool = is_ok(rec42) && word_at(rec42, 2u64) == 6u64 && p42.ok && p42.ev_count == 3u64 && p42.evs[2u64].event_id == 6u64 && p42.evs[2u64].subject == 6u64
+    let ok: bool8 = is_ok(rec42) && word_at(rec42, 2u64) == 6u64 && p42.ok && p42.ev_count == 3u64 && p42.evs[2u64].event_id == 6u64 && p42.evs[2u64].subject == 6u64
         && p42.evs[2u64].revision == 2u64 && |watch_wire|::event_kind(p42.evs[2u64].kind_flags) == |watch_wire|::EV_CONTENT && paud.ok && paud.ev_count == 1u64
         && paud.evs[0u64].event_id == 7u64 && paud.evs[0u64].subject == 6u64 && paud.evs[0u64].revision == 2u64 && is_ok(ack42) && is_ok(cls42)
         && !gone42.ok && gone42.status == |wire|::MISSING;
@@ -1478,7 +1510,7 @@ machine run_boot3(
         terminates?
     {
         let ignored_peer: u64 = blocks? |conn|::close(gate, @mutable c.peer);
-        let sig: bool = blocks? signal_supervisor(gate, c, 3u64);
+        let sig: bool8 = blocks? signal_supervisor(gate, c, 3u64);
         let i0: u64 = |kernel|::Kernel::close(gate, c.ctrl_recv);
         let i1: u64 = |kernel|::Kernel::close(gate, c.ctrl_send);
         transition sig {
@@ -1535,10 +1567,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Failed { code } -> (3u64),
             |time|::Tick::Read { value } -> blocks? do_connect(gate, clock, cr, cs, sender, receiver, |time|::after(value, 300u64))
-        }
+        };
+        outcome
     }
 
     machine do_connect(
@@ -1574,7 +1607,8 @@ public machine run(
         terminates?
     {
         let h1: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-        transition is_err(h1, |wire|::MISSING) {
+        let condition: bool8 = is_err(h1, |wire|::MISSING);
+        transition condition {
             true -> blocks? run_boot1(gate, c),
             _ -> blocks? check_boot2_or_3(gate, c)
         }
@@ -1589,10 +1623,11 @@ public machine run(
         terminates?
     {
         let h6: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 6u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-        transition {
+        let outcome: u64 = match {
             is_ok(h6) && word_at(h6, 2u64) == 1u64 -> blocks? run_boot2(gate, c),
             is_ok(h6) && word_at(h6, 2u64) == 2u64 -> blocks? run_boot3(gate, c),
             _ -> (5u64)
-        }
+        };
+        outcome
     }
 }

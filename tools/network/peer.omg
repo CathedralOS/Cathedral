@@ -1,7 +1,7 @@
 use {omega}/language/core/authority/network_authority.omg as auth;
 use {omega}/language/core/authority/process_authority.omg as proc;
-use {system}/network.omg as sockets;
-use {system}/console.omg;
+use {system}/network/network.omg as sockets;
+use {system}/console/console.omg;
 use {wire}/ethernet.omg;
 use {net}/channel.omg;
 use cine.omg;
@@ -10,36 +10,37 @@ use udp.omg;
 
 // QEMU socket backend carries complete Ethernet frames inside loopback UDP.
 public machine run(
-    paired: bool
-) -> bool
+    paired: bool8
+) -> bool8
     blocks?
     reaches |proc|::StandardOutput + |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
 {
     let local: |sockets|::EndpointAddress = |sockets|::ipv4_endpoint(127, 0, 0, 1, 41670);
-    match blocks? |sockets|::NetworkService::bind_datagram(local) {
+    let outcome: bool8 = match blocks? |sockets|::NetworkService::bind_datagram(local) {
         |sockets|::DatagramSocketOutcome::Ok { socket } -> {
             let ms: [u8; 4] = match paired {
                 true -> [96, 234, 0, 0],
                 false -> [224, 147, 4, 0]
             };
-            let ok: bool = (blocks? |udp|::Options::timeout(socket.socket.handle, 65535, 4102, @ms, 4)) == 0;
+            let ok: bool8 = (blocks? |udp|::Options::timeout(socket.socket.handle, 65535, 4102, @ms, 4)) == 0;
             match paired && ok {
                 true -> |console|::Console::write("R"),
                 false -> {}
             };
-            let replied: bool = ok && (blocks? wait(@socket, 8, paired));
+            let replied: bool8 = ok && (blocks? wait(@socket, 8, paired));
             _ = blocks? |sockets|::NetworkService::close_datagram(socket);
             replied
         },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine wait(
     socket: @|sockets|::DatagramSocket,
     fuel: u64,
-    paired: bool
-) -> bool
+    paired: bool8
+) -> bool8
     terminates by fuel
     blocks?
     reaches |proc|::StandardOutput + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
@@ -50,14 +51,14 @@ machine wait(
         true -> |console|::Console::write_line("Waiting for QEMU on loopback"),
         false -> {}
     };
-    match blocks? |sockets|::NetworkService::receive_datagram(socket, @mutable f.bytes[..], 1514) {
+    let outcome: bool8 = match blocks? |sockets|::NetworkService::receive_datagram(socket, @mutable f.bytes[..], 1514) {
         |sockets|::DatagramReceiveOutcome::Ok { count, peer } -> {
             match !paired {
                 true -> |console|::Console::write_line("Received Ethernet frame"),
                 false -> {}
             };
             f.size = count;
-            transition {
+            match {
                 fuel == 0 -> false,
                 peer.port != 41671 || peer.octets[0] != 127 || peer.octets[1] != 0 || peer.octets[2] != 0 || peer.octets[3] != 1 -> {
                     match !paired {
@@ -84,23 +85,26 @@ machine wait(
             }
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine send(
     socket: @|sockets|::DatagramSocket,
     f: @|ethernet|::Frame
-) -> bool
+) -> bool8
     blocks?
     reaches |auth|::NetworkInitiateContact + |auth|::NetworkSend
 {
     let n: u64 = f.size;
     let dst: |sockets|::EndpointAddress = |sockets|::ipv4_endpoint(127, 0, 0, 1, 41671);
-    transition {
+    let outcome: bool8 = match {
         n == 0 || n > 1514 -> false,
         _ ->
             match blocks? |sockets|::NetworkService::send_datagram_to(socket, dst, @f.bytes[0..n]) {
                 |sockets|::TransferOutcome::Ok { count } -> count == n,
                 _ -> false
             }
-    }
+    };
+    outcome
 }

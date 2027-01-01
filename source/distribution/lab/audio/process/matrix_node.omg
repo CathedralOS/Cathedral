@@ -46,7 +46,7 @@ data NestedLinks [copy] {
 
 machine is_err(
     v: u64
-) -> bool
+) -> bool8
     reaches none
 {
     v >= |kernel|::ERROR_BASE
@@ -71,7 +71,8 @@ machine recv_ep(
 {
     mutable pkt: [u64; 10];
     let rc: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, own_rx, @mutable pkt);
-    transition is_err(rc) || pkt[1] == 0u64 {
+    let condition: bool8 = is_err(rc) || pkt[1] == 0u64;
+    transition condition {
         true -> (|uabi|::IO_ERROR),
         _ -> (pkt[1])
     }
@@ -92,7 +93,8 @@ machine forward_shared_open(
 {
     mutable pkt: [u64; 10];
     let r: u64 = blocks? |kernel|::Kernel::shared_receive(gate, child_sh_rx, @mutable pkt);
-    transition is_err(r) {
+    let condition: bool8 = is_err(r);
+    transition condition {
         true -> done(),
         _ -> blocks? check_and_fwd(gate, child_rep_tx, up_sh_tx, up_rep_rx, slot_id, st, @mutable pkt)
     }
@@ -111,7 +113,7 @@ machine forward_shared_open(
         blocks?
     {
         let mem_h: u64 = pkt[1];
-        let revoked: bool = (st.revoked_mask & (1u64 << slot_id)) != 0u64;
+        let revoked: bool8 = (st.revoked_mask & (1u64 << slot_id)) != 0u64;
         transition revoked || mem_h == 0u64 {
             true -> blocks? deny_open(gate, child_rep_tx, mem_h),
             _ -> blocks? do_fwd(gate, child_rep_tx, up_sh_tx, up_rep_rx, slot_id, st, pkt, mem_h)
@@ -151,7 +153,8 @@ machine forward_shared_open(
         // Drop local read handle immediately — zero retained mapping or copies!
         blocks? maybe_rel(gate, mem_h);
         st.forwarded_opens = st.forwarded_opens +% 1u64;
-        transition is_err(upstream_send_status) {
+        let condition: bool8 = is_err(upstream_send_status);
+        transition condition {
             true -> reply_err(gate, child_rep_tx, upstream_send_status),
             _ -> blocks? relay_reply(gate, child_rep_tx, up_rep_rx)
         }
@@ -167,7 +170,8 @@ machine forward_shared_open(
     {
         mutable rep: [u64; 8];
         let upstream_receive_status: u64 = blocks? |kernel|::Kernel::receive(gate, up_rep_rx, @mutable rep);
-        transition is_err(upstream_receive_status) {
+        let condition: bool8 = is_err(upstream_receive_status);
+        transition condition {
             true -> reply_err(gate, child_rep_tx, upstream_receive_status),
             _ -> send_ok(gate, child_rep_tx, @rep)
         }
@@ -205,6 +209,7 @@ machine forward_shared_open(
             true -> blocks? rel_one(gate, h),
             _ -> done()
         }
+
         machine rel_one(
             gate: @|kernel|::Gate,
             h: u64
@@ -237,7 +242,8 @@ machine forward_ipc_req(
 {
     mutable w: [u64; 8];
     let r: u64 = blocks? |kernel|::Kernel::receive(gate, child_rx, @mutable w);
-    transition is_err(r) {
+    let condition: bool8 = is_err(r);
+    transition condition {
         true -> done(),
         _ -> blocks? stamp_and_fwd(gate, child_tx, up_tx, up_rx, slot_id, st, @mutable w)
     }
@@ -260,7 +266,8 @@ machine forward_ipc_req(
         stamp_scope(w, op, slot_id);
         let upstream_send_status: u64 = send_w(gate, up_tx, w);
         st.forwarded_ctrl = st.forwarded_ctrl +% 1u64;
-        transition is_err(upstream_send_status) {
+        let condition: bool8 = is_err(upstream_send_status);
+        transition condition {
             true -> send_err(gate, child_tx, upstream_send_status),
             _ -> blocks? relay(gate, child_tx, up_rx)
         }
@@ -280,6 +287,7 @@ machine forward_ipc_req(
                 set_w2(w, slot_id),
             _ -> done()
         }
+
         machine set_w4(
             w: @mutable [u64; 8],
             slot_id: u64
@@ -289,6 +297,7 @@ machine forward_ipc_req(
         {
             w[4] = |aproto|::scope_push(w[4], slot_id);
         }
+
         machine set_w2(
             w: @mutable [u64; 8],
             slot_id: u64
@@ -310,7 +319,8 @@ machine forward_ipc_req(
     {
         mutable rep: [u64; 8];
         let upstream_receive_status: u64 = blocks? |kernel|::Kernel::receive(gate, up_rx, @mutable rep);
-        transition is_err(upstream_receive_status) {
+        let condition: bool8 = is_err(upstream_receive_status);
+        transition condition {
             true -> send_err(gate, child_tx, upstream_receive_status),
             _ -> send_ok(gate, child_tx, @rep)
         }
@@ -350,13 +360,14 @@ machine handle_owner_cmd(
     own_rx: u64,
     own_tx: u64,
     st: @mutable MatrixStats
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
     mutable w: [u64; 8];
     let r: u64 = blocks? |kernel|::Kernel::receive(gate, own_rx, @mutable w);
-    transition is_err(r) {
+    let condition: bool8 = is_err(r);
+    transition condition {
         true -> (true),
         _ -> dispatch(gate, own_tx, st, @w)
     }
@@ -366,7 +377,7 @@ machine handle_owner_cmd(
         ep: u64,
         st: @mutable MatrixStats,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let op: u64 = w[0];
@@ -382,7 +393,7 @@ machine handle_owner_cmd(
         gate: @|kernel|::Gate,
         ep: u64,
         st: @MatrixStats
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let rep: [u64; 8] = [
@@ -404,19 +415,20 @@ machine handle_owner_cmd(
         ep: u64,
         st: @mutable MatrixStats,
         slot_id: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition slot_id >= 1u64 && slot_id <= 15u64 {
             true -> set_rev(gate, ep, st, slot_id),
             _ -> rep_err(gate, ep)
         }
+
         machine set_rev(
             gate: @|kernel|::Gate,
             ep: u64,
             st: @mutable MatrixStats,
             slot_id: u64
-        ) -> bool
+        ) -> bool8
             requires slot_id >= 1u64 && slot_id <= 15u64
             reaches none
         {
@@ -430,7 +442,7 @@ machine handle_owner_cmd(
     machine do_shut(
         gate: @|kernel|::Gate,
         ep: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
@@ -441,7 +453,7 @@ machine handle_owner_cmd(
     machine rep_err(
         gate: @|kernel|::Gate,
         ep: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let rep: [u64; 8] = [
@@ -470,7 +482,8 @@ public machine run_root_matrix(
 {
     let own_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let own_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition is_err(own_rx) || is_err(own_tx) {
+    let condition: bool8 = is_err(own_rx) || is_err(own_tx);
+    transition condition {
         true -> (|uabi|::BAD_HANDLE),
         _ -> blocks? read_env(gate, own_rx, own_tx)
     }
@@ -484,10 +497,11 @@ public machine run_root_matrix(
         blocks?
         terminates?
     {
-        transition |rtm|::start(gate) {
+        let outcome: u64 = match |rtm|::start(gate) {
             |rtm|::Startup::Ready { environment } -> blocks? setup(gate, own_rx, own_tx, @environment),
             _ -> (|uabi|::BAD_HANDLE)
-        }
+        };
+        outcome
     }
 
     machine setup(
@@ -520,7 +534,8 @@ public machine run_root_matrix(
         let s2_rx: u64 = blocks? recv_ep(gate, own_rx);
         let s2_tx: u64 = blocks? recv_ep(gate, own_rx);
         let s2_sh_rx: u64 = blocks? recv_ep(gate, own_rx);
-        transition is_err(s1_sh_rx) || is_err(s2_rx) || is_err(s2_tx) || is_err(s2_sh_rx) {
+        let condition: bool8 = is_err(s1_sh_rx) || is_err(s2_rx) || is_err(s2_tx) || is_err(s2_sh_rx);
+        transition condition {
             true -> (|uabi|::IO_ERROR),
             _ ->
                 blocks? serve_root(
@@ -581,7 +596,7 @@ public machine run_root_matrix(
         recs[8] = |uabi|::WAIT_IPC;
         recs[9] = lk.s2_sh_rx;
         let w: u64 = blocks? |kernel|::Kernel::wait_many(gate, @recs, 5u64, |uabi|::MAX_INTERVAL);
-        let quit: bool = blocks? on_wake(gate, lk, st, w);
+        let quit: bool8 = blocks? on_wake(gate, lk, st, w);
         transition quit {
             true -> done_r(),
             _ -> blocks? loop_r(gate, lk, st)
@@ -593,7 +608,7 @@ public machine run_root_matrix(
         lk: @RootLinks,
         st: @mutable MatrixStats,
         w: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -605,6 +620,7 @@ public machine run_root_matrix(
             w == 4u64 -> blocks? fwd_sh(gate, lk.s2_sh_rx, lk.s2_tx, lk.up_sh_tx, lk.up_rx, 2u64, st),
             _ -> (false)
         }
+
         machine fwd_ipc(
             gate: @|kernel|::Gate,
             crx: u64,
@@ -613,7 +629,7 @@ public machine run_root_matrix(
             urx: u64,
             slot: u64,
             st: @mutable MatrixStats
-        ) -> bool
+        ) -> bool8
             requires slot >= 1u64 && slot <= 15u64
             reaches none
             blocks?
@@ -621,6 +637,7 @@ public machine run_root_matrix(
             blocks? forward_ipc_req(gate, crx, ctx, utx, urx, slot, st);
             false
         }
+
         machine fwd_sh(
             gate: @|kernel|::Gate,
             csh: u64,
@@ -629,7 +646,7 @@ public machine run_root_matrix(
             urx: u64,
             slot: u64,
             st: @mutable MatrixStats
-        ) -> bool
+        ) -> bool8
             requires slot >= 1u64 && slot <= 15u64
             reaches none
             blocks?
@@ -656,7 +673,8 @@ public machine run_nested_matrix(
 {
     let own_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let own_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition is_err(own_rx) || is_err(own_tx) {
+    let condition: bool8 = is_err(own_rx) || is_err(own_tx);
+    transition condition {
         true -> (|uabi|::BAD_HANDLE),
         _ -> blocks? read_env(gate, own_rx, own_tx)
     }
@@ -670,10 +688,11 @@ public machine run_nested_matrix(
         blocks?
         terminates?
     {
-        transition |rtm|::start(gate) {
+        let outcome: u64 = match |rtm|::start(gate) {
             |rtm|::Startup::Ready { environment } -> blocks? setup(gate, own_rx, own_tx, @environment),
             _ -> (|uabi|::BAD_HANDLE)
-        }
+        };
+        outcome
     }
 
     machine setup(
@@ -703,7 +722,8 @@ public machine run_nested_matrix(
         terminates?
     {
         let s1_sh_rx: u64 = blocks? recv_ep(gate, own_rx);
-        transition is_err(s1_sh_rx) {
+        let condition: bool8 = is_err(s1_sh_rx);
+        transition condition {
             true -> (|uabi|::IO_ERROR),
             _ ->
                 blocks? serve_nested(
@@ -757,7 +777,7 @@ public machine run_nested_matrix(
         recs[4] = |uabi|::WAIT_IPC;
         recs[5] = lk.s1_sh_rx;
         let w: u64 = blocks? |kernel|::Kernel::wait_many(gate, @recs, 3u64, |uabi|::MAX_INTERVAL);
-        let quit: bool = blocks? on_wake(gate, lk, st, w);
+        let quit: bool8 = blocks? on_wake(gate, lk, st, w);
         transition quit {
             true -> done_n(),
             _ -> blocks? loop_n(gate, lk, st)
@@ -769,7 +789,7 @@ public machine run_nested_matrix(
         lk: @NestedLinks,
         st: @mutable MatrixStats,
         w: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -779,6 +799,7 @@ public machine run_nested_matrix(
             w == 2u64 -> blocks? fwd_sh(gate, lk.s1_sh_rx, lk.s1_tx, lk.up_sh_tx, lk.up_rx, 1u64, st),
             _ -> (false)
         }
+
         machine fwd_ipc(
             gate: @|kernel|::Gate,
             crx: u64,
@@ -787,7 +808,7 @@ public machine run_nested_matrix(
             urx: u64,
             slot: u64,
             st: @mutable MatrixStats
-        ) -> bool
+        ) -> bool8
             requires slot >= 1u64 && slot <= 15u64
             reaches none
             blocks?
@@ -795,6 +816,7 @@ public machine run_nested_matrix(
             blocks? forward_ipc_req(gate, crx, ctx, utx, urx, slot, st);
             false
         }
+
         machine fwd_sh(
             gate: @|kernel|::Gate,
             csh: u64,
@@ -803,7 +825,7 @@ public machine run_nested_matrix(
             urx: u64,
             slot: u64,
             st: @mutable MatrixStats
-        ) -> bool
+        ) -> bool8
             requires slot >= 1u64 && slot <= 15u64
             reaches none
             blocks?

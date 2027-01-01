@@ -15,11 +15,11 @@ public data ChildOutcome [copy] {
     case InvalidHugeInput;
     case MissingPresent;
     case HugeParent;
-    case Ready(address: u64, zero_child: bool);
+    case Ready(address: u64, zero_child: bool8);
 }
 public data ChildPlan [copy] {
     word: u64;
-    write: bool;
+    write: bool8;
     outcome: ChildOutcome;
 }
 public data LeafOutcome [copy] {
@@ -33,17 +33,19 @@ public data LeafOutcome [copy] {
 }
 public data LeafPlan [copy] {
     word: u64;
-    write: bool;
+    write: bool8;
     outcome: LeafOutcome;
 }
+
 public machine default_parent_flags(
     flags: u64
 ) -> u64 {
     flags & 7
 }
+
 public machine supported_size(
     size: u64
-) -> bool {
+) -> bool8 {
     size == 4096 || size == 2097152 || size == 0x4000_0000
 }
 
@@ -57,6 +59,7 @@ public machine prepare_child(
         true -> allocate(insert_flags, supply),
         _ -> existing(word, insert_flags)
     }
+
     machine allocate(
         flags: u64,
         supply: FrameSupply
@@ -66,6 +69,7 @@ public machine prepare_child(
             FrameSupply::Supplied { address } -> frame(address, flags)
         }
     }
+
     machine frame(
         address: u64,
         flags: u64
@@ -75,34 +79,37 @@ public machine prepare_child(
             _ -> (ChildPlan { word: 0, write: false, outcome: ChildOutcome::InvalidSuppliedFrame })
         }
     }
+
     machine input_flags(
         address: u64,
         flags: u64
     ) -> ChildPlan {
-        let huge: bool = (flags & 128) != 0;
+        let huge: bool8 = (flags & 128) != 0;
         transition huge {
             true -> (ChildPlan { word: 0, write: false, outcome: ChildOutcome::InvalidHugeInput }),
             _ -> classify(address | flags, true, true)
         }
     }
+
     machine existing(
         word: u64,
         flags: u64
     ) -> ChildPlan {
         let old_flags: u64 = |page_entries|::flags(word);
-        let write: bool = flags != 0 && (old_flags & flags) != flags;
+        let write: bool8 = flags != 0 && (old_flags & flags) != flags;
         transition write {
             true -> classify(word | flags, true, false),
             _ -> classify(word, false, false)
         }
     }
+
     machine classify(
         word: u64,
-        write: bool,
-        created: bool
+        write: bool8,
+        created: bool8
     ) -> ChildPlan {
-        let present: bool = (word & 1) != 0;
-        let huge: bool = (word & 128) != 0;
+        let present: bool8 = (word & 1) != 0;
+        let huge: bool8 = (word & 128) != 0;
         let address: u64 = |page_entries|::address(word);
         transition {
             !present -> (ChildPlan { word: word, write: write, outcome: ChildOutcome::MissingPresent }),
@@ -120,10 +127,12 @@ public machine map_leaf(
     size: u64,
     flags: u64
 ) -> LeafPlan {
-    transition size > 0 && supported_size(size) && frame <= |page_entries|::ADDRESS_MASK {
+    let condition: bool8 = size > 0 && supported_size(size) && frame <= |page_entries|::ADDRESS_MASK;
+    transition condition {
         true -> geometry(word, frame, size, flags),
         _ -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::InvalidGeometry })
     }
+
     machine geometry(
         word: u64,
         frame: u64,
@@ -135,6 +144,7 @@ public machine map_leaf(
             _ -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::InvalidGeometry })
         }
     }
+
     machine unused(
         word: u64,
         frame: u64,
@@ -146,12 +156,13 @@ public machine map_leaf(
             _ -> compose(frame, size, flags)
         }
     }
+
     machine compose(
         frame: u64,
         size: u64,
         flags: u64
     ) -> LeafPlan {
-        let huge: bool = (flags & 128) != 0;
+        let huge: bool8 = (flags & 128) != 0;
         transition {
             size == 4096 && huge -> (LeafPlan { word: 0, write: false, outcome: LeafOutcome::InvalidHugeInput }),
             size == 4096 -> (LeafPlan { word: frame | flags, write: true, outcome: LeafOutcome::Ready { frame: frame } }),
@@ -159,27 +170,31 @@ public machine map_leaf(
         }
     }
 }
+
 public machine unmap_leaf(
     word: u64,
     size: u64
 ) -> LeafPlan {
-    transition size > 0 && supported_size(size) {
+    let condition: bool8 = size > 0 && supported_size(size);
+    transition condition {
         true -> present(word, size),
         _ -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::InvalidGeometry })
     }
+
     machine present(
         word: u64,
         size: u64
     ) -> LeafPlan {
-        let present: bool = (word & 1) != 0;
-        let huge: bool = (word & 128) != 0;
-        let wrong_role: bool = (size == 4096 && huge) || (size != 4096 && !huge);
+        let present: bool8 = (word & 1) != 0;
+        let huge: bool8 = (word & 128) != 0;
+        let wrong_role: bool8 = (size == 4096 && huge) || (size != 4096 && !huge);
         transition {
             !present -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::PageNotMapped }),
             wrong_role -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::ParentHugePage }),
             _ -> aligned(word, size)
         }
     }
+
     machine aligned(
         word: u64,
         size: u64
@@ -191,13 +206,14 @@ public machine unmap_leaf(
         }
     }
 }
+
 public machine update_leaf_flags(
     word: u64,
     size: u64,
     flags: u64
 ) -> LeafPlan {
     let frame: u64 = |page_entries|::address(word);
-    let valid: bool = supported_size(size);
+    let valid: bool8 = supported_size(size);
     transition {
         !valid -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::InvalidGeometry }),
         word == 0 -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::PageNotMapped }),
@@ -205,17 +221,19 @@ public machine update_leaf_flags(
         _ -> (LeafPlan { word: frame | flags | 128, write: true, outcome: LeafOutcome::Ready { frame: frame } })
     }
 }
+
 public machine translate_leaf(
     word: u64,
     size: u64
 ) -> LeafPlan {
     let frame: u64 = |page_entries|::address(word);
-    let valid: bool = supported_size(size);
+    let valid: bool8 = supported_size(size);
     transition {
         !valid -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::InvalidGeometry }),
         word == 0 -> (LeafPlan { word: word, write: false, outcome: LeafOutcome::PageNotMapped }),
         _ -> alignment(word, size, frame)
     }
+
     machine alignment(
         word: u64,
         size: u64,

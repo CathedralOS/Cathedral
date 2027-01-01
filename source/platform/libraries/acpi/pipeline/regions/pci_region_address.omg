@@ -11,7 +11,7 @@ use evaluation.omg;
 use program.omg;
 
 public data Address [copy] {
-    case Declared(address: |pci|::PciAddress, has_segment: bool, has_bus: bool, has_adr: bool);
+    case Declared(address: |pci|::PciAddress, has_segment: bool8, has_bus: bool8, has_adr: bool8);
     case NamespaceFailure(reason: |model|::Outcome);
     case ExecutionFailure(reason: |exec|::ExecutionOutcome);
 }
@@ -19,7 +19,7 @@ public data Observation [copy] {
     outcome: Address;
     path: |model|::Path;
     steps: u64;
-    method_fault: bool;
+    method_fault: bool8;
     fault_offset: u64;
 }
 data Components [copy] {
@@ -27,7 +27,7 @@ data Components [copy] {
     bus: u8;
     device: u8;
     function: u8;
-    present: [bool; 3];
+    present: [bool8; 3];
 }
 const NAMES: [u32; 3] = [0x4745535f, 0x4e42425f, 0x5244415f];
 
@@ -38,7 +38,7 @@ public machine identify(
 ) -> Observation {
     mutable progress: Observation;
     progress.outcome = Address::ExecutionFailure { reason: |exec|::ExecutionOutcome::InvalidState };
-    transition {
+    let dispatch_result: Observation = match {
         !state.loaded || !state.initialized_for_width || state.store.space.object_count > 64 || region >= state.store.space.object_count || region >= 64 ->
             progress,
         budget > 1024 -> {
@@ -50,7 +50,7 @@ public machine identify(
             match value {
                 |model|::Value::OperationRegion { space, base, length, scope } -> {
                     progress.path = scope;
-                    transition space == 2 {
+                    match space == 2 {
                         false -> wrong_kind(progress),
                         true -> {
                             mutable components: Components;
@@ -62,8 +62,10 @@ public machine identify(
                 _ -> wrong_kind(progress)
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine wrong_kind(
     progress: Observation
 ) -> Observation {
@@ -71,6 +73,7 @@ machine wrong_kind(
     result.outcome = Address::ExecutionFailure { reason: |exec|::ExecutionOutcome::UnsupportedValue };
     result
 }
+
 machine query(
     state: @mutable |program|::Program,
     scope: |model|::Path,
@@ -82,7 +85,7 @@ machine query(
     requires at <= 3
     terminates by 3 - at
 {
-    transition {
+    match {
         at == 3 -> {
             let address: |pci|::AddressResult = |pci|::address_new(parts.segment, parts.bus, parts.device, parts.function);
             progress.outcome = Address::Declared {
@@ -99,7 +102,7 @@ machine query(
         _ -> {
             let path: |model|::PathResult = |names|::resolve(|names|::from_name_seg(NAMES[at]), scope);
             progress.path = path.value;
-            transition path.outcome == |model|::Outcome::Success {
+            match path.outcome == |model|::Outcome::Success {
                 false -> {
                     progress.outcome = Address::NamespaceFailure { reason: path.outcome };
                 },
@@ -108,16 +111,17 @@ machine query(
                     let left: u64 = budget - progress.steps;
                     let size: |integers|::IntegerSize = state.initial_size;
                     let value: |evaluation|::Evaluation = |evaluation|::evaluate_if_present(state, path.value, @args, 0, size, left);
-                    let valid: bool = component(state, value, parts, progress, at, left);
-                    transition valid {
+                    let valid: bool8 = component(state, value, parts, progress, at, left);
+                    match valid {
                         true -> query(state, scope, budget, parts, progress, at + 1),
                         false -> {}
                     }
                 }
             }
         }
-    }
+    };
 }
+
 machine component(
     state: @|program|::Program,
     value: |evaluation|::Evaluation,
@@ -125,10 +129,10 @@ machine component(
     progress: @mutable Observation,
     at: u64,
     remaining: u64
-) -> bool
+) -> bool8
     requires at < 3
 {
-    transition value {
+    let dispatch_result: bool8 = match value {
         |evaluation|::Evaluation::Absent -> true,
         |evaluation|::Evaluation::LookupFailure { reason, path } -> {
             progress.path = path;
@@ -136,7 +140,7 @@ machine component(
             false
         },
         |evaluation|::Evaluation::Object { object_id } -> {
-            transition object_id < 64 && object_id < state.store.space.object_count {
+            match object_id < 64 && object_id < state.store.space.object_count {
                 false -> reject(progress, |exec|::ExecutionOutcome::InvalidState),
                 true ->
                     match state.store.space.objects[object_id].value {
@@ -146,11 +150,11 @@ machine component(
             }
         },
         |evaluation|::Evaluation::Method { result } -> {
-            transition result.steps <= remaining {
+            match result.steps <= remaining {
                 false -> reject(progress, |exec|::ExecutionOutcome::WorkLimit),
                 true -> {
                     progress.steps = progress.steps +% result.steps;
-                    transition {
+                    match {
                         result.outcome != |exec|::ExecutionOutcome::Success -> {
                             progress.method_fault = result.steps > 0;
                             progress.fault_offset = result.fault_offset;
@@ -162,19 +166,21 @@ machine component(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 // Check each address field before evaluating the next optional AML method.
 machine record(
     parts: @mutable Components,
     progress: @mutable Observation,
     at: u64,
     value: u64
-) -> bool
+) -> bool8
     requires at < 3
 {
     parts.present[at] = true;
-    transition {
+    let outcome: bool8 = match {
         at == 0 && value <= 65535 -> {
             parts.segment = value as u16;
             true
@@ -189,12 +195,14 @@ machine record(
             true
         },
         _ -> reject(progress, |exec|::ExecutionOutcome::Bounds)
-    }
+    };
+    outcome
 }
+
 machine reject(
     progress: @mutable Observation,
     reason: |exec|::ExecutionOutcome
-) -> bool {
+) -> bool8 {
     progress.outcome = Address::ExecutionFailure { reason: reason };
     false
 }

@@ -25,8 +25,8 @@ public data Parent {
     child: |admission_main|::Admitted;
     owner: |connection_main|::Peer;
     clock: u64;
-    compact: bool;
-    failed: bool;
+    compact: bool8;
+    failed: bool8;
 }
 
 // Read both clock ABIs and sleep in the supplied time domain. The outer
@@ -34,18 +34,18 @@ public data Parent {
 machine verify_clock(
     gate: @|kernel|::Gate,
     clock: u64,
-    shifted: bool
-) -> bool
+    shifted: bool8
+) -> bool8
     reaches none
     blocks?
 {
     let start: |time|::Stamp = |time|::stamp(gate, clock);
-    transition start {
+    let outcome: bool8 = match start {
         |time|::Stamp::Read { ticks, micros, cpu } -> {
             let until: u64 = |time|::after(ticks, 2u64);
             let parked: u64 = blocks? |time|::park_until(gate, until);
             let finish: |time|::Tick = |time|::read(gate, clock);
-            transition finish {
+            match finish {
                 |time|::Tick::Read { value } ->
                     (parked == |kernel|::TIMED_OUT && (ticks >= 0x40000000u64) == shifted && (micros >= 10737418240000u64) == shifted && (value >= 0x40000000u64) == shifted
                         && |time|::reached(value, until)),
@@ -53,24 +53,26 @@ machine verify_clock(
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
 
 // This ordinary diagnostic write must reach only the supervisor's
 // supplied sink. The launch never passes a callback into this image.
 machine report_clock(
     gate: @|kernel|::Gate,
-    shifted: bool
-) -> bool
+    shifted: bool8
+) -> bool8
     reaches none
 {
     mutable bytes: [u8; 256];
     bytes[0] = 86u8;
     bytes[1] = 75u8;
-    transition shifted {
+    let outcome: bool8 = match shifted {
         true -> (|kernel|::Kernel::write_bytes(gate, @bytes, 2u64) == 2u64),
         _ -> (true)
-    }
+    };
+    outcome
 }
 
 public machine run(
@@ -84,11 +86,13 @@ public machine run(
     let clock: u64 = |kernel|::Kernel::clock(gate);
     mutable before: [u64; 8];
     let initial_budget_status: u64 = |kernel|::Kernel::resource_budget(gate, @mutable before);
-    let advanced: bool = blocks? verify_clock(gate, clock, scenario == 1u64);
-    transition clock < |kernel|::ERROR_BASE && initial_budget_status == 0u64 && advanced && report_clock(gate, scenario == 1u64) {
+    let advanced: bool8 = blocks? verify_clock(gate, clock, scenario == 1u64);
+    let outcome: u64 = match clock < |kernel|::ERROR_BASE && initial_budget_status == 0u64 && advanced && report_clock(gate, scenario == 1u64) {
         true -> blocks? initialized(gate, clock, @before, scenario),
         _ -> (|util|::fail(gate, 7001u64))
-    }
+    };
+    outcome
+
     machine initialized(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -129,6 +133,7 @@ machine rounds(
         true -> blocks? run_behavior(gate, p, before, iter),
         _ -> blocks? check_live_view(gate, p)
     }
+
     machine run_behavior(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -146,6 +151,7 @@ machine rounds(
             _ -> (behavior_check_status)
         }
     }
+
     machine stop_and_verify(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -158,16 +164,18 @@ machine rounds(
         terminates?
     {
         let previous: |restart|::Names = |restart|::snapshot(@p.child, p.owner.sender);
-        let was_live: bool = |restart|::live(gate, previous);
+        let was_live: bool8 = |restart|::live(gate, previous);
         let stop_child_status: u64 = blocks? stop_child(gate, p);
         mutable after: [u64; 8];
         let final_budget_status: u64 = |kernel|::Kernel::resource_budget(gate, @mutable after);
-        transition {
+        let outcome: u64 = match {
             !was_live -> (|util|::fail(gate, 7009u64)),
             stop_child_status == 0u64 && final_budget_status == 0u64 && |util|::eq6(@after, before) -> blocks? replace(gate, p, before, iter, previous),
             _ -> (|util|::fail(gate, 7002u64))
-        }
+        };
+        outcome
     }
+
     machine replace(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -186,6 +194,7 @@ machine rounds(
             _ -> (started)
         }
     }
+
     machine check_replacement(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -204,6 +213,7 @@ machine rounds(
             _ -> (status)
         }
     }
+
     // Return with a live matrix and peers. The kernel must reap the descendants
     // before our owner can restart this entire tree with the same launch loans.
     machine check_live_view(
@@ -217,11 +227,12 @@ machine rounds(
         let v0: [u64; 8] = blocks? view(gate, p, 0u64);
         // A distinct completion receipt prevents an ignored case selector
         // from silently running the default environment three times.
-        transition {
+        let outcome: u64 = match {
             p.failed || !|behavior|::view_ok(@v0, p.compact) -> (|util|::fail(gate, 7003u64)),
             p.compact -> (0x4d410001u64),
             _ -> (0x4d410000u64)
-        }
+        };
+        outcome
     }
 }
 
@@ -240,10 +251,12 @@ machine start_child(
     let l1: u64 = |task_main|::launch(gate, 1u64);
     let l2: u64 = |task_main|::launch(gate, 2u64);
     let l3: u64 = |task_main|::launch(gate, 3u64);
-    transition |util|::eq8(@ps, @ok_p) && l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE && l2 < |kernel|::ERROR_BASE && l3 < |kernel|::ERROR_BASE {
+    let outcome: u64 = match |util|::eq8(@ps, @ok_p) && l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE && l2 < |kernel|::ERROR_BASE && l3 < |kernel|::ERROR_BASE {
         true -> blocks? admit_matrix(gate, p, l0, l1, l2, l3),
         _ -> (|util|::fail(gate, 7004u64))
-    }
+    };
+    outcome
+
     machine admit_matrix(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -273,11 +286,13 @@ machine start_child(
             300u64,
             false
         );
-        transition matrix_admission_status == 0u64 {
+        let outcome: u64 = match matrix_admission_status == 0u64 {
             true -> blocks? connect_owner(gate, p, l1),
             _ -> (|util|::fail(gate, 7005u64))
-        }
+        };
+        outcome
     }
+
     machine connect_owner(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -292,11 +307,13 @@ machine start_child(
         p.child.control.sender = 0u64;
         p.child.control.receiver = 0u64;
         let tick: |time|::Tick = |time|::read(gate, p.clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? handshake(gate, p, l1, sender, receiver, |time|::after(value, 300u64)),
             _ -> (|util|::fail(gate, 7006u64))
-        }
+        };
+        outcome
     }
+
     machine handshake(
         gate: @|kernel|::Gate,
         parent_state: @mutable Parent,
@@ -314,22 +331,25 @@ machine start_child(
         let owner_connect_status: u64 = blocks? |connection_main|::connect(gate, @mutable parent_state.owner, sender, receiver, deadline);
         let endpoint_words: [u64; 5];
         let no_loans: [u64; 14];
-        let spawn_refused: bool = blocks? |task_main|::spawn(gate, l1, 0u64, @endpoint_words, 0u64, @no_loans, 0u64) >= |kernel|::ERROR_BASE;
-        let configured: bool = configure(parent_state);
-        transition owner_connect_status == 0u64 && spawn_refused && configured {
+        let spawn_refused: bool8 = blocks? |task_main|::spawn(gate, l1, 0u64, @endpoint_words, 0u64, @no_loans, 0u64) >= |kernel|::ERROR_BASE;
+        let configured: bool8 = configure(parent_state);
+        let outcome: u64 = match owner_connect_status == 0u64 && spawn_refused && configured {
             true -> (0u64),
             _ -> (|util|::fail(gate, 7007u64))
-        }
+        };
+        outcome
     }
+
     machine configure(
         p: @mutable Parent
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition p.compact {
+        let outcome: bool8 = match p.compact {
             true -> (place(p, 120u64, 330u64, 0u64) && |surfaces|::limit(@mutable p.world, 0u64, 1u64) == 0u64),
             _ -> (place(p, 240u64, 450u64, 16u64) && |surfaces|::limit(@mutable p.world, 0u64, 4u64) == 0u64)
-        }
+        };
+        outcome
     }
 }
 
@@ -345,10 +365,12 @@ machine stop_child(
     |level|::disconnected(@mutable p.world, 0u64);
     drain_owed(@mutable p.world, 0u64);
     let ex: |task_main|::Exit = blocks? |admission_main|::stop(gate, @mutable p.child);
-    transition exit_ok(ex) {
+    let outcome: u64 = match exit_ok(ex) {
         true -> (0u64),
         _ -> (|util|::fail(gate, 7008u64))
-    }
+    };
+    outcome
+
     machine drain_owed(
         world: @mutable |level|::World,
         release_index: u64
@@ -362,6 +384,7 @@ machine stop_child(
             _ -> done()
         }
     }
+
     machine release_next_retained(
         world: @mutable |level|::World,
         release_index: u64
@@ -376,13 +399,15 @@ machine stop_child(
             _ -> drain_owed(world, release_index + 1u64)
         }
     }
+
     machine done()
         reaches none
     {
     }
+
     machine exit_ok(
         ex: |task_main|::Exit
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition ex {
@@ -397,7 +422,7 @@ public machine place(
     width: u64,
     height: u64,
     keys: u64
-) -> bool
+) -> bool8
     reaches none
 {
     let ok_p: [u64; 8] = |util|::ok_pkt();
@@ -416,10 +441,12 @@ public machine call_owner(
     terminates?
 {
     let tick: |time|::Tick = |time|::read(gate, p.clock);
-    transition tick {
+    let outcome: [u64; 8] = match tick {
         |time|::Tick::Read { value } -> blocks? begin_call(gate, p, words, |time|::after(value, 300u64)),
         _ -> mark_failed(p)
-    }
+    };
+    outcome
+
     machine begin_call(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -436,6 +463,7 @@ public machine call_owner(
             _ -> mark_failed(p)
         }
     }
+
     machine loop_call(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -451,6 +479,7 @@ public machine call_owner(
             _ -> mark_failed(p)
         }
     }
+
     machine step_call(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -468,6 +497,7 @@ public machine call_owner(
             _ -> mark_failed(p)
         }
     }
+
     machine check_timeout(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -478,11 +508,13 @@ public machine call_owner(
         blocks?
         terminates?
     {
-        transition |time|::reached(now, until) {
+        let condition: bool8 = |time|::reached(now, until);
+        transition condition {
             true -> mark_failed(p),
             _ -> blocks? poll_child(gate, p, until, now)
         }
     }
+
     machine poll_child(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -500,6 +532,7 @@ public machine call_owner(
             |server_main|::Event::Failed { code } -> mark_failed(p)
         }
     }
+
     machine served(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -516,6 +549,7 @@ public machine call_owner(
             _ -> mark_failed(p)
         }
     }
+
     machine park_call(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -533,6 +567,7 @@ public machine call_owner(
         let ignored: u64 = blocks? |waiting|::wait(gate, @set);
         blocks? loop_call(gate, p, until)
     }
+
     machine mark_failed(
         p: @mutable Parent
     ) -> [u64; 8]
@@ -562,6 +597,7 @@ machine serve_upstream(
             blocks? serve_surface(gate, p, issued, inc, @words),
         _ -> blocks? serve_poll(gate, p, issued, inc, @words)
     }
+
     machine serve_create(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -580,6 +616,7 @@ machine serve_upstream(
             |surfaces|::Prepared::Refused { code } -> blocks? reply_err(gate, p, issued, code)
         }
     }
+
     machine create_ok(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -596,6 +633,7 @@ machine serve_upstream(
             _ -> blocks? reply_err(gate, p, issued, |kernel|::DENIED)
         }
     }
+
     machine do_create(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -612,6 +650,7 @@ machine serve_upstream(
         let rep: [u64; 8] = |util|::pkt(0u64, name, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         blocks? |server_main|::reply_to(gate, @mutable p.child.listener, issued, @rep)
     }
+
     machine serve_surface(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -629,6 +668,7 @@ machine serve_upstream(
             |surfaces|::Updated::Refused { code } -> blocks? reply_err(gate, p, issued, code)
         }
     }
+
     machine serve_poll(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -641,11 +681,13 @@ machine serve_upstream(
         terminates?
     {
         let exp: [u64; 8] = |util|::pkt(|main|::MATRIX_POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-        transition |util|::eq8(words, @exp) {
+        let condition: bool8 = |util|::eq8(words, @exp);
+        transition condition {
             true -> blocks? do_poll(gate, p, issued, inc, words),
             _ -> (|kernel|::INVALID_ARGUMENT)
         }
     }
+
     machine do_poll(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -660,6 +702,7 @@ machine serve_upstream(
         let rep: [u64; 8] = |world_main|::request(@mutable p.world, 0u64, inc, words);
         blocks? |server_main|::reply_to(gate, @mutable p.child.listener, issued, @rep)
     }
+
     machine reply_ok(
         gate: @|kernel|::Gate,
         p: @mutable Parent,
@@ -672,6 +715,7 @@ machine serve_upstream(
         let rep: [u64; 8] = |util|::ok_pkt();
         blocks? |server_main|::reply_to(gate, @mutable p.child.listener, issued, @rep)
     }
+
     machine reply_err(
         gate: @|kernel|::Gate,
         p: @mutable Parent,

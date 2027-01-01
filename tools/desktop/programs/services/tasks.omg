@@ -14,19 +14,19 @@ public const MATRIX: u64 = 4;
 
 public data Owner {
     apps: |catalogue|::Catalogue;
-    offered: [bool; 2];
-    uncertain: [bool; 2];
-    dynamic_pending: [bool; 8];
+    offered: [bool8; 2];
+    uncertain: [bool8; 2];
+    dynamic_pending: [bool8; 8];
     limit: |funding|::Limit;
-    stock_pending: [bool; 2];
+    stock_pending: [bool8; 2];
     confirm: u64;
     maximum: u64;
-    protected_notes: bool;
-    protected_child: bool;
+    protected_notes: bool8;
+    protected_child: bool8;
     review_child: u64;
-    parked: bool;
-    no_app_storage: bool;
-    changed: bool;
+    parked: bool8;
+    no_app_storage: bool8;
+    changed: bool8;
     closed: u64;
     prior_ticket: u64;
 }
@@ -44,11 +44,13 @@ machine program_at(
     o: @Owner,
     slot: u64
 ) -> u64 {
-    transition |catalogue|::entry(@o.apps, slot -| 1) {
+    let outcome: u64 = match |catalogue|::entry(@o.apps, slot -| 1) {
         |catalogue|::Entry::Present { ticket, program, selected } -> (program),
         _ -> (0)
-    }
+    };
+    outcome
 }
+
 // A ticket is the reservation. Recompute charges from live instances so
 // focus, minimization, cancellation and failed publishes cannot leak credit.
 public data Listing [copy] {
@@ -57,12 +59,14 @@ public data Listing [copy] {
     programs: [u64; 9];
     used: |funding|::Credits;
 }
+
 public machine list(
     o: @Owner
 ) -> Listing {
     mutable l: Listing;
     collect(o, @mutable l, 0);
     l
+
     machine collect(
         o: @Owner,
         l: @mutable Listing,
@@ -70,7 +74,7 @@ public machine list(
     )
         terminates by i -> |nat|::Nat::IncreasingTo(9)
     {
-        transition i < |catalogue|::MAX_INSTANCES {
+        match i < |catalogue|::MAX_INSTANCES {
             true -> {
                 match |catalogue|::entry(@o.apps, i) {
                     |catalogue|::Entry::Present { ticket, program, selected } -> {
@@ -92,12 +96,12 @@ public machine list(
                     },
                     _ -> {}
                 };
-                transition {
+                match {
                     _ -> collect(o, l, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -110,6 +114,7 @@ public machine position(
         false -> (0)
     }
 }
+
 // Program zero finds a vacancy. A new desktop expands its local backing
 // before publication. The installed owner's three positions stay unchanged.
 machine find(
@@ -119,34 +124,37 @@ machine find(
 ) -> u64
     terminates by slot -> |nat|::Nat::IncreasingTo(10)
 {
-    transition {
+    let outcome: u64 = match {
         slot > |catalogue|::MAX_INSTANCES -> (0),
         program_at(o, slot) == program -> (slot),
         _ -> find(o, program, slot + 1)
-    }
+    };
+    outcome
 }
+
 public machine ticket(
     o: @Owner,
     program: u64
 ) -> u64 {
     let slot: u64 = position(o, program);
     let instance: [u64; 8] = row(o, slot -| 1);
-    match slot == 0 {
+    let outcome: u64 = match slot == 0 {
         true -> 0,
         false -> instance[1]
-    }
+    };
+    outcome
 }
 
 public machine dynamic(
     program: u64
-) -> bool {
+) -> bool8 {
     program >= 11 && program <= 18
 }
 
 machine room(
     o: @Owner,
     program: u64
-) -> bool {
+) -> bool8 {
     let live: Listing = list(o);
     |catalogue|::has_ticket_capacity(@o.apps) && live.count < |catalogue|::MAX_INSTANCES && |funding|::covers(
         o.limit,
@@ -159,53 +167,61 @@ machine room(
 public machine can_admit(
     o: @Owner,
     program: u64
-) -> bool {
+) -> bool8 {
     dynamic(program) && !o.no_app_storage && position(o, program) == 0 && room(o, program)
 }
+
 public machine admit(
     o: @mutable Owner,
     program: u64
 ) -> u64 {
-    transition can_admit(o, program) {
+    let condition: bool8 = can_admit(o, program);
+    transition condition {
         true -> publish(o, program),
         false -> (0)
     }
 }
+
 public machine can_open(
     o: @Owner,
     program: u64
-) -> bool {
-    let allowed: bool = match program {
+) -> bool8 {
+    let allowed: bool8 = match program {
         5 -> o.offered[0],
         6 -> o.offered[1],
         _ -> program >= 2 && program <= 4 && program -| 1 <= o.maximum && permitted(program, o.no_app_storage)
     };
-    let live: bool = position(o, program) != 0;
+    let live: bool8 = position(o, program) != 0;
     (dynamic(program) && live) || (allowed && (live || room(o, program)))
+
     machine permitted(
         program: u64,
-        absent: bool
-    ) -> bool {
-        transition absent && (program == COLORS || program == NOTES) {
+        absent: bool8
+    ) -> bool8 {
+        let outcome: bool8 = match absent && (program == COLORS || program == NOTES) {
             true -> {
                 let result: |types|::Binding = |requirements|::linked(program == NOTES, false);
                 result.status == 0
             },
             false -> (true)
-        }
+        };
+        outcome
     }
 }
+
 public machine open(
     o: @mutable Owner,
     program: u64
 ) -> u64 {
     let slot: u64 = position(o, program);
-    transition {
+    let outcome: u64 = match {
         !can_open(o, program) -> (0),
         slot != 0 -> activate(o, slot),
         _ -> publish(o, program)
-    }
+    };
+    outcome
 }
+
 machine publish(
     o: @mutable Owner,
     program: u64
@@ -215,11 +231,13 @@ machine publish(
         true -> program -| 1,
         false -> find(o, 0, 1)
     };
-    transition |catalogue|::publish(@mutable o.apps, slot, program) {
+    let condition: bool8 = |catalogue|::publish(@mutable o.apps, slot, program);
+    transition condition {
         true -> activate(o, slot),
         false -> (0)
     }
 }
+
 machine activate(
     o: @mutable Owner,
     slot: u64
@@ -230,58 +248,65 @@ machine activate(
         },
         false -> {}
     };
-    let activated: bool = |catalogue|::activate(@mutable o.apps, slot);
+    let activated: bool8 = |catalogue|::activate(@mutable o.apps, slot);
     o.changed = activated;
-    transition |catalogue|::entry(@o.apps, slot -| 1) {
+    let outcome: u64 = match |catalogue|::entry(@o.apps, slot -| 1) {
         |catalogue|::Entry::Present { ticket, program, selected } -> (ticket),
         _ -> (0)
-    }
+    };
+    outcome
 }
 
 public machine select(
     o: @mutable Owner,
     ticket: u64
-) -> bool {
-    transition |catalogue|::select(@o.apps, ticket, false) {
+) -> bool8 {
+    let outcome: bool8 = match |catalogue|::select(@o.apps, ticket, false) {
         |catalogue|::Selection::Switch { slot } -> (activate(o, slot) == ticket),
         |catalogue|::Selection::Current -> (true),
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 public machine status(
     o: @Owner,
     ticket: u64
 ) -> u64 {
-    transition |catalogue|::select(@o.apps, ticket, false) {
+    let outcome: u64 = match |catalogue|::select(@o.apps, ticket, false) {
         |catalogue|::Selection::Missing -> (|protocol|::LAUNCH_EXITED),
         _ -> (|protocol|::LAUNCH_RUNNING)
-    }
+    };
+    outcome
 }
+
 public machine row(
     o: @Owner,
     i: u64
 ) -> [u64; 8] {
-    transition |catalogue|::entry(@o.apps, i) {
+    let outcome: [u64; 8] = match |catalogue|::entry(@o.apps, i) {
         |catalogue|::Entry::Present { ticket, program, selected } -> ([0, ticket, program, selected as u64, 0, 0, 0, 0]),
         |catalogue|::Entry::Empty -> ([0, 0, 0, 0, 0, 0, 0, 0]),
         _ -> ([|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0])
-    }
+    };
+    outcome
 }
 
 // A nested owner includes inactive editors when answering its parent's LOSS.
 public machine safe_to_close(
     o: @Owner
-) -> bool {
+) -> bool8 {
     safe_with_clients(
         o,
         !o.stock_pending[0] && !o.stock_pending[1] && !o.uncertain[0] && !o.uncertain[1] && !o.dynamic_pending[0] && !o.dynamic_pending[1] && !o.dynamic_pending[2]
             && !o.dynamic_pending[3] && !o.dynamic_pending[4] && !o.dynamic_pending[5] && !o.dynamic_pending[6] && !o.dynamic_pending[7]
     )
 }
+
 public machine safe_with_clients(
     o: @Owner,
-    cleared: bool
-) -> bool {
+    cleared: bool8
+) -> bool8 {
     let answer: |control|::LossAnswer = match o.protected_notes || !cleared {
         true -> |control|::LossAnswer::Uncertain,
         false -> |control|::LossAnswer::NothingToLose
@@ -291,11 +316,11 @@ public machine safe_with_clients(
 
 public machine close(
     o: @mutable Owner
-) -> bool {
+) -> bool8 {
     let program: u64 = active(o);
     let k: u64 = program -| 11;
     // The host surveys all descendants before retiring a nested owner.
-    transition {
+    let outcome: bool8 = match {
         program == 0 || (program == NOTES && o.protected_notes) -> (false),
         program == MATRIX && o.protected_child -> {
             o.review_child = ticket(o, MATRIX);
@@ -306,22 +331,26 @@ public machine close(
             false
         },
         _ -> retire(o, program)
-    }
+    };
+    outcome
 }
+
 public machine retire(
     o: @mutable Owner,
     program: u64
-) -> bool {
+) -> bool8 {
     let slot: u64 = position(o, program);
-    transition slot != 0 && |catalogue|::retire(@mutable o.apps, slot) {
+    let condition: bool8 = slot != 0 && |catalogue|::retire(@mutable o.apps, slot);
+    transition condition {
         true -> released(o, program),
         false -> (false)
     }
 }
+
 machine released(
     o: @mutable Owner,
     program: u64
-) -> bool {
+) -> bool8 {
     let k: u64 = program -| 11;
     match program >= 11 && k < 8 {
         true -> {
@@ -339,34 +368,39 @@ machine released(
         },
         false -> {}
     };
-    transition program == MATRIX && prior != 0 && select(o, prior) {
+    let condition: bool8 = program == MATRIX && prior != 0 && select(o, prior);
+    transition condition {
         true -> (true),
         false -> fallback(o)
     }
 }
+
 machine fallback(
     o: @mutable Owner
-) -> bool {
-    transition |catalogue|::fallback(@o.apps) {
+) -> bool8 {
+    let outcome: bool8 = match |catalogue|::fallback(@o.apps) {
         |catalogue|::Position::App { slot } -> {
-            transition program_at(o, slot) == MATRIX && o.parked {
+            match program_at(o, slot) == MATRIX && o.parked {
                 true -> eligible(o, slot),
                 false -> |catalogue|::activate(@mutable o.apps, slot)
             }
         },
         _ -> (true)
-    }
+    };
+    outcome
+
     machine eligible(
         o: @mutable Owner,
         slot: u64
-    ) -> bool
+    ) -> bool8
         terminates by slot -> |nat|::Nat::IncreasingTo(9)
     {
-        transition {
+        let outcome: bool8 = match {
             slot >= |catalogue|::MAX_INSTANCES -> (true),
             program_at(o, slot + 1) != 0 -> |catalogue|::activate(@mutable o.apps, slot + 1),
             _ -> eligible(o, slot + 1)
-        }
+        };
+        outcome
     }
 }
 

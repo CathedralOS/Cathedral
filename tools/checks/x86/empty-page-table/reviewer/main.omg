@@ -8,12 +8,12 @@ use {omega}/language/core/collections/byte_observation.omg as byte_obs;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
 use {omega}/language/core/process/program_launch.omg as launch_auth;
-use {system}/arguments.omg as args;
-use {system}/console.omg;
-use {system}/console_process.omg as cp;
-use {system}/filesystem.omg as fs;
-use {system}/filesystem_host.omg as paths;
-use {system}/stderr.omg;
+use {system}/arguments/arguments.omg as args;
+use {system}/console/console.omg;
+use {system}/console_process/console_process.omg as cp;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
+use {system}/console/stderr.omg;
 
 const PATH_CAP: u64 = 1024;
 const TEXT_CAP: u64 = 4096;
@@ -27,7 +27,7 @@ data PathBuf {
 data TextBuf {
     bytes: [u8; 4096];
     len: u64;
-    overflow: bool;
+    overflow: bool8;
 }
 
 machine clamp_u64(
@@ -37,10 +37,11 @@ machine clamp_u64(
     ensures result <= hi
     reaches none
 {
-    match v <= hi {
+    let outcome: u64 = match v <= hi {
         true -> v,
         false -> hi
-    }
+    };
+    outcome
 }
 
 machine pslice(
@@ -55,18 +56,19 @@ machine pslice(
 machine bytes_eq(
     a: @[u8],
     b: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     transition a.length == b.length {
         true -> walk(a, b, 0),
         false -> false
     }
+
     machine walk(
         a: @[u8],
         b: @[u8],
         i: u64
-    ) -> bool
+    ) -> bool8
         requires a.length == b.length && i <= a.length
         terminates by a.length - i -> |nat|::Nat::Descending
         reaches none
@@ -76,11 +78,12 @@ machine bytes_eq(
             false -> true
         }
     }
+
     machine step(
         a: @[u8],
         b: @[u8],
         i: u64
-    ) -> bool
+    ) -> bool8
         requires a.length == b.length && i < a.length
         terminates by a.length - i -> |nat|::Nat::Descending
         reaches none
@@ -95,18 +98,20 @@ machine bytes_eq(
 machine p_append(
     dst: @mutable PathBuf,
     src: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     let pos: u64 = clamp_u64(dst.len, PATH_CAP);
-    transition src.length <= PATH_CAP - pos {
+    let outcome: bool8 = match src.length <= PATH_CAP - pos {
         true -> {
             copy(dst, src, pos, 0);
             dst.len = pos + src.length;
             true
         },
         false -> false
-    }
+    };
+    outcome
+
     machine copy(
         dst: @mutable PathBuf,
         src: @[u8],
@@ -122,6 +127,7 @@ machine p_append(
             false -> done()
         }
     }
+
     machine step(
         dst: @mutable PathBuf,
         src: @[u8],
@@ -135,6 +141,7 @@ machine p_append(
         dst.bytes[base + i] = src[i];
         copy(dst, src, base, i + 1);
     }
+
     machine done()
         reaches none
     {
@@ -145,13 +152,13 @@ machine p_join(
     dst: @mutable PathBuf,
     a: @[u8],
     b: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     dst.len = 0;
-    let ok1: bool = p_append(dst, a);
-    let need_sep: bool = a.length > 0 && a[a.length - 1] != 47 && a[a.length - 1] != 92;
-    let ok2: bool = match need_sep {
+    let ok1: bool8 = p_append(dst, a);
+    let need_sep: bool8 = a.length > 0 && a[a.length - 1] != 47 && a[a.length - 1] != 92;
+    let ok2: bool8 = match need_sep {
         true -> ok1 && p_append(dst, "/"),
         false -> ok1
     };
@@ -165,7 +172,7 @@ machine t_append(
     reaches none
 {
     let pos: u64 = clamp_u64(dst.len, TEXT_CAP);
-    transition src.length <= TEXT_CAP - pos {
+    match src.length <= TEXT_CAP - pos {
         true -> {
             copy(dst, src, pos, 0);
             dst.len = pos + src.length;
@@ -173,7 +180,8 @@ machine t_append(
         false -> {
             dst.overflow = true;
         }
-    }
+    };
+
     machine copy(
         dst: @mutable TextBuf,
         src: @[u8],
@@ -189,6 +197,7 @@ machine t_append(
             false -> done()
         }
     }
+
     machine step(
         dst: @mutable TextBuf,
         src: @[u8],
@@ -202,6 +211,7 @@ machine t_append(
         dst.bytes[base + i] = src[i];
         copy(dst, src, base, i + 1);
     }
+
     machine done()
         reaches none
     {
@@ -210,7 +220,7 @@ machine t_append(
 
 machine is_valid_host_target(
     target: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     bytes_eq(target, "linux_x86_64") || bytes_eq(target, "linux_arm64") || bytes_eq(target, "macos_arm64") || bytes_eq(target, "windows_x86_64")
@@ -248,17 +258,17 @@ machine build_exercise_manifest(
 }
 
 machine run_self_tests(
-) -> bool
+) -> bool8
     reaches none
 {
-    let ok1: bool = is_valid_host_target("linux_x86_64") && is_valid_host_target("linux_arm64") && is_valid_host_target("macos_arm64") && is_valid_host_target("windows_x86_64")
+    let ok1: bool8 = is_valid_host_target("linux_x86_64") && is_valid_host_target("linux_arm64") && is_valid_host_target("macos_arm64") && is_valid_host_target("windows_x86_64")
         && !is_valid_host_target("uefi_x86_64") && !is_valid_host_target("");
     mutable pkg: TextBuf;
     build_package_manifest(@mutable pkg);
-    let ok2: bool = !pkg.overflow && pkg.len > 100;
+    let ok2: bool8 = !pkg.overflow && pkg.len > 100;
     mutable ex: TextBuf;
     build_exercise_manifest("x86-page-validation-stage", "linux_x86_64", @mutable ex);
-    let ok3: bool = !ex.overflow && ex.len > 100;
+    let ok3: bool8 = !ex.overflow && ex.len > 100;
     ok1 && ok2 && ok3
 }
 
@@ -279,40 +289,44 @@ machine read_arg(
 {
     out.len = 0;
     let res: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(index, @mutable out.bytes[..]);
-    transition res {
+    let outcome: u8 = match res {
         |args|::ArgumentRead::Ok { length } -> {
             out.len = clamp_u64(length, PATH_CAP);
             1
         },
         |args|::ArgumentRead::End -> 0,
         _ -> 2
-    }
+    };
+    outcome
 }
 
 machine ensure_dir(
     path: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
 {
-    transition |byte_obs|::no_nul(path) {
+    let condition: bool8 = |byte_obs|::no_nul(path);
+    transition condition {
         true -> blocks? do_mk(path),
         false -> false
     }
+
     machine do_mk(
         path: @[u8]
-    ) -> bool
+    ) -> bool8
         requires |byte_obs|::no_nul(path)
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         let r: |fs|::UnitResult = blocks? |fs|::Filesystem::create_dir_all(path as + |paths|::Path);
-        match r {
+        let outcome: bool8 = match r {
             |fs|::UnitResult::Ok -> true,
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -323,10 +337,12 @@ machine cleanup_dir(
     terminates?
     reaches |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
-    transition |byte_obs|::no_nul(path) {
+    let condition: bool8 = |byte_obs|::no_nul(path);
+    transition condition {
         true -> blocks? do_rm(path),
         false -> done()
     }
+
     machine do_rm(
         path: @[u8]
     )
@@ -337,6 +353,7 @@ machine cleanup_dir(
     {
         _ = blocks? |fs|::Filesystem::remove_dir_all(path as + |paths|::Path);
     }
+
     machine done()
         reaches none
     {
@@ -346,48 +363,53 @@ machine cleanup_dir(
 machine write_file_all(
     path: @[u8],
     data: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
-    transition |byte_obs|::no_nul(path) {
+    let condition: bool8 = |byte_obs|::no_nul(path);
+    transition condition {
         true -> blocks? do_w(path, data),
         false -> false
     }
+
     machine do_w(
         path: @[u8],
         data: @[u8]
-    ) -> bool
+    ) -> bool8
         requires |byte_obs|::no_nul(path)
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         let r: |fs|::UnitResult = blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data);
-        match r {
+        let outcome: bool8 = match r {
             |fs|::UnitResult::Ok -> true,
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
 machine copy_file(
     src_path: @[u8],
     dst_path: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
-    transition |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path) {
+    let condition: bool8 = |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path);
+    transition condition {
         true -> blocks? open_src(src_path, dst_path),
         false -> false
     }
+
     machine open_src(
         src_path: @[u8],
         dst_path: @[u8]
-    ) -> bool
+    ) -> bool8
         requires |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path)
         blocks?
         terminates?
@@ -399,35 +421,38 @@ machine copy_file(
             _ -> false
         }
     }
+
     machine open_dst(
         in_f: |fs|::File,
         dst_path: @[u8]
-    ) -> bool
+    ) -> bool8
         requires |byte_obs|::no_nul(dst_path)
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         let r_out: |fs|::OpenResult = blocks? |fs|::Filesystem::create(dst_path as + |paths|::Path);
-        transition r_out {
+        let outcome: bool8 = match r_out {
             |fs|::OpenResult::Ok { file } -> blocks? pump(in_f, file),
             _ -> {
                 _ = blocks? |fs|::Filesystem::close(in_f);
                 false
             }
-        }
+        };
+        outcome
     }
+
     machine pump(
         in_f: |fs|::File,
         out_f: |fs|::File
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     {
         mutable buf: [u8; 16384];
         let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(in_f, @mutable buf[..], COPY_CHUNK);
-        transition r {
+        let outcome: bool8 = match r {
             |fs|::IoResult::Ok { count } ->
                 match count == 0 {
                     true -> {
@@ -437,7 +462,7 @@ machine copy_file(
                     },
                     false -> {
                         let n: u64 = clamp_u64(count, COPY_CHUNK);
-                        let w_ok: bool = blocks? write_chunk(out_f, @buf[0..n], 0);
+                        let w_ok: bool8 = blocks? write_chunk(out_f, @buf[0..n], 0);
                         match w_ok {
                             true -> blocks? pump(in_f, out_f),
                             false -> {
@@ -453,13 +478,15 @@ machine copy_file(
                 _ = blocks? |fs|::Filesystem::close(out_f);
                 false
             }
-        }
+        };
+        outcome
     }
+
     machine write_chunk(
         out_f: |fs|::File,
         data: @[u8],
         pos: u64
-    ) -> bool
+    ) -> bool8
         requires pos <= data.length
         blocks?
         terminates?
@@ -470,19 +497,20 @@ machine copy_file(
             false -> true
         }
     }
+
     machine step_w(
         out_f: |fs|::File,
         data: @[u8],
         pos: u64
-    ) -> bool
+    ) -> bool8
         requires pos < data.length
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentWrite
     {
         let rem: u64 = data.length - pos;
-        let w: |fs|::IoResult = blocks? |fs|::Filesystem::write(out_f, @data [pos..data.length]);
-        transition w {
+        let w: |fs|::IoResult = blocks? |fs|::Filesystem::write(out_f, @data[pos..data.length]);
+        let outcome: bool8 = match w {
             |fs|::IoResult::Ok { count } ->
                 match count > 0 {
                     true -> {
@@ -492,63 +520,68 @@ machine copy_file(
                     false -> false
                 },
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
 machine copy_flat_dir(
     src_dir: @[u8],
     dst_dir: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
-    let ok_d: bool = blocks? ensure_dir(dst_dir);
-    transition ok_d && |byte_obs|::no_nul(src_dir) {
+    let ok_d: bool8 = blocks? ensure_dir(dst_dir);
+    let condition: bool8 = ok_d && |byte_obs|::no_nul(src_dir);
+    transition condition {
         true -> blocks? open_d(src_dir, dst_dir),
         false -> false
     }
+
     machine open_d(
         src_dir: @[u8],
         dst_dir: @[u8]
-    ) -> bool
+    ) -> bool8
         requires |byte_obs|::no_nul(src_dir)
         blocks?
         terminates?
         reaches |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         let od: |fs|::OpenDirResult = blocks? |fs|::Filesystem::open_dir(src_dir as + |paths|::Path);
-        transition od {
+        let outcome: bool8 = match od {
             |fs|::OpenDirResult::Ok { directory } -> {
                 mutable rd: |fs|::ReadDir = directory;
-                let ok: bool = blocks? walk(src_dir, dst_dir, @mutable rd);
+                let ok: bool8 = blocks? walk(src_dir, dst_dir, @mutable rd);
                 _ = blocks? |fs|::Filesystem::close_dir(rd);
                 ok
             },
             _ -> false
-        }
+        };
+        outcome
     }
+
     machine walk(
         src_dir: @[u8],
         dst_dir: @[u8],
         rd: @mutable |fs|::ReadDir
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         let nxt: |fs|::DirEntryResult = blocks? |fs|::Filesystem::read_dir_next(rd);
-        transition nxt {
+        let outcome: bool8 = match nxt {
             |fs|::DirEntryResult::End -> true,
             |fs|::DirEntryResult::Ok { entry } -> {
                 let nlen: u64 = clamp_u64(entry.name_len, 765);
                 let name: @[u8] = @entry.name[0..nlen];
-                let ok_one: bool = match entry.is_file {
+                let ok_one: bool8 = match entry.is_file {
                     true -> {
                         mutable s_path: PathBuf;
                         mutable d_path: PathBuf;
-                        let ok_j: bool = p_join(@mutable s_path, src_dir, name) && p_join(@mutable d_path, dst_dir, name);
+                        let ok_j: bool8 = p_join(@mutable s_path, src_dir, name) && p_join(@mutable d_path, dst_dir, name);
                         match ok_j {
                             true -> blocks? copy_file(pslice(@s_path), pslice(@d_path)),
                             false -> false
@@ -562,7 +595,8 @@ machine copy_flat_dir(
                 }
             },
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -580,12 +614,12 @@ const MAX_ENV: u64 = 16;
 machine env_add(
     pack: @mutable EnvPack,
     entry: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     let c: u64 = pack.count;
     let pos: u64 = clamp_u64(pack.len, ENV_CAP);
-    transition c < MAX_ENV && entry.length <= ENV_CAP - pos {
+    let outcome: bool8 = match c < MAX_ENV && entry.length <= ENV_CAP - pos {
         true -> {
             copy(pack, entry, pos, 0);
             pack.starts[c] = pos;
@@ -595,7 +629,9 @@ machine env_add(
             true
         },
         false -> false
-    }
+    };
+    outcome
+
     machine copy(
         pack: @mutable EnvPack,
         src: @[u8],
@@ -611,6 +647,7 @@ machine env_add(
             false -> done()
         }
     }
+
     machine step(
         pack: @mutable EnvPack,
         src: @[u8],
@@ -624,6 +661,7 @@ machine env_add(
         pack.bytes[base + i] = src[i];
         copy(pack, src, base, i + 1);
     }
+
     machine done()
         reaches none
     {
@@ -639,10 +677,11 @@ machine env_slice(
 {
     let s: u64 = clamp_u64(pack.starts[i], ENV_CAP);
     let e: u64 = clamp_u64(pack.ends[i], ENV_CAP);
-    match s <= e {
+    let outcome: @[u8] = match s <= e {
         true -> @pack.bytes[s..e],
         false -> @pack.bytes[0..0]
-    }
+    };
+    outcome
 }
 
 machine read_env_args(
@@ -653,6 +692,7 @@ machine read_env_args(
     reaches |proc_auth|::ProcessArguments
 {
     walk(start_idx, pack, MAX_ENV);
+
     machine walk(
         idx: u64,
         pack: @mutable EnvPack,
@@ -667,6 +707,7 @@ machine read_env_args(
             false -> step(idx, pack, fuel)
         }
     }
+
     machine step(
         idx: u64,
         pack: @mutable EnvPack,
@@ -676,27 +717,31 @@ machine read_env_args(
         terminates by fuel -> |nat|::Nat::Descending
         reaches |proc_auth|::ProcessArguments
     {
-        transition read_one(idx, pack) {
+        let condition: bool8 = read_one(idx, pack);
+        transition condition {
             true -> walk(idx + 1, pack, fuel - 1),
             false -> done()
         }
     }
+
     machine read_one(
         idx: u64,
         pack: @mutable EnvPack
-    ) -> bool
+    ) -> bool8
         reaches |proc_auth|::ProcessArguments
     {
         mutable buf: PathBuf;
         let rc: u8 = read_arg(idx, @mutable buf);
-        transition rc == 1 {
+        let outcome: bool8 = match rc == 1 {
             true -> {
                 _ = env_add(pack, pslice(@buf));
                 true
             },
             false -> false
-        }
+        };
+        outcome
     }
+
     machine done()
         reaches none
     {
@@ -708,7 +753,7 @@ machine run_cmd(
     argv: @[@[u8]],
     cwd: @[u8],
     env_pack: @EnvPack
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |launch_auth|::ProgramLaunch
@@ -742,9 +787,10 @@ machine run_cmd(
         |cp|::SpawnOutcome::Ok { child } -> blocks? finish(child),
         _ -> false
     }
+
     machine finish(
         child: |cp|::SpawnedChild
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches none
@@ -753,14 +799,15 @@ machine run_cmd(
         _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
         _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
         let w: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
-        match w {
+        let outcome: bool8 = match w {
             |cp|::WaitOutcome::Ok { status } ->
                 match status {
                     |cp|::ExitStatus::Exited { code } -> code == 0,
                     _ -> false
                 },
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -768,7 +815,7 @@ machine run_cmd_0(
     exe: @[u8],
     cwd: @[u8],
     env_pack: @EnvPack
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |launch_auth|::ProgramLaunch
@@ -785,7 +832,7 @@ machine run_cmd_4(
     a3: @[u8],
     cwd: @[u8],
     env_pack: @EnvPack
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |launch_auth|::ProgramLaunch
@@ -803,7 +850,7 @@ machine run_cmd_4(
     let s3: u64 = e2;
     t_append(@mutable pack, a3);
     let e3: u64 = clamp_u64(pack.len, TEXT_CAP);
-    transition !pack.overflow && s0 <= e0 && s1 <= e1 && s2 <= e2 && s3 <= e3 {
+    let outcome: bool8 = match !pack.overflow && s0 <= e0 && s1 <= e1 && s2 <= e2 && s3 <= e3 {
         true -> {
             let argv: [@[u8]; 4] = [
                 @pack.bytes[s0..e0],
@@ -814,7 +861,8 @@ machine run_cmd_4(
             blocks? run_cmd(exe, @argv[..], cwd, env_pack)
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine run_cmd_6(
@@ -827,7 +875,7 @@ machine run_cmd_6(
     a5: @[u8],
     cwd: @[u8],
     env_pack: @EnvPack
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |launch_auth|::ProgramLaunch
@@ -851,7 +899,7 @@ machine run_cmd_6(
     let s5: u64 = e4;
     t_append(@mutable pack, a5);
     let e5: u64 = clamp_u64(pack.len, TEXT_CAP);
-    transition !pack.overflow && s0 <= e0 && s1 <= e1 && s2 <= e2 && s3 <= e3 && s4 <= e4 && s5 <= e5 {
+    let outcome: bool8 = match !pack.overflow && s0 <= e0 && s1 <= e1 && s2 <= e2 && s3 <= e3 && s4 <= e4 && s5 <= e5 {
         true -> {
             let argv: [@[u8]; 6] = [
                 @pack.bytes[s0..e0],
@@ -864,7 +912,8 @@ machine run_cmd_6(
             blocks? run_cmd(exe, @argv[..], cwd, env_pack)
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine run_exercise(
@@ -873,7 +922,7 @@ machine run_exercise(
     host: @[u8],
     pkg_stage_name: @[u8],
     env_pack: @EnvPack
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |launch_auth|::ProgramLaunch + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
@@ -884,7 +933,7 @@ machine run_exercise(
     mutable dst_build: PathBuf;
     mutable native_dir: PathBuf;
     mutable native_bin: PathBuf;
-    let ok_p: bool = p_join(@mutable ex_dir, root, "build/x86-page-exercise-stage") && p_join(
+    let ok_p: bool8 = p_join(@mutable ex_dir, root, "build/x86-page-exercise-stage") && p_join(
         @mutable src_check,
         root,
         "tools/checks/x86/empty-page-table/hosted-check.omg"
@@ -896,15 +945,15 @@ machine run_exercise(
         true -> p_join(@mutable native_bin, pslice(@native_dir), "omega-program.exe"),
         false -> p_join(@mutable native_bin, pslice(@native_dir), "omega-program")
     };
-    transition ok_p && is_valid_host_target(host) {
+    let outcome: bool8 = match ok_p && is_valid_host_target(host) {
         true -> {
             blocks? cleanup_dir(pslice(@ex_dir));
-            let ok_stage: bool = (blocks? ensure_dir(pslice(@ex_dir))) && (blocks? copy_file(pslice(@src_check), pslice(@dst_main)));
+            let ok_stage: bool8 = (blocks? ensure_dir(pslice(@ex_dir))) && (blocks? copy_file(pslice(@src_check), pslice(@dst_main)));
             mutable mf: TextBuf;
             build_exercise_manifest(pkg_stage_name, host, @mutable mf);
             let mlen: u64 = clamp_u64(mf.len, TEXT_CAP);
-            let ok_mf: bool = ok_stage && !mf.overflow && (blocks? write_file_all(pslice(@dst_build), @mf.bytes[0..mlen]));
-            let ok_run: bool = match ok_mf {
+            let ok_mf: bool8 = ok_stage && !mf.overflow && (blocks? write_file_all(pslice(@dst_build), @mf.bytes[0..mlen]));
+            let ok_run: bool8 = match ok_mf {
                 true -> blocks? exec_steps(root, compiler, host, pslice(@ex_dir), pslice(@native_dir), pslice(@dst_build), pslice(@native_bin), env_pack),
                 false -> false
             };
@@ -912,7 +961,8 @@ machine run_exercise(
             ok_run
         },
         false -> false
-    }
+    };
+    outcome
 
     machine exec_steps(
         root: @[u8],
@@ -923,7 +973,7 @@ machine run_exercise(
         entry: @[u8],
         native_bin: @[u8],
         env_pack: @EnvPack
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |launch_auth|::ProgramLaunch
@@ -959,21 +1009,21 @@ machine cmd_review(
     mutable src_val: PathBuf;
     mutable dst_val: PathBuf;
     mutable dst_build: PathBuf;
-    let ok_p: bool = p_join(@mutable build_root, root, "build") && p_join(@mutable stage_dir, pslice(@build_root), pkg_name) && p_join(
+    let ok_p: bool8 = p_join(@mutable build_root, root, "build") && p_join(@mutable stage_dir, pslice(@build_root), pkg_name) && p_join(
         @mutable src_val,
         root,
         "source/kernel/arch/isa/x86_64/memory/validation"
     ) && p_join(@mutable dst_val, pslice(@stage_dir), "isa/x86_64/memory/validation") && p_join(@mutable dst_build, pslice(@stage_dir), "build.omg");
-    transition ok_p {
+    let outcome: i32 = match ok_p {
         true -> {
             blocks? cleanup_dir(pslice(@stage_dir));
-            let ok_copy: bool = (blocks? ensure_dir(pslice(@build_root))) && (blocks? copy_flat_dir(pslice(@src_val), pslice(@dst_val)));
+            let ok_copy: bool8 = (blocks? ensure_dir(pslice(@build_root))) && (blocks? copy_flat_dir(pslice(@src_val), pslice(@dst_val)));
             mutable mf: TextBuf;
             build_package_manifest(@mutable mf);
             let mlen: u64 = clamp_u64(mf.len, TEXT_CAP);
-            let ok_mf: bool = ok_copy && !mf.overflow && (blocks? write_file_all(pslice(@dst_build), @mf.bytes[0..mlen]));
-            let ok_upd: bool = ok_mf && (blocks? run_cmd_6(compiler, "packages", "update", "--project", pslice(@stage_dir), "--target", target, root, env_pack));
-            let ok_all: bool = match ok_upd {
+            let ok_mf: bool8 = ok_copy && !mf.overflow && (blocks? write_file_all(pslice(@dst_build), @mf.bytes[0..mlen]));
+            let ok_upd: bool8 = ok_mf && (blocks? run_cmd_6(compiler, "packages", "update", "--project", pslice(@stage_dir), "--target", target, root, env_pack));
+            let ok_all: bool8 = match ok_upd {
                 true ->
                     match bytes_eq(exercise_host, "-") {
                         true -> true,
@@ -988,7 +1038,8 @@ machine cmd_review(
             }
         },
         false -> fail("review: path too long")
-    }
+    };
+    outcome
 }
 
 public machine main()
@@ -1010,7 +1061,7 @@ public machine main()
         terminates?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
-        transition bytes_eq(cmd, "--self-test") {
+        let outcome: i32 = match bytes_eq(cmd, "--self-test") {
             true ->
                 match run_self_tests() {
                     true -> {
@@ -1026,7 +1077,7 @@ public machine main()
                         mutable compiler: PathBuf;
                         mutable target: PathBuf;
                         mutable host: PathBuf;
-                        let ok: bool = read_arg(2, @mutable root) == 1 && read_arg(3, @mutable compiler) == 1 && read_arg(4, @mutable target) == 1
+                        let ok: bool8 = read_arg(2, @mutable root) == 1 && read_arg(3, @mutable compiler) == 1 && read_arg(4, @mutable target) == 1
                             && read_arg(5, @mutable host) == 1;
                         mutable env_pack: EnvPack;
                         read_env_args(6, @mutable env_pack);
@@ -1037,6 +1088,7 @@ public machine main()
                     },
                     false -> fail("unknown reviewer command")
                 }
-        }
+        };
+        outcome
     }
 }

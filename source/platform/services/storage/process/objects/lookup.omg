@@ -28,6 +28,7 @@ public machine store_lookup(
         true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
         _ -> blocks? check_leading(engine, gate, clock, vol, root, base, path, total)
     }
+
     machine check_leading(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -48,6 +49,7 @@ public machine store_lookup(
             _ -> blocks? check_base(engine, gate, clock, vol, root, base, path, total)
         }
     }
+
     machine check_base(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -69,6 +71,7 @@ public machine store_lookup(
             |ops|::UnitOutcome::Ok -> blocks? walk_seg(engine, gate, clock, vol, root, base, path, 0u64, total)
         }
     }
+
     machine find_slash(
         path: @[u8],
         idx: u64,
@@ -83,6 +86,7 @@ public machine store_lookup(
             _ -> (total)
         }
     }
+
     machine check_slash(
         path: @[u8],
         idx: u64,
@@ -97,6 +101,7 @@ public machine store_lookup(
             _ -> find_slash(path, idx + 1u64, total)
         }
     }
+
     machine lookup_child_name(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -117,6 +122,7 @@ public machine store_lookup(
             |metadata|::MetadataOutcome::Valid { value } -> blocks? fetch_name(engine, gate, clock, vol, root, parent, @value.name)
         }
     }
+
     machine fetch_name(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -133,23 +139,27 @@ public machine store_lookup(
         let directory_entry_key: [u8; 42] = |records|::name_key(root, parent, name);
         mutable child_id_bytes: [u8; 8];
         let lookup_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @directory_entry_key[..], @mutable child_id_bytes[..]);
-        transition lookup_outcome {
+        let outcome: |ops|::U64Outcome = match lookup_outcome {
             |eng|::GetOutcome::NotFound -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Missing }),
             |eng|::GetOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: |ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> parse_child_id(@child_id_bytes, len)
-        }
+        };
+        outcome
     }
+
     machine parse_child_id(
         child_id_bytes: @[u8; 8],
         len: u64
     ) -> |ops|::U64Outcome
         reaches none
     {
-        transition len == 8u64 {
+        let outcome: |ops|::U64Outcome = match len == 8u64 {
             true -> (|ops|::U64Outcome::Ok { value: |ops|::get_u64_be_slice(@child_id_bytes[..], 0u64) }),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
+
     machine walk_seg(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -172,6 +182,7 @@ public machine store_lookup(
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid })
         }
     }
+
     machine handle_seg(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -195,6 +206,7 @@ public machine store_lookup(
             _ -> blocks? step_child(engine, gate, clock, vol, root, cur_id, path, start, end, total)
         }
     }
+
     machine step_child(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -218,6 +230,7 @@ public machine store_lookup(
             |ops|::U64Outcome::Ok { value } -> blocks? after_seg(engine, gate, clock, vol, root, value, path, end, total)
         }
     }
+
     machine after_seg(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -239,6 +252,7 @@ public machine store_lookup(
             _ -> blocks? check_more(engine, gate, clock, vol, root, cur_id, path, end + 1u64, total)
         }
     }
+
     machine check_more(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -283,6 +297,7 @@ public machine store_filter(
         |metadata|::FieldOutcome::Invalid -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
         |metadata|::FieldOutcome::Valid { value } -> blocks? check_nonempty(engine, gate, clock, vol, root, parent, value, after, out)
     }
+
     machine check_nonempty(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -298,11 +313,13 @@ public machine store_filter(
         blocks?
         terminates?
     {
-        transition |metadata|::field_is_empty(@kind) || after == 0xffffffffffffffffu64 {
+        let condition: bool8 = |metadata|::field_is_empty(@kind) || after == 0xffffffffffffffffu64;
+        transition condition {
             true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
             _ -> blocks? check_p(engine, gate, clock, vol, root, parent, kind, after + 1u64, out)
         }
     }
+
     machine check_p(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -324,6 +341,7 @@ public machine store_filter(
             |ops|::UnitOutcome::Ok -> blocks? start_scan(engine, gate, clock, vol, root, parent, kind, first_id, out)
         }
     }
+
     machine start_scan(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -344,6 +362,7 @@ public machine store_filter(
         let limit: u64 = out.length;
         blocks? scan_loop(engine, gate, clock, vol, start_arr, sk, 0u64, limit, out)
     }
+
     machine scan_one(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -356,11 +375,13 @@ public machine store_filter(
         blocks?
         terminates?
     {
-        transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
+        let outcome: |eng|::GetOutcome = match cur_key.len <= |eng_page|::MAX_KEY_BYTES {
             true -> (blocks? |eng|::engine_next_key_gte(engine, gate, clock, vol, @cur_key.bytes[0..cur_key.len], out_key)),
             _ -> (|eng|::GetOutcome::NotFound)
-        }
+        };
+        outcome
     }
+
     machine scan_loop(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -382,6 +403,7 @@ public machine store_filter(
             _ -> (|ops|::U64Outcome::Ok { value: count })
         }
     }
+
     machine step(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -400,12 +422,14 @@ public machine store_filter(
     {
         mutable key: |eng_page|::KeyBuf;
         let record_scan_outcome: |eng|::GetOutcome = blocks? scan_one(engine, gate, clock, vol, @cur_key, @mutable key);
-        transition record_scan_outcome {
+        let outcome: |ops|::U64Outcome = match record_scan_outcome {
             |eng|::GetOutcome::NotFound -> (|ops|::U64Outcome::Ok { value: count }),
             |eng|::GetOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: |ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> blocks? check_prefix(engine, gate, clock, vol, prefix_arr, key, count, limit, out)
-        }
+        };
+        outcome
     }
+
     machine check_prefix(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -422,11 +446,13 @@ public machine store_filter(
         blocks?
         terminates?
     {
-        transition found_key.len == 50u64 && |ops|::slices_equal(@found_key.bytes[0..42], @prefix_arr[0..42]) {
+        let condition: bool8 = found_key.len == 50u64 && |ops|::slices_equal(@found_key.bytes[0..42], @prefix_arr[0..42]);
+        transition condition {
             true -> blocks? take_id(engine, gate, clock, vol, prefix_arr, found_key, count, limit, out),
             _ -> (|ops|::U64Outcome::Ok { value: count })
         }
     }
+
     machine take_id(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,

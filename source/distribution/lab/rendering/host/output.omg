@@ -4,9 +4,9 @@ use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/collections/byte_observation.omg as byte_obs;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/process/program_launch.omg as launch_auth;
-use {system}/console_process.omg as cp;
-use {system}/filesystem.omg as fs;
-use {system}/filesystem_host.omg as paths;
+use {system}/console_process/console_process.omg as cp;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
 
 public const BUF_CAP: u64 = 16384;
 public const FIELD_CAP: u64 = 1024;
@@ -15,7 +15,7 @@ public const SMALL_CAP: u64 = 4096;
 public data TextBuf {
     bytes: [u8; 16384];
     len: u64;
-    overflow: bool;
+    overflow: bool8;
 }
 
 public data FieldBuf {
@@ -35,27 +35,29 @@ public machine clamp_u64(
     ensures result <= hi
     reaches none
 {
-    match v <= hi {
+    let outcome: u64 = match v <= hi {
         true -> v,
         false -> hi
-    }
+    };
+    outcome
 }
 
 public machine bytes_eq(
     a: @[u8],
     b: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     transition a.length == b.length {
         true -> walk(a, b, 0),
         false -> false
     }
+
     machine walk(
         left_bytes: @[u8],
         right_bytes: @[u8],
         byte_index: u64
-    ) -> bool
+    ) -> bool8
         requires left_bytes.length == right_bytes.length && byte_index <= left_bytes.length
         terminates by left_bytes.length - byte_index -> |nat|::Nat::Descending
         reaches none
@@ -65,11 +67,12 @@ public machine bytes_eq(
             false -> true
         }
     }
+
     machine step(
         left_bytes: @[u8],
         right_bytes: @[u8],
         byte_index: u64
-    ) -> bool
+    ) -> bool8
         requires left_bytes.length == right_bytes.length && byte_index < left_bytes.length
         terminates by left_bytes.length - byte_index -> |nat|::Nat::Descending
         reaches none
@@ -92,6 +95,7 @@ public machine push_byte(
         true -> write_one(buf, output_byte_index, b),
         false -> mark_ovf(buf)
     }
+
     machine write_one(
         buf: @mutable TextBuf,
         output_byte_index: u64,
@@ -103,6 +107,7 @@ public machine push_byte(
         buf.bytes[output_byte_index] = b;
         buf.len = output_byte_index + 1;
     }
+
     machine mark_ovf(
         buf: @mutable TextBuf
     )
@@ -119,6 +124,7 @@ public machine push_bytes(
     reaches none
 {
     walk(buf, src, 0);
+
     machine walk(
         buf: @mutable TextBuf,
         src: @[u8],
@@ -133,6 +139,7 @@ public machine push_bytes(
             false -> done()
         }
     }
+
     machine step(
         buf: @mutable TextBuf,
         src: @[u8],
@@ -145,6 +152,7 @@ public machine push_bytes(
         push_byte(buf, src[i]);
         walk(buf, src, i + 1);
     }
+
     machine done()
         reaches none
     {
@@ -162,6 +170,7 @@ public machine push_u64(
         true -> push_byte(buf, 48),
         false -> fmt(buf, value, @mutable digits, 24, 24)
     }
+
     machine fmt(
         buf: @mutable TextBuf,
         remaining_value: u64,
@@ -178,6 +187,7 @@ public machine push_u64(
             false -> emit(buf, digits, digit_start_index)
         }
     }
+
     machine step(
         buf: @mutable TextBuf,
         remaining_value: u64,
@@ -193,6 +203,7 @@ public machine push_u64(
         digits[next_digit_index] = ((remaining_value % 10) + 48) as u8;
         fmt(buf, remaining_value / 10, digits, next_digit_index, fuel - 1);
     }
+
     machine emit(
         buf: @mutable TextBuf,
         digits: @[u8; 24],
@@ -211,10 +222,11 @@ machine hex_nibble(
     reaches none
 {
     let n: u8 = v & 15;
-    match n < 10 {
+    let outcome: u8 = match n < 10 {
         true -> n + 48,
         false -> (n - 10) + 97
-    }
+    };
+    outcome
 }
 
 public machine push_json_string(
@@ -226,6 +238,7 @@ public machine push_json_string(
     push_byte(buf, 34);
     walk(buf, src, 0);
     push_byte(buf, 34);
+
     machine walk(
         buf: @mutable TextBuf,
         src: @[u8],
@@ -240,6 +253,7 @@ public machine push_json_string(
             false -> done()
         }
     }
+
     machine step(
         buf: @mutable TextBuf,
         src: @[u8],
@@ -252,6 +266,7 @@ public machine push_json_string(
         emit_char(buf, src[i]);
         walk(buf, src, i + 1);
     }
+
     machine emit_char(
         buf: @mutable TextBuf,
         ch: u8
@@ -267,6 +282,7 @@ public machine push_json_string(
             _ -> emit_other(buf, ch)
         }
     }
+
     machine emit_other(
         buf: @mutable TextBuf,
         ch: u8
@@ -278,6 +294,7 @@ public machine push_json_string(
             false -> push_byte(buf, ch)
         }
     }
+
     machine emit_ctrl(
         buf: @mutable TextBuf,
         ch: u8
@@ -288,6 +305,7 @@ public machine push_json_string(
         push_byte(buf, hex_nibble(ch >> 4));
         push_byte(buf, hex_nibble(ch));
     }
+
     machine done()
         reaches none
     {
@@ -298,7 +316,7 @@ machine join_path(
     dir: @[u8],
     name: @[u8],
     out: @mutable FieldBuf
-) -> bool
+) -> bool8
     reaches none
 {
     out.len = 0;
@@ -306,26 +324,28 @@ machine join_path(
         true -> copy_all(dir, name, out),
         false -> false
     }
+
     machine copy_all(
         dir: @[u8],
         name: @[u8],
         out: @mutable FieldBuf
-    ) -> bool
+    ) -> bool8
         requires dir.length > 0 && dir.length < FIELD_CAP && name.length < FIELD_CAP && dir.length + name.length + 2 <= FIELD_CAP
         reaches none
     {
         copy_slice(dir, out, 0, 0);
-        let need_sep: bool = dir[dir.length - 1] != 47 && dir[dir.length - 1] != 92;
+        let need_sep: bool8 = dir[dir.length - 1] != 47 && dir[dir.length - 1] != 92;
         transition need_sep {
             true -> with_sep(dir.length, name, out),
             false -> without_sep(dir.length, name, out)
         }
     }
+
     machine with_sep(
         dir_len: u64,
         name: @[u8],
         out: @mutable FieldBuf
-    ) -> bool
+    ) -> bool8
         requires dir_len < FIELD_CAP && name.length < FIELD_CAP && dir_len + name.length + 2 <= FIELD_CAP
         reaches none
     {
@@ -334,11 +354,12 @@ machine join_path(
         out.len = dir_len + 1 + name.length;
         true
     }
+
     machine without_sep(
         dir_len: u64,
         name: @[u8],
         out: @mutable FieldBuf
-    ) -> bool
+    ) -> bool8
         requires dir_len < FIELD_CAP && name.length < FIELD_CAP && dir_len + name.length + 2 <= FIELD_CAP
         reaches none
     {
@@ -346,6 +367,7 @@ machine join_path(
         out.len = dir_len + name.length;
         true
     }
+
     machine copy_slice(
         src: @[u8],
         out: @mutable FieldBuf,
@@ -361,6 +383,7 @@ machine join_path(
             false -> done()
         }
     }
+
     machine step(
         src: @[u8],
         out: @mutable FieldBuf,
@@ -374,6 +397,7 @@ machine join_path(
         out.bytes[dst_off + i] = src[i];
         copy_slice(src, out, dst_off, i + 1);
     }
+
     machine done()
         reaches none
     {
@@ -383,56 +407,62 @@ machine join_path(
 machine write_file_all(
     path: @[u8],
     data: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
-    transition |byte_obs|::no_nul(path) {
+    let condition: bool8 = |byte_obs|::no_nul(path);
+    transition condition {
         true -> blocks? do_write(path, data),
         false -> false
     }
+
     machine do_write(
         path: @[u8],
         data: @[u8]
-    ) -> bool
+    ) -> bool8
         requires |byte_obs|::no_nul(path)
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         let r: |fs|::UnitResult = blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data);
-        match r {
+        let outcome: bool8 = match r {
             |fs|::UnitResult::Ok -> true,
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
 machine ensure_dir(
     path: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
 {
-    transition |byte_obs|::no_nul(path) {
+    let condition: bool8 = |byte_obs|::no_nul(path);
+    transition condition {
         true -> blocks? do_mkdir(path),
         false -> false
     }
+
     machine do_mkdir(
         path: @[u8]
-    ) -> bool
+    ) -> bool8
         requires |byte_obs|::no_nul(path)
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         let r: |fs|::UnitResult = blocks? |fs|::Filesystem::create_dir_all(path as + |paths|::Path);
-        match r {
+        let outcome: bool8 = match r {
             |fs|::UnitResult::Ok -> true,
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -440,7 +470,7 @@ machine run_git_capture(
     git_exe: @[u8],
     argv: @[@[u8]],
     out: @mutable SmallBuf
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |launch_auth|::ProgramLaunch
@@ -450,11 +480,12 @@ machine run_git_capture(
         true -> blocks? run_with_exe(git_exe, argv, out),
         false -> blocks? run_with_exe("/usr/bin/git", argv, out)
     }
+
     machine run_with_exe(
         exe: @[u8],
         argv: @[@[u8]],
         out: @mutable SmallBuf
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |launch_auth|::ProgramLaunch
@@ -471,20 +502,21 @@ machine run_git_capture(
             _ -> false
         }
     }
+
     machine drain_and_wait(
         child: |cp|::SpawnedChild,
         out: @mutable SmallBuf
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches none
     {
         _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
         _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
-        let ok_read: bool = blocks? drain(@child.stdout, out);
+        let ok_read: bool8 = blocks? drain(@child.stdout, out);
         _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
         let w: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
-        let ok_exit: bool = match w {
+        let ok_exit: bool8 = match w {
             |cp|::WaitOutcome::Ok { status } ->
                 match status {
                     |cp|::ExitStatus::Exited { code } -> code == 0,
@@ -494,10 +526,11 @@ machine run_git_capture(
         };
         ok_read && ok_exit
     }
+
     machine drain(
         pipe: @|cp|::PipeReader,
         out: @mutable SmallBuf
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches none
@@ -508,11 +541,12 @@ machine run_git_capture(
             false -> blocks? discard_rest(pipe)
         }
     }
+
     machine step(
         pipe: @|cp|::PipeReader,
         out: @mutable SmallBuf,
         pipe_byte_offset: u64
-    ) -> bool
+    ) -> bool8
         requires pipe_byte_offset < SMALL_CAP
         blocks?
         terminates?
@@ -524,7 +558,7 @@ machine run_git_capture(
             @mutable out.bytes[pipe_byte_offset..SMALL_CAP],
             remaining_capacity
         );
-        transition r {
+        let outcome: bool8 = match r {
             |cp|::PipeTransferOutcome::Ok { count } ->
                 match count == 0 {
                     true -> true,
@@ -535,25 +569,28 @@ machine run_git_capture(
                     }
                 },
             _ -> false
-        }
+        };
+        outcome
     }
+
     machine discard_rest(
         pipe: @|cp|::PipeReader
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches none
     {
         mutable scratch: [u8; 256];
         let r: |cp|::PipeTransferOutcome = blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable scratch[..], 256);
-        transition r {
+        let outcome: bool8 = match r {
             |cp|::PipeTransferOutcome::Ok { count } ->
                 match count == 0 {
                     true -> true,
                     false -> blocks? discard_rest(pipe)
                 },
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -564,6 +601,7 @@ machine trimmed_byte_count(
     reaches none
 {
     walk(bytes, bytes.length)
+
     machine walk(
         bytes: @[u8],
         byte_count: u64
@@ -578,6 +616,7 @@ machine trimmed_byte_count(
             false -> 0
         }
     }
+
     machine check_last(
         bytes: @[u8],
         byte_count: u64
@@ -605,16 +644,18 @@ public machine write_artifacts(
     target: @[u8],
     binary_path: @[u8],
     git_exe: @[u8]
-) -> bool
+) -> bool8
     blocks?
     terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
 {
     let csv_len: u64 = clamp_u64(csv.len, BUF_CAP);
-    transition csv.overflow || !blocks? ensure_dir(out_dir) {
+    let condition: bool8 = csv.overflow || !blocks? ensure_dir(out_dir);
+    transition condition {
         true -> false,
         false -> blocks? write_both(out_dir, @csv.bytes[0..csv_len], utc, platform_str, processor_str, compiler, target, binary_path, git_exe)
     }
+
     machine write_both(
         out_dir: @[u8],
         csv_bytes: @[u8],
@@ -625,20 +666,21 @@ public machine write_artifacts(
         target: @[u8],
         binary_path: @[u8],
         git_exe: @[u8]
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
     {
         mutable csv_path: FieldBuf;
         mutable ctx_path: FieldBuf;
-        let ok_csv_p: bool = join_path(out_dir, "measurements.csv", @mutable csv_path);
-        let ok_ctx_p: bool = join_path(out_dir, "context.json", @mutable ctx_path);
+        let ok_csv_p: bool8 = join_path(out_dir, "measurements.csv", @mutable csv_path);
+        let ok_ctx_p: bool8 = join_path(out_dir, "context.json", @mutable ctx_path);
         transition ok_csv_p && ok_ctx_p {
             true -> blocks? emit_files(@csv_path, @ctx_path, csv_bytes, utc, platform_str, processor_str, compiler, target, binary_path, git_exe),
             false -> false
         }
     }
+
     machine emit_files(
         csv_path: @FieldBuf,
         ctx_path: @FieldBuf,
@@ -650,19 +692,20 @@ public machine write_artifacts(
         target: @[u8],
         binary_path: @[u8],
         git_exe: @[u8]
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
     {
         let csv_path_byte_count: u64 = clamp_u64(csv_path.len, FIELD_CAP);
         let context_path_byte_count: u64 = clamp_u64(ctx_path.len, FIELD_CAP);
-        let wrote_csv: bool = blocks? write_file_all(@csv_path.bytes[0..csv_path_byte_count], csv_bytes);
+        let wrote_csv: bool8 = blocks? write_file_all(@csv_path.bytes[0..csv_path_byte_count], csv_bytes);
         transition wrote_csv {
             true -> blocks? emit_context(@ctx_path.bytes[0..context_path_byte_count], utc, platform_str, processor_str, compiler, target, binary_path, git_exe),
             false -> false
         }
     }
+
     machine emit_context(
         ctx_path: @[u8],
         utc: @[u8],
@@ -672,7 +715,7 @@ public machine write_artifacts(
         target: @[u8],
         binary_path: @[u8],
         git_exe: @[u8]
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
@@ -681,14 +724,14 @@ public machine write_artifacts(
         mutable status_buf: SmallBuf;
         let rev_argv: [@[u8]; 2] = ["rev-parse", "HEAD"];
         let status_argv: [@[u8]; 2] = ["status", "--porcelain"];
-        let rev_ok: bool = blocks? run_git_capture(git_exe, @rev_argv[..], @mutable rev_buf);
-        let status_ok: bool = blocks? run_git_capture(git_exe, @status_argv[..], @mutable status_buf);
+        let rev_ok: bool8 = blocks? run_git_capture(git_exe, @rev_argv[..], @mutable rev_buf);
+        let status_ok: bool8 = blocks? run_git_capture(git_exe, @status_argv[..], @mutable status_buf);
         let raw_revision_byte_count: u64 = clamp_u64(rev_buf.len, SMALL_CAP);
         let rev_len: u64 = match rev_ok {
             true -> trimmed_byte_count(@rev_buf.bytes[0..raw_revision_byte_count]),
             false -> 0
         };
-        let dirty: bool = status_ok && status_buf.len > 0;
+        let dirty: bool8 = status_ok && status_buf.len > 0;
         mutable json: TextBuf;
         push_bytes(@mutable json, "{\n  \"utc\": ");
         push_json_string(@mutable json, utc);

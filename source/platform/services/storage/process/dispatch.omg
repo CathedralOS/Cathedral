@@ -34,8 +34,8 @@ use watch.omg as db_watch;
 use log.omg;
 
 public data TraceFlags [copy] {
-    trace_storage: bool;
-    collection_pressure: bool;
+    trace_storage: bool8;
+    collection_pressure: bool8;
 }
 
 const HALF_U64: u64 = 0x8000000000000000u64;
@@ -70,6 +70,7 @@ machine wrapping_sub(
         true -> (a - b),
         _ -> wrap(a, b)
     }
+
     machine wrap(
         a: u64,
         b: u64
@@ -86,13 +87,14 @@ machine wrapping_sub(
 public machine deadline_reached(
     now: u64,
     deadline: u64
-) -> bool
+) -> bool8
     reaches none
 {
-    transition deadline == 0u64 {
+    let outcome: bool8 = match deadline == 0u64 {
         true -> (false),
         _ -> (wrapping_sub(now, deadline) < HALF_U64)
-    }
+    };
+    outcome
 }
 
 machine set_err(
@@ -120,45 +122,52 @@ machine reply_from_error(
 
 public machine handle_control(
     request_bytes: @[u8],
-    has_attachment: bool
+    has_attachment: bool8
 ) -> ControlReply
     reaches none
 {
-    transition has_attachment {
+    let outcome: ControlReply = match has_attachment {
         true -> (ControlReply::Error { packet: |wire|::error(|abi_user|::INVALID_ARGUMENT) }),
         _ -> check_health(request_bytes)
-    }
+    };
+    outcome
+
     machine check_health(
         bytes: @[u8]
     ) -> ControlReply
         reaches none
     {
-        transition |db_ops|::slices_equal(bytes, @|wire|::HEALTH[..]) {
+        let condition: bool8 = |db_ops|::slices_equal(bytes, @|wire|::HEALTH[..]);
+        transition condition {
             true -> (ControlReply::Ready),
             _ -> check_close(bytes)
         }
     }
+
     machine check_close(
         bytes: @[u8]
     ) -> ControlReply
         reaches none
     {
         let dec: |wire|::RequestResult = |wire|::request_decode(bytes);
-        transition dec {
+        let outcome: ControlReply = match dec {
             |wire|::RequestResult::Invalid -> (ControlReply::Error { packet: |wire|::error(|abi_user|::INVALID_ARGUMENT) }),
             |wire|::RequestResult::Valid { request } -> verify_close(request)
-        }
+        };
+        outcome
     }
+
     machine verify_close(
         r: @|wire|::Request
     ) -> ControlReply
         reaches none
     {
-        transition r.op == |wire|::CLOSE && r.object == 0u64 && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 && r.scopes[0u64] == 0u64
-                && r.scopes[1u64] == 0u64 && r.deadline == 0u64 {
+        let outcome: ControlReply = match r.op == |wire|::CLOSE && r.object == 0u64 && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64
+                && r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64 && r.deadline == 0u64 {
             true -> (ControlReply::Close),
             _ -> (ControlReply::Error { packet: |wire|::error(|abi_user|::INVALID_ARGUMENT) })
-        }
+        };
+        outcome
     }
 }
 
@@ -174,7 +183,7 @@ machine check_scope(
     blocks?
     terminates?
 {
-    let subjects: |wire|::Subjects = |wire|::request_subjects(r);
+    let subjects: |wire|::Subjects = |wire|::request_subjects($r);
     blocks? check_slot(engine, gate, clock, vol, root, r, subjects, 0u64)
 
     machine check_slot(
@@ -197,6 +206,7 @@ machine check_scope(
             _ -> (ScopeOutcome::Allowed)
         }
     }
+
     machine inspect_slot(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -218,6 +228,7 @@ machine check_scope(
             _ -> blocks? check_root_mutation(engine, gate, clock, vol, root, r, subjects, si, scope)
         }
     }
+
     machine check_root_mutation(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -234,13 +245,14 @@ machine check_scope(
         blocks?
         terminates?
     {
-        let mutates_root: bool = (r.op == |wire|::PUBLISH || r.op == |wire|::DELETE || r.op == |wire|::SET_METADATA || r.op == |wire|::REPARENT)
+        let mutates_root: bool8 = (r.op == |wire|::PUBLISH || r.op == |wire|::DELETE || r.op == |wire|::SET_METADATA || r.op == |wire|::REPARENT)
             && r.object == scope;
         transition mutates_root {
             true -> (ScopeOutcome::Refused { status: |abi_user|::DENIED }),
             _ -> blocks? check_subjects(engine, gate, clock, vol, root, r, subjects, si, scope)
         }
     }
+
     machine check_subjects(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -264,6 +276,7 @@ machine check_scope(
             ScopeOutcome::Fatal { error } -> (ScopeOutcome::Fatal { error: error })
         }
     }
+
     machine verify_all_subjects(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -282,6 +295,7 @@ machine check_scope(
             _ -> (ScopeOutcome::Refused { status: |abi_user|::INVALID_ARGUMENT })
         }
     }
+
     machine sub_loop(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -303,6 +317,7 @@ machine check_scope(
             _ -> (ScopeOutcome::Allowed)
         }
     }
+
     machine check_one_sub(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -325,6 +340,7 @@ machine check_scope(
             |db_ops|::BoolOutcome::Err { error } -> map_within_err(error)
         }
     }
+
     machine after_within(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -335,7 +351,7 @@ machine check_scope(
         scope: u64,
         idx: u64,
         count: u64,
-        inside: bool
+        inside: bool8
     ) -> ScopeOutcome
         requires idx < count && count <= 2u64
         reaches none
@@ -347,16 +363,19 @@ machine check_scope(
             _ -> (ScopeOutcome::Refused { status: |abi_user|::DENIED })
         }
     }
+
     machine map_within_err(
         error: |db_err|::StoreError
     ) -> ScopeOutcome
         reaches none
     {
-        transition error {
+        let outcome: ScopeOutcome = match error {
             |db_err|::StoreError::Missing -> (ScopeOutcome::Refused { status: |abi_user|::DENIED }),
             _ -> from_status(|reply|::status_code(error))
-        }
+        };
+        outcome
     }
+
     machine from_status(
         status_outcome: |reply|::StatusOutcome
     ) -> ScopeOutcome
@@ -394,10 +413,11 @@ machine collect_before_write(
         |db_coll|::PressureOutcome::Collected { collection } -> on_collected(gate, root, flags.trace_storage, collection),
         |db_coll|::PressureOutcome::Err { error } -> filter_workspace(gate, root, error)
     }
+
     machine on_collected(
         gate: @|kernel|::Gate,
         root: u8,
-        trace: bool,
+        trace: bool8,
         collection: |db_coll|::Collection
     ) -> |db_ops|::UnitOutcome
         reaches none
@@ -407,6 +427,7 @@ machine collect_before_write(
             _ -> (|db_ops|::UnitOutcome::Ok)
         }
     }
+
     machine emit_pass(
         gate: @|kernel|::Gate,
         root: u8,
@@ -425,8 +446,9 @@ machine collect_before_write(
         |log|::storage_sample(gate, @sample_label[..], @sample_values, 6u64);
         |db_ops|::UnitOutcome::Ok
     }
+
     machine bool_u64_c(
-        b: bool
+        b: bool8
     ) -> u64
         reaches none
     {
@@ -435,6 +457,7 @@ machine collect_before_write(
             _ -> (0u64)
         }
     }
+
     machine filter_workspace(
         gate: @|kernel|::Gate,
         root: u8,
@@ -447,6 +470,7 @@ machine collect_before_write(
             _ -> (|db_ops|::UnitOutcome::Err { error: error })
         }
     }
+
     machine emit_exhausted(
         gate: @|kernel|::Gate,
         root: u8
@@ -508,17 +532,18 @@ machine wrap_commit_obj(
     or: |db_ops|::ObjectOutcome,
     kind: u64,
     cat_flags: u64,
-    observed: bool
+    observed: bool8
 ) -> |db_ops|::UnitOutcome
     reaches none
     blocks?
     terminates?
 {
-    transition or {
+    let outcome: |db_ops|::UnitOutcome = match or {
         |db_ops|::ObjectOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
         |db_ops|::ObjectOutcome::Ok { object } ->
             wrap_obj(out_pkt, blocks? |ws|::capture_and_commit_obj(engine, gate, clock, vol, root, wt, object, kind, cat_flags, observed))
-    }
+    };
+    outcome
 }
 
 machine copy_inline_reply_payload(
@@ -551,6 +576,7 @@ machine handle_bulk(
         r.op == |wire|::BULK && r.len == 0u64 -> blocks? resolve_bulk_len(engine, gate, clock, vol, root, r, out_pkt),
         _ -> blocks? alloc_and_read(engine, gate, clock, vol, root, r, r.len, out_pkt)
     }
+
     machine resolve_bulk_len(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -570,6 +596,7 @@ machine handle_bulk(
             |db_rec|::HeadOutcome::Valid { head } -> blocks? check_rev_offset(engine, gate, clock, vol, root, r, @head, out_pkt)
         }
     }
+
     machine check_rev_offset(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -590,6 +617,7 @@ machine handle_bulk(
             _ -> blocks? alloc_and_read(engine, gate, clock, vol, root, r, head.len - r.argument, out_pkt)
         }
     }
+
     machine alloc_and_read(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -609,6 +637,7 @@ machine handle_bulk(
             _ -> blocks? do_alloc(engine, gate, clock, vol, root, r, eff_len, out_pkt)
         }
     }
+
     machine do_alloc(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -630,6 +659,7 @@ machine handle_bulk(
             |mem_staging|::Allocation::Ready { buffer } -> blocks? fill_buffer(engine, gate, clock, vol, root, r, eff_len, buffer, out_pkt)
         }
     }
+
     machine fill_buffer(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -653,6 +683,7 @@ machine handle_bulk(
             |db_rec|::HeadOutcome::Valid { head } -> blocks? seal_and_reply(gate, r.object, @head, eff_len, @mutable staging_buffer, out_pkt)
         }
     }
+
     machine run_read(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -673,6 +704,7 @@ machine handle_bulk(
             _ -> blocks? |object_read|::store_read_to_staging(engine, gate, clock, vol, root, r.object, r.expected, r.argument, staging_handle, eff_len)
         }
     }
+
     machine read_pin(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -706,6 +738,7 @@ machine handle_bulk(
             _ -> (|db_rec|::HeadOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
+
     machine fail_release(
         gate: @|kernel|::Gate,
         staging_buffer: @mutable |mem_staging|::Buffer,
@@ -719,6 +752,7 @@ machine handle_bulk(
         let ignored: u64 = blocks? |mem_staging|::release(gate, staging_buffer);
         reply_from_error(out_pkt, error)
     }
+
     machine seal_and_reply(
         gate: @|kernel|::Gate,
         obj_id: u64,
@@ -737,6 +771,7 @@ machine handle_bulk(
             |mem_obj|::Creation::Ready { object } -> ok_obj(out_pkt, obj_id, head.revision, head.len, eff_len, object.handle)
         }
     }
+
     machine ok_obj(
         out_pkt: @mutable [u8; 64],
         id: u64,
@@ -770,6 +805,7 @@ machine handle_entries(
         true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         _ -> blocks? query_entries(engine, gate, clock, vol, root, r, out_pkt)
     }
+
     machine query_entries(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -790,6 +826,7 @@ machine handle_entries(
             |db_ops|::U64Outcome::Ok { value } -> blocks? pack_entries(gate, r.argument, @rows, value, out_pkt)
         }
     }
+
     machine pack_entries(
         gate: @|kernel|::Gate,
         after: u64,
@@ -807,6 +844,7 @@ machine handle_entries(
             _ -> blocks? encode_page(gate, rows, count, out_pkt)
         }
     }
+
     machine empty_entries(
         out_pkt: @mutable [u8; 64],
         after: u64
@@ -816,6 +854,7 @@ machine handle_entries(
         |reply|::write_reply_words(out_pkt, 0u64, 0u64, after, 0u64, 0u64, 0u64, 0u64, 0u64);
         DispatchReply::Packet
     }
+
     machine encode_page(
         gate: @|kernel|::Gate,
         rows: @[|entry|::Entry; 51],
@@ -835,6 +874,7 @@ machine handle_entries(
             |mem_staging|::Allocation::Ready { buffer } -> blocks? write_and_seal(gate, rows[count - 1u64].object, count, @page, buffer, out_pkt)
         }
     }
+
     machine write_and_seal(
         gate: @|kernel|::Gate,
         last_id: u64,
@@ -854,6 +894,7 @@ machine handle_entries(
             _ -> blocks? fail_rel(gate, @mutable staging_buffer, buffer_write_status, out_pkt)
         }
     }
+
     machine fail_rel(
         gate: @|kernel|::Gate,
         staging_buffer: @mutable |mem_staging|::Buffer,
@@ -867,6 +908,7 @@ machine handle_entries(
         let ignored: u64 = blocks? |mem_staging|::release(gate, staging_buffer);
         set_err(out_pkt, code)
     }
+
     machine finish_seal(
         gate: @|kernel|::Gate,
         last_id: u64,
@@ -884,6 +926,7 @@ machine handle_entries(
             |mem_obj|::Creation::Ready { object } -> ok_entries(out_pkt, count, last_id, object.handle)
         }
     }
+
     machine ok_entries(
         out_pkt: @mutable [u8; 64],
         count: u64,
@@ -895,6 +938,7 @@ machine handle_entries(
         |reply|::write_reply_words(out_pkt, 0u64, count, last_id, 0u64, 0u64, 0u64, 0u64, 0u64);
         DispatchReply::ObjectReply { object: handle }
     }
+
     machine loop_write(
         rows: @[|entry|::Entry; 51],
         idx: u64,
@@ -910,6 +954,7 @@ machine handle_entries(
             _ -> done()
         }
     }
+
     machine write_one(
         rows: @[|entry|::Entry; 51],
         idx: u64,
@@ -924,6 +969,7 @@ machine handle_entries(
         |db_ops|::copy_bytes(@mutable out[..], idx * 80u64, @enc[..], 0u64, 80u64);
         loop_write(rows, idx + 1u64, count, out)
     }
+
     machine done()
         reaches none
     {
@@ -950,6 +996,7 @@ machine dispatch_hierarchy(
         true -> blocks? do_metadata(engine, gate, clock, vol, root, r, obj_handle != 0u64, out_pkt),
         _ -> blocks? check_page_attachment(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)
     }
+
     machine do_metadata(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -957,7 +1004,7 @@ machine dispatch_hierarchy(
         vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
-        has_attachment: bool,
+        has_attachment: bool8,
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
         reaches none
@@ -969,6 +1016,7 @@ machine dispatch_hierarchy(
             _ -> blocks? fetch_meta(engine, gate, clock, vol, root, r, out_pkt)
         }
     }
+
     machine fetch_meta(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -988,6 +1036,7 @@ machine dispatch_hierarchy(
             |object_attributes|::MetadataHeadOutcome::Ok { head, metadata } -> encode_meta_reply(out_pkt, head.revision, r.argument, @metadata)
         }
     }
+
     machine encode_meta_reply(
         out_pkt: @mutable [u8; 64],
         rev: u64,
@@ -1002,6 +1051,7 @@ machine dispatch_hierarchy(
             _ -> put_field(out_pkt, @meta.media_type)
         }
     }
+
     machine put_field(
         out_pkt: @mutable [u8; 64],
         field: @[u8; 32]
@@ -1032,6 +1082,7 @@ machine dispatch_hierarchy(
             _ -> blocks? verify_one_page(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)
         }
     }
+
     machine verify_one_page(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1054,6 +1105,7 @@ machine dispatch_hierarchy(
             _ -> blocks? read_attach(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)
         }
     }
+
     machine read_attach(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1076,6 +1128,7 @@ machine dispatch_hierarchy(
             _ -> blocks? load_bytes(engine, gate, clock, vol, root, wt, r, obj_handle, @mutable attachment_bytes, out_pkt)
         }
     }
+
     machine load_bytes(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1100,6 +1153,7 @@ machine dispatch_hierarchy(
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
+
     machine route_attached(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1125,6 +1179,7 @@ machine dispatch_hierarchy(
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
+
     machine do_set_meta(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1145,6 +1200,7 @@ machine dispatch_hierarchy(
             |metadata|::MetadataOutcome::Invalid -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
             |metadata|::MetadataOutcome::Valid { value } -> blocks? run_set_meta(engine, gate, clock, vol, root, wt, r, @value, out_pkt)
         }
+
         machine run_set_meta(
             engine: @mutable |eng|::Engine,
             gate: @|kernel|::Gate,
@@ -1164,6 +1220,7 @@ machine dispatch_hierarchy(
             blocks? wrap_commit_obj(engine, gate, clock, vol, root, wt, out_pkt, prep, |watch_wire|::EV_METADATA, |watch_wire|::EV_FLAG_METADATA, false)
         }
     }
+
     machine do_lookup(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1184,6 +1241,7 @@ machine dispatch_hierarchy(
             |db_ops|::U64Outcome::Ok { value } -> write_describe(out_pkt, value, 0u64, 0u64, 0u64)
         }
     }
+
     machine do_filter(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1215,6 +1273,7 @@ machine dispatch_hierarchy(
             |db_ops|::U64Outcome::Ok { value } -> put_ids(out_pkt, value, @ids)
         }
     }
+
     machine do_copy_named(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1245,6 +1304,7 @@ machine dispatch_hierarchy(
             false
         )
     }
+
     machine do_copy_tree_named(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1303,8 +1363,8 @@ machine dispatch_core(
     blocks?
     terminates?
 {
-    let has_attachment: bool = obj_handle != 0u64;
-    let is_hier: bool = r.op == |wire|::METADATA || r.op == |wire|::SET_METADATA || r.op == |wire|::LOOKUP || r.op == |wire|::FILTER || ((r.op == |wire|::COPY
+    let has_attachment: bool8 = obj_handle != 0u64;
+    let is_hier: bool8 = r.op == |wire|::METADATA || r.op == |wire|::SET_METADATA || r.op == |wire|::LOOKUP || r.op == |wire|::FILTER || ((r.op == |wire|::COPY
         || r.op == |wire|::COPY_TREE) && has_attachment);
     transition is_hier {
         true -> blocks? run_hier(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags),
@@ -1313,7 +1373,7 @@ machine dispatch_core(
 
     machine maybe_hier_metric(
         gate: @|kernel|::Gate,
-        trace: bool,
+        trace: bool8,
         phase: @[u8]
     )
         requires phase.length <= 32u64
@@ -1323,6 +1383,7 @@ machine dispatch_core(
             true -> |log|::report_metrics(gate, phase),
             _ -> done()
         }
+
         machine done()
             reaches none
         {
@@ -1332,7 +1393,7 @@ machine dispatch_core(
     machine maybe_pub_trace(
         gate: @|kernel|::Gate,
         clock: u64,
-        trace: bool,
+        trace: bool8,
         lbl: @[u8],
         root: u8,
         op: u64
@@ -1344,6 +1405,7 @@ machine dispatch_core(
             true -> |log|::storage_trace(gate, clock, lbl, root as u64, op),
             _ -> done()
         }
+
         machine done()
             reaches none
         {
@@ -1366,12 +1428,13 @@ machine dispatch_core(
         blocks?
         terminates?
     {
-        let mutates: bool = r.op == |wire|::SET_METADATA || r.op == |wire|::COPY || r.op == |wire|::COPY_TREE;
+        let mutates: bool8 = r.op == |wire|::SET_METADATA || r.op == |wire|::COPY || r.op == |wire|::COPY_TREE;
         transition mutates {
             true -> blocks? collect_then_hier(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags),
             _ -> blocks? dispatch_hierarchy(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)
         }
     }
+
     machine collect_then_hier(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1396,6 +1459,7 @@ machine dispatch_core(
             |db_ops|::UnitOutcome::Ok -> blocks? exec_hier_mut(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags.trace_storage)
         }
     }
+
     machine exec_hier_mut(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1406,7 +1470,7 @@ machine dispatch_core(
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
-        trace: bool
+        trace: bool8
     ) -> |db_ops|::UnitOutcome
         reaches none
         blocks?
@@ -1436,7 +1500,7 @@ machine dispatch_core(
         blocks?
         terminates?
     {
-        let plain: bool = obj_handle == 0u64;
+        let plain: bool8 = obj_handle == 0u64;
         transition {
             r.op == |wire|::HEAD && plain && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 ->
                 blocks? do_head(engine, gate, clock, vol, root, r, out_pkt),
@@ -1453,6 +1517,7 @@ machine dispatch_core(
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
+
     machine do_head(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1472,6 +1537,7 @@ machine dispatch_core(
             |db_rec|::HeadOutcome::Valid { head } -> write_describe(out_pkt, r.object, head.revision, head.len, 0u64)
         }
     }
+
     machine do_read(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1503,6 +1569,7 @@ machine dispatch_core(
             |db_rec|::HeadOutcome::Valid { head } -> finish_read_pkt(reply_packet, r.object, @head, @read_payload_bytes)
         }
     }
+
     machine finish_read_pkt(
         reply_packet: @mutable [u8; 64],
         object_id: u64,
@@ -1515,6 +1582,7 @@ machine dispatch_core(
         copy_inline_reply_payload(reply_packet, read_payload_bytes);
         |db_ops|::UnitOutcome::Ok
     }
+
     machine do_publish(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1531,7 +1599,7 @@ machine dispatch_core(
         blocks?
         terminates?
     {
-        let valid_create_exp: bool = r.expected == 0u64 || r.expected == |del_wire|::CREATE_FLAG_CRYPTO_ERASABLE;
+        let valid_create_exp: bool8 = r.expected == 0u64 || r.expected == |del_wire|::CREATE_FLAG_CRYPTO_ERASABLE;
         transition {
             r.op == |wire|::CREATE_NAMED && (r.object != 0u64 || !valid_create_exp || r.len < |metadata|::BYTES) ->
                 (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
@@ -1541,6 +1609,7 @@ machine dispatch_core(
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
+
     machine check_attached_pub(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1564,6 +1633,7 @@ machine dispatch_core(
             _ -> blocks? collect_and_pub(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags)
         }
     }
+
     machine collect_and_pub(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1589,6 +1659,7 @@ machine dispatch_core(
             |db_ops|::UnitOutcome::Ok -> blocks? publish_after_collect(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags.trace_storage)
         }
     }
+
     machine publish_after_collect(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1599,7 +1670,7 @@ machine dispatch_core(
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
-        trace: bool
+        trace: bool8
     ) -> |db_ops|::UnitOutcome
         requires r.len <= |wire|::MAX_BYTES
         reaches none
@@ -1610,6 +1681,7 @@ machine dispatch_core(
         maybe_pub_trace(gate, clock, trace, @pb[..], root, r.op);
         blocks? execute_pub(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)
     }
+
     machine execute_pub(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1638,6 +1710,7 @@ machine dispatch_core(
             true -> blocks? exec_create_named(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt),
             _ -> blocks? run_publish_call(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, pub_kind, pub_cat)
         }
+
         machine run_publish_call(
             engine: @mutable |eng|::Engine,
             gate: @|kernel|::Gate,
@@ -1672,6 +1745,7 @@ machine dispatch_core(
             blocks? wrap_commit_obj(engine, gate, clock, vol, root, wt, out_pkt, prep, pub_kind, pub_cat, true)
         }
     }
+
     machine exec_create_named(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1693,6 +1767,7 @@ machine dispatch_core(
             _ -> blocks? read_meta_header(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)
         }
     }
+
     machine read_meta_header(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1717,6 +1792,7 @@ machine dispatch_core(
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
+
     machine decode_and_create(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1739,6 +1815,7 @@ machine dispatch_core(
             |metadata|::MetadataOutcome::Invalid -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
             |metadata|::MetadataOutcome::Valid { value } -> blocks? run_create_call(engine, gate, clock, vol, root, wt, r, @value, obj_handle, out_pkt)
         }
+
         machine run_create_call(
             engine: @mutable |eng|::Engine,
             gate: @|kernel|::Gate,
@@ -1784,6 +1861,7 @@ machine dispatch_core(
             )
         }
     }
+
     machine do_copy(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1804,6 +1882,7 @@ machine dispatch_core(
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_ops|::UnitOutcome::Ok -> blocks? run_copy_call(engine, gate, clock, vol, root, wt, r, out_pkt)
         }
+
         machine run_copy_call(
             engine: @mutable |eng|::Engine,
             gate: @|kernel|::Gate,
@@ -1834,6 +1913,7 @@ machine dispatch_core(
             )
         }
     }
+
     machine do_copy_tree(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1854,6 +1934,7 @@ machine dispatch_core(
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_ops|::UnitOutcome::Ok -> blocks? run_copy_tree_call(engine, gate, clock, vol, root, wt, r, out_pkt)
         }
+
         machine run_copy_tree_call(
             engine: @mutable |eng|::Engine,
             gate: @|kernel|::Gate,
@@ -1884,6 +1965,7 @@ machine dispatch_core(
             )
         }
     }
+
     machine do_list(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1904,6 +1986,7 @@ machine dispatch_core(
             |db_ops|::U64Outcome::Ok { value } -> put_ids(out_pkt, value, @ids)
         }
     }
+
     machine do_pin_release(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1923,6 +2006,7 @@ machine dispatch_core(
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_ops|::UnitOutcome::Ok -> zero_pkt(out_pkt)
         }
+
         machine run_pr(
             engine: @mutable |eng|::Engine,
             gate: @|kernel|::Gate,
@@ -1942,6 +2026,7 @@ machine dispatch_core(
             }
         }
     }
+
     machine do_collect(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1955,11 +2040,13 @@ machine dispatch_core(
         terminates?
     {
         let cr: |db_coll|::CollectionOutcome = blocks? |db_coll|::store_collect(engine, gate, clock, vol, root);
-        transition cr {
+        let outcome: |db_ops|::UnitOutcome = match cr {
             |db_coll|::CollectionOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_coll|::CollectionOutcome::Ok { collection } -> put_coll(out_pkt, collection.removed, collection.charged, bool_u64(collection.more))
-        }
+        };
+        outcome
     }
+
     machine put_coll(
         out_pkt: @mutable [u8; 64],
         rem: u64,
@@ -1971,8 +2058,9 @@ machine dispatch_core(
         |reply|::write_reply_words(out_pkt, 0u64, rem, chg, more, 0u64, 0u64, 0u64, 0u64);
         |db_ops|::UnitOutcome::Ok
     }
+
     machine bool_u64(
-        b: bool
+        b: bool8
     ) -> u64
         reaches none
     {
@@ -1981,6 +2069,7 @@ machine dispatch_core(
             _ -> (0u64)
         }
     }
+
     machine zero_pkt(
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
@@ -2008,10 +2097,12 @@ public machine handle_request(
     blocks?
     terminates?
 {
-    transition deadline_reached(now, r.deadline) {
+    let condition: bool8 = deadline_reached(now, r.deadline);
+    transition condition {
         true -> set_err(out_pkt, |abi_user|::TIMED_OUT),
         _ -> blocks? authorize(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags)
     }
+
     machine authorize(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2033,6 +2124,7 @@ public machine handle_request(
             _ -> blocks? check_and_route(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags)
         }
     }
+
     machine run_delete(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2051,6 +2143,7 @@ public machine handle_request(
         let dr: |db_del|::DeleteReply = blocks? |db_del|::handle_delete(engine, gate, clock, vol, root, r, obj_handle, out_pkt);
         blocks? wrap_del(engine, gate, clock, vol, root, wt, out_pkt, dr)
     }
+
     machine check_and_route(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2074,6 +2167,7 @@ public machine handle_request(
             ScopeOutcome::Allowed -> blocks? route(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags)
         }
     }
+
     machine route(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2090,7 +2184,7 @@ public machine handle_request(
         blocks?
         terminates?
     {
-        transition {
+        let outcome: DispatchReply = match {
             (r.op == |wire|::BULK || r.op == |wire|::BULK_PIN) && obj_handle == 0u64 -> blocks? handle_bulk(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::ENTRIES && obj_handle == 0u64 -> blocks? handle_entries(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::BATCH -> blocks? run_batch(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags),
@@ -2102,8 +2196,10 @@ public machine handle_request(
             r.op == |wire|::WATCH_POLICY -> wrap_watch(blocks? |db_watch|::handle_watch_policy(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)),
             r.op == |wire|::REPARENT -> wrap_watch(blocks? |db_watch|::handle_reparent(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)),
             _ -> blocks? run_core(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags)
-        }
+        };
+        outcome
     }
+
     machine run_batch_status(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2122,6 +2218,7 @@ public machine handle_request(
         let br: |db_batch|::BatchReply = blocks? |db_batch|::handle_batch_status(engine, gate, clock, vol, root, r, obj_handle, out_pkt);
         blocks? wrap_batch(engine, gate, clock, vol, root, wt, out_pkt, br)
     }
+
     machine run_delete_status(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2140,6 +2237,7 @@ public machine handle_request(
         let dr: |db_del|::DeleteReply = blocks? |db_del|::handle_delete_status(engine, gate, clock, vol, root, r, obj_handle, out_pkt);
         blocks? wrap_del(engine, gate, clock, vol, root, wt, out_pkt, dr)
     }
+
     machine run_batch(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2162,6 +2260,7 @@ public machine handle_request(
             |db_ops|::UnitOutcome::Ok -> blocks? do_batch(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt)
         }
     }
+
     machine do_batch(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2180,6 +2279,7 @@ public machine handle_request(
         let br: |db_batch|::BatchReply = blocks? |db_batch|::handle_batch(engine, gate, clock, vol, root, r, obj_handle, out_pkt);
         blocks? wrap_batch(engine, gate, clock, vol, root, wt, out_pkt, br)
     }
+
     machine wrap_batch(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2194,13 +2294,15 @@ public machine handle_request(
         blocks?
         terminates?
     {
-        transition br {
+        let outcome: DispatchReply = match br {
             |db_batch|::BatchReply::Packet -> (DispatchReply::Packet),
             |db_batch|::BatchReply::PreparedBatch { results, mcount } ->
                 finish_dispatch(out_pkt, blocks? |ws|::capture_and_commit_batch(engine, gate, clock, vol, root, wt, @results, mcount)),
             |db_batch|::BatchReply::Fatal { error } -> (DispatchReply::Fatal { error: error })
-        }
+        };
+        outcome
     }
+
     machine wrap_del(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2245,7 +2347,7 @@ public machine handle_request(
             object: u64,
             revision: u64,
             old_parent: u64,
-            crypto_erased: bool
+            crypto_erased: bool8
         ) -> DispatchReply
             reaches none
             blocks?
@@ -2266,7 +2368,7 @@ public machine handle_request(
             vol: @mutable |volume|::DiskVolume,
             out_pkt: @mutable [u8; 64],
             pre_hw: u64,
-            crypto_erased: bool
+            crypto_erased: bool8
         ) -> DispatchReply
             reaches none
             blocks?
@@ -2291,10 +2393,11 @@ public machine handle_request(
             terminates?
         {
             let sw: |db_ops|::U64Outcome = blocks? |ckeys|::read_scrub_water(engine, gate, clock, vol);
-            transition sw {
+            let outcome: DispatchReply = match sw {
                 |db_ops|::U64Outcome::Err { error } -> reply_from_error(out_pkt, error),
                 |db_ops|::U64Outcome::Ok { value } -> blocks? run_sanitize(engine, gate, clock, vol, out_pkt, max_u64(value, pre_hw))
-            }
+            };
+            outcome
         }
 
         machine run_sanitize(
@@ -2312,12 +2415,14 @@ public machine handle_request(
             let post_hw: u64 = |eng|::engine_high_water_page(engine);
             let limit: u64 = max_u64(base_hw, post_hw);
             let sanitization_outcome: |eng|::TxOutcome = blocks? |eng|::engine_sanitize_after_erasure(engine, gate, clock, vol, limit);
-            transition sanitization_outcome {
+            let outcome: DispatchReply = match sanitization_outcome {
                 |eng|::TxOutcome::Ok -> (DispatchReply::Packet),
                 |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error))
-            }
+            };
+            outcome
         }
     }
+
     machine wrap_watch(
         wr: |db_watch|::WatchReply
     ) -> DispatchReply
@@ -2330,6 +2435,7 @@ public machine handle_request(
             |db_watch|::WatchReply::Fatal { error } -> (DispatchReply::Fatal { error: error })
         }
     }
+
     machine run_core(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -2349,6 +2455,7 @@ public machine handle_request(
         let d: |db_ops|::UnitOutcome = blocks? dispatch_core(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags);
         finish_dispatch(out_pkt, d)
     }
+
     machine finish_dispatch(
         out_pkt: @mutable [u8; 64],
         d: |db_ops|::UnitOutcome

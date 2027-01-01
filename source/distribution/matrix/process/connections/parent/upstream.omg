@@ -53,6 +53,7 @@ public machine open(
         true -> blocks? acquiring(gate, context, now),
         _ -> (status)
     }
+
     machine acquiring(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -68,6 +69,7 @@ public machine open(
             _ -> (status)
         }
     }
+
     machine first_part(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -84,6 +86,7 @@ public machine open(
             |endpoints|::Part::Refused { code } -> (code)
         }
     }
+
     machine second_part(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -100,6 +103,7 @@ public machine open(
             |endpoints|::Part::Refused { code } -> half(gate, sender, code)
         }
     }
+
     machine half(
         gate: @|kernel|::Gate,
         sender: u64,
@@ -110,6 +114,7 @@ public machine open(
         let closed: u64 = |kernel|::Kernel::close(gate, sender);
         code
     }
+
     machine connecting(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -127,6 +132,7 @@ public machine open(
             |time|::Tick::Failed { code } -> (code)
         }
     }
+
     machine connected_storage(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -144,6 +150,7 @@ public machine open(
             _ -> (status)
         }
     }
+
     machine brokered(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -156,6 +163,7 @@ public machine open(
         |report|::brokered_ready(gate);
         blocks? polled(gate, context, now)
     }
+
     machine polled(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -169,6 +177,7 @@ public machine open(
         0u64
     }
 }
+
 // Receive incoming parent broker replies (poll, visual, funding) before local
 // scene/selection transitions commit so committed visibility precedes input adoption.
 public machine receive(
@@ -184,6 +193,7 @@ public machine receive(
         true -> blocks? incoming(gate, context, now),
         _ -> done()
     }
+
     machine incoming(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -196,6 +206,7 @@ public machine receive(
         blocks? maybe_woken(gate, context, now);
         blocks? maybe_step(gate, context, now);
     }
+
     machine maybe_woken(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -210,6 +221,7 @@ public machine receive(
             _ -> done()
         }
     }
+
     machine check_woken(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -219,9 +231,10 @@ public machine receive(
         blocks?
         terminates?
     {
-        let rung: bool = blocks? woken(gate, context, now);
+        let rung: bool8 = blocks? woken(gate, context, now);
         context.refresh_due = context.refresh_due || rung;
     }
+
     machine maybe_step(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -231,12 +244,14 @@ public machine receive(
         blocks?
         terminates?
     {
-        transition !|shared_state|::peer_idle_on_wake(context, @context.parent.broker) {
+        let condition: bool8 = !|shared_state|::peer_idle_on_wake(context, @context.parent.broker);
+        transition condition {
             true -> blocks? |connection|::step(gate, context, now),
             _ -> done()
         }
     }
 }
+
 // Adopt any received parent snapshot into World and submit the next poll if due.
 public machine adopt_step(
     gate: @|kernel|::Gate,
@@ -250,6 +265,7 @@ public machine adopt_step(
         true -> blocks? due(gate, context),
         _ -> (0u64)
     }
+
     machine due(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -263,6 +279,7 @@ public machine adopt_step(
         0u64
     }
 }
+
 // Input acceptance can lag the reply: keep that one snapshot until the old
 // recipients have drained cancellation, rather than losing its event.
 machine adopt(
@@ -271,10 +288,12 @@ machine adopt(
 )
     reaches none
 {
-    transition context.parent_work.poll_ready && |registration|::ready(@mutable context.world) {
+    let condition: bool8 = context.parent_work.poll_ready && |registration|::ready(@mutable context.world);
+    transition condition {
         true -> adopted(gate, context),
         _ -> done()
     }
+
     machine adopted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -286,7 +305,7 @@ machine adopt(
         context.parent_work.poll_ready = false;
         trace_scene_input(gate, context, @snapshot);
         |host_probe|::HostProbe::on_poll_reply(gate, context, poll_id, snapshot);
-        let pressing: bool = |window_focus|::pressing(context, @snapshot);
+        let pressing: bool8 = |window_focus|::pressing(context, @snapshot);
         let grant: |geometry|::Grant = |window_resize|::adopt(context, @snapshot);
         match pressing && |geometry|::valid_grant(grant) {
             true -> |window_focus|::routed(context, snapshot[5] >> 32),
@@ -294,6 +313,7 @@ machine adopt(
         };
         context.refresh_due = context.refresh_due || (|geometry|::valid_grant(grant) && (snapshot[5] & |main|::MORE) != 0u64);
     }
+
     machine trace_scene_input(
         gate: @|kernel|::Gate,
         context: @|shared_state|::State,
@@ -301,13 +321,14 @@ machine adopt(
     )
         reaches none
     {
-        let active: bool = |probe|::has(context.probe.flags, |probe|::FLAG_SCENE_DELAY | |probe|::FLAG_SELECTION_DELAY) && context.presentation_work.active
+        let active: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_SCENE_DELAY | |probe|::FLAG_SELECTION_DELAY) && context.presentation_work.active
             && context.presentation_work.operation == |presentation|::SceneOperation::Selection && (snapshot[5] & 255u64) == |main|::KEY;
         transition active {
             true -> emit_scene_input(gate, context.store.realm, snapshot[6]),
             _ -> done()
         }
     }
+
     machine emit_scene_input(
         gate: @|kernel|::Gate,
         realm: u64,
@@ -319,6 +340,7 @@ machine adopt(
         |probe|::sample2(gate, @lbl[..], realm, key);
     }
 }
+
 machine queued(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -327,10 +349,12 @@ machine queued(
     blocks?
     terminates?
 {
-    transition context.refresh_due && context.parent_work.poll == 0u64 && !context.parent_work.poll_ready && |registration|::ready(@mutable context.world) {
+    let condition: bool8 = context.refresh_due && context.parent_work.poll == 0u64 && !context.parent_work.poll_ready && |registration|::ready(@mutable context.world);
+    transition condition {
         true -> blocks? submitted(gate, context),
         _ -> done()
     }
+
     machine submitted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -346,18 +370,20 @@ machine queued(
         }
     }
 }
+
 machine lost(
     context: @mutable |shared_state|::State
 ) {
     |level|::inherit(@mutable context.world, |geometry|::no_grant());
     context.refresh_due = false;
 }
+
 // Take the bell's pending signal without waiting for one.
 machine woken(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     now: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -366,11 +392,12 @@ machine woken(
         true -> blocks? ringing(gate, context, now),
         _ -> (false)
     }
+
     machine ringing(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -379,6 +406,7 @@ machine woken(
         status == 0u64
     }
 }
+
 // One snapshot: the World adopts the parent's view and routes the one event
 // it carries, once input recipients have drained their retirement
 // boundaries. A failed exchange leaves this matrix without a view until the
@@ -397,6 +425,7 @@ public machine refresh(
         _ -> (0u64)
     }
 }
+
 machine refresh_parent(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -412,6 +441,7 @@ machine refresh_parent(
         _ -> refreshed(gate, context)
     }
 }
+
 machine refreshing(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -425,6 +455,7 @@ machine refreshing(
         |time|::Tick::Read { value } -> blocks? checked(gate, context, value),
         _ -> (|kernel|::IO_ERROR)
     }
+
     machine checked(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -440,6 +471,7 @@ machine refreshing(
             _ -> blocks? parked(gate, context, now)
         }
     }
+
     machine parked(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -453,6 +485,7 @@ machine refreshing(
         blocks? refreshing(gate, context)
     }
 }
+
 machine refreshed(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -462,6 +495,7 @@ machine refreshed(
     adopt(gate, context);
     0u64
 }
+
 // Remaining synchronous visual callers share the same request dispatcher.
 public machine exchange(
     gate: @|kernel|::Gate,
@@ -474,6 +508,7 @@ public machine exchange(
 {
     blocks? |calls|::exchange(gate, context, words, 0u64)
 }
+
 public machine exchange_object(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -486,6 +521,7 @@ public machine exchange_object(
 {
     blocks? |calls|::exchange(gate, context, words, image)
 }
+
 public machine grant_input_producer(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -500,11 +536,13 @@ public machine grant_input_producer(
     let rights: u64 = words[3];
     let min_channels: u64 = words[4];
     let min_groups: u64 = words[5];
-    transition words[6] == 0u64 && words[7] == 0u64 && slot < 5u64 && count >= 1u64 && count <= 4u64 && (rights & ~|main|::PRODUCER_FOCUS) == 0u64
+    let outcome: [u64; 8] = match words[6] == 0u64 && words[7] == 0u64 && slot < 5u64 && count >= 1u64 && count <= 4u64 && (rights & ~|main|::PRODUCER_FOCUS) == 0u64
             && min_channels <= 4u64 && min_groups <= 4u64 {
         true -> blocks? ready_check(gate, context, slot, count, rights, min_channels, min_groups),
         _ -> (|geometry|::error(|kernel|::DENIED))
-    }
+    };
+    outcome
+
     machine ready_check(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -518,11 +556,13 @@ public machine grant_input_producer(
         blocks?
         terminates?
     {
-        transition |registration|::ready(@mutable context.world) {
+        let outcome: [u64; 8] = match |registration|::ready(@mutable context.world) {
             true -> blocks? measure(gate, context, slot, count, rights, min_ch, min_gr),
             _ -> (|geometry|::error(|kernel|::BUSY))
-        }
+        };
+        outcome
     }
+
     machine measure(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -539,6 +579,7 @@ public machine grant_input_producer(
         let room: |capacity|::Headroom = |capacity|::headroom(@mutable context.world, count, 1u64);
         blocks? measured(gate, context, slot, count, rights, min_ch, min_gr, room)
     }
+
     machine measured(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -553,11 +594,13 @@ public machine grant_input_producer(
         blocks?
         terminates?
     {
-        transition room {
+        let outcome: [u64; 8] = match room {
             |capacity|::Headroom::Free { channels, groups } -> blocks? checked(gate, context, slot, count, rights, min_ch, min_gr, channels, groups),
             |capacity|::Headroom::Refused { code } -> (|geometry|::error(code))
-        }
+        };
+        outcome
     }
+
     machine checked(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -573,11 +616,13 @@ public machine grant_input_producer(
         blocks?
         terminates?
     {
-        transition channels >= min_ch && groups >= min_gr {
+        let outcome: [u64; 8] = match channels >= min_ch && groups >= min_gr {
             true -> blocks? negotiated(gate, context, slot, count, rights, channels, groups),
             _ -> (|geometry|::error(|kernel|::NO_MEMORY))
-        }
+        };
+        outcome
     }
+
     machine negotiated(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -592,12 +637,14 @@ public machine grant_input_producer(
         terminates?
     {
         let status: u64 = blocks? limit_input(gate, context, channels, groups);
-        transition status == 0u64 {
+        let outcome: [u64; 8] = match status == 0u64 {
             true -> (|geometry|::error(|world_producer|::grant(@mutable context.world, slot, count, rights, channels, groups))),
             _ -> (|geometry|::error(status))
-        }
+        };
+        outcome
     }
 }
+
 public machine restore_input_capacity(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -606,10 +653,12 @@ public machine restore_input_capacity(
     blocks?
     terminates?
 {
-    transition context.has_parent && !context.presentation_work.active && |geometry|::valid_grant(context.world.parent) && |registration|::ready(@mutable context.world) {
+    let condition: bool8 = context.has_parent && !context.presentation_work.active && |geometry|::valid_grant(context.world.parent) && |registration|::ready(@mutable context.world);
+    transition condition {
         true -> blocks? measure(gate, context),
         _ -> done()
     }
+
     machine measure(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -621,6 +670,7 @@ public machine restore_input_capacity(
         let room: |capacity|::Headroom = |capacity|::headroom(@mutable context.world, 0u64, 0u64);
         blocks? measured(gate, context, room);
     }
+
     machine measured(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -635,6 +685,7 @@ public machine restore_input_capacity(
             |capacity|::Headroom::Refused { code } -> done()
         }
     }
+
     machine widened(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -652,6 +703,7 @@ public machine restore_input_capacity(
             _ -> done()
         }
     }
+
     machine requested(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -668,11 +720,13 @@ public machine restore_input_capacity(
             _ -> done()
         }
     }
+
     machine refresh_later(
         context: @mutable |shared_state|::State
     ) {
         context.refresh_due = true;
     }
+
     machine larger(
         a: u64,
         b: u64
@@ -683,6 +737,7 @@ public machine restore_input_capacity(
         }
     }
 }
+
 machine limit_input(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -705,11 +760,13 @@ machine limit_input(
         0u64
     ];
     let reply: [u64; 8] = blocks? |calls|::exchange(gate, context, request, 0u64);
-    transition {
+    let outcome: u64 = match {
         reply[0] != 0u64 -> (reply[0]),
         reply[1] == epoch && reply[2] == channels && reply[3] == groups && |geometry|::zeros_from(@reply, 4u64) -> accepted(context, channels, groups),
         _ -> (|kernel|::IO_ERROR)
-    }
+    };
+    outcome
+
     machine accepted(
         context: @mutable |shared_state|::State,
         channels: u64,
@@ -720,6 +777,7 @@ machine limit_input(
         0u64
     }
 }
+
 public machine watch(
     context: @|shared_state|::State,
     set: @mutable |waiting|::Set
@@ -730,6 +788,7 @@ public machine watch(
         _ -> done()
     }
 }
+
 public machine close(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -743,5 +802,6 @@ public machine close(
         _ -> done()
     }
 }
+
 machine done() {
 }

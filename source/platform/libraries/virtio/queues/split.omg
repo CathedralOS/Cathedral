@@ -33,7 +33,7 @@ public const USED_ALIGNMENT: u32 = 4;
 public const USED_ELEMENT_BYTES: u32 = 8;
 public data SplitLayout [copy] {
     queue_size: u16;
-    event_idx: bool;
+    event_idx: bool8;
     desc_bytes: u32;
     avail_bytes: u32;
     used_wire_bytes: u32;
@@ -41,11 +41,12 @@ public data SplitLayout [copy] {
     used_event_offset: u32;
     avail_event_offset: u32;
 }
+
 // Raw layout works for every u16 count, matching upstream allocation tests255/257.
 // It is separate from the power-of-two queue admission predicate.
 public machine split_layout(
     queue_size: u16,
-    event_index_negotiated: bool
+    event_index_negotiated: bool8
 ) -> SplitLayout {
     mutable result: SplitLayout;
     result.queue_size = queue_size;
@@ -57,6 +58,7 @@ public machine split_layout(
         true -> event(result),
         _ -> plain(result)
     }
+
     machine event(
         value: SplitLayout
     ) -> SplitLayout {
@@ -66,6 +68,7 @@ public machine split_layout(
         result.used_allocation_bytes = 8 + ((value.queue_size as u32) * 8);
         result
     }
+
     machine plain(
         value: SplitLayout
     ) -> SplitLayout {
@@ -76,27 +79,32 @@ public machine split_layout(
         result
     }
 }
+
 public machine split_queue_size_valid(
     size: u16
-) -> bool {
+) -> bool8 {
     transition size > 0 && size <= 32768 {
         true -> ((size & (size - 1)) == 0),
         _ -> (false)
     }
 }
+
 public data RingSlot [copy] {
-    ok: bool;
+    ok: bool8;
     index: u16;
     byte_offset: u32;
 }
+
 public machine avail_slot(
     size: u16,
     sequence: u16
 ) -> RingSlot {
-    transition size > 0 && split_queue_size_valid(size) {
+    let condition: bool8 = size > 0 && split_queue_size_valid(size);
+    transition condition {
         true -> slot(size, sequence),
         _ -> (RingSlot { ok: false, index: 0, byte_offset: 0 })
     }
+
     machine slot(
         size: u16,
         sequence: u16
@@ -111,6 +119,7 @@ public machine avail_slot(
         }
     }
 }
+
 public machine used_slot(
     size: u16,
     sequence: u16
@@ -122,59 +131,66 @@ public machine used_slot(
         byte_offset: 4 + ((value.index as u32) * 8)
     }
 }
+
 public machine index_add(
     index: u16,
     count: u16
 ) -> u16 {
     (((index as u32) + (count as u32)) & 65535) as u16
 }
+
 public machine index_distance(
     new_index: u16,
     old_index: u16
 ) -> u16 {
     (((new_index as u32) + 65536 - (old_index as u32)) & 65535) as u16
 }
+
 // Exactly unsigned16 modular event-index comparison, with widened intermediates.
 public machine event_needed(
     event_index: u16,
     new_index: u16,
     old_index: u16
-) -> bool {
+) -> bool8 {
     let after_event: u32 = ((new_index as u32) + 65535 - (event_index as u32)) & 65535;
     let advanced: u32 = ((new_index as u32) + 65536 - (old_index as u32)) & 65535;
     after_event < advanced
 }
+
 public machine split_notify(
-    event_index_negotiated: bool,
+    event_index_negotiated: bool8,
     event_index: u16,
     flags: u16,
     new_index: u16,
     old_index: u16
-) -> bool {
+) -> bool8 {
     transition event_index_negotiated {
         true -> event(event_index, new_index, old_index),
         _ -> ((flags & 1) == 0)
     }
+
     machine event(
         event_index: u16,
         new_index: u16,
         old_index: u16
-    ) -> bool {
-        let needed: bool = event_needed(event_index, new_index, old_index);
+    ) -> bool8 {
+        let needed: bool8 = event_needed(event_index, new_index, old_index);
         needed
     }
 }
+
 // Inert offsets into a supplied region; no pointers/references are manufactured.
 public data RingView [copy] {
-    ok: bool;
+    ok: bool8;
     offset: u32;
     length: u32;
     count: u16;
     element_bytes: u8;
 }
+
 public machine avail_ring_view(
     size: u16,
-    event_index_negotiated: bool,
+    event_index_negotiated: bool8,
     supplied_bytes: u32,
     supplied_address: u64
 ) -> RingView {
@@ -187,9 +203,10 @@ public machine avail_ring_view(
         element_bytes: 2
     }
 }
+
 public machine used_ring_view(
     size: u16,
-    event_index_negotiated: bool,
+    event_index_negotiated: bool8,
     supplied_bytes: u32,
     supplied_address: u64
 ) -> RingView {
@@ -202,9 +219,10 @@ public machine used_ring_view(
         element_bytes: 8
     }
 }
+
 public machine used_event_view(
     size: u16,
-    event_index_negotiated: bool,
+    event_index_negotiated: bool8,
     supplied_bytes: u32,
     supplied_address: u64
 ) -> RingView {
@@ -218,9 +236,10 @@ public machine used_event_view(
         element_bytes: 2
     }
 }
+
 public machine avail_event_view(
     size: u16,
-    event_index_negotiated: bool,
+    event_index_negotiated: bool8,
     supplied_bytes: u32,
     supplied_address: u64
 ) -> RingView {
@@ -234,14 +253,16 @@ public machine avail_event_view(
         element_bytes: 2
     }
 }
+
 public data AllocationPlan [copy] {
     bytes: u32;
     alignment: u32;
-    zero_initialize: bool;
+    zero_initialize: bool8;
 }
+
 public machine avail_allocation_plan(
     size: u16,
-    event_index_negotiated: bool
+    event_index_negotiated: bool8
 ) -> AllocationPlan {
     let layout: SplitLayout = split_layout(size, event_index_negotiated);
     AllocationPlan {
@@ -250,9 +271,10 @@ public machine avail_allocation_plan(
         zero_initialize: true
     }
 }
+
 public machine used_allocation_plan(
     size: u16,
-    event_index_negotiated: bool
+    event_index_negotiated: bool8
 ) -> AllocationPlan {
     let layout: SplitLayout = split_layout(size, event_index_negotiated);
     AllocationPlan {
@@ -261,19 +283,21 @@ public machine used_allocation_plan(
         zero_initialize: true
     }
 }
+
 public machine descriptor_valid(
     value: Desc,
     size: u16,
-    indirect_negotiated: bool
-) -> bool {
+    indirect_negotiated: bool8
+) -> bool8 {
     split_queue_size_valid(size) && (value.flags & 65528) == 0 && ((value.flags & 1) == 0 || value.next < size) && (value.len as u64) <= 0xffffffffffffffff - value.addr
         && ((value.flags & 4) == 0 || (indirect_negotiated && (value.flags & 1) == 0 && value.len > 0 && (value.len & 15) == 0 && (value.addr & 15) == 0))
 }
+
 public machine used_element_valid(
     value: UsedElem,
     size: u16,
     writable_bytes: u32
-) -> bool {
+) -> bool8 {
     split_queue_size_valid(size) && value.id < (size as u32) && value.len <= writable_bytes
 }
 
@@ -288,6 +312,7 @@ public machine descriptor_decode(
         next: ((bytes[14] as u16) << 0) | ((bytes[15] as u16) << 8)
     }
 }
+
 public machine descriptor_encode(
     value: Desc
 ) -> [u8; 16] {

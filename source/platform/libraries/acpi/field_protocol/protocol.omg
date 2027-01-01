@@ -10,7 +10,7 @@ use {aml}/field_layout/field_model.omg;
 use {integers}/integers.omg;
 use model.omg as model_file;
 data Builder [copy] {
-    failed: bool;
+    failed: bool8;
     recipe: |model_file|::Recipe;
 }
 
@@ -22,6 +22,7 @@ public machine plan(
         |field_model|::DeclarationKind::Index -> outer(request, 0xFFFF_FFFF_FFFF_FFFF),
         _ -> (|model_file|::ProtocolResult::Failure { component: |model_file|::Component::Field, error: |model|::Error::UnsupportedKind })
     }
+
     machine outer(
         request: @|model_file|::Request,
         region: u64
@@ -32,6 +33,7 @@ public machine plan(
             |model|::PlanResult::Failure { error } -> (|model_file|::ProtocolResult::Failure { component: |model_file|::Component::Field, error: error })
         }
     }
+
     machine selector(
         request: @|model_file|::Request,
         outer: |model|::Plan
@@ -42,19 +44,22 @@ public machine plan(
             |model|::PlanResult::Failure { error } -> (|model_file|::ProtocolResult::Failure { component: |model_file|::Component::Selector, error: error })
         }
     }
+
     machine data_reg(
         request: @|model_file|::Request,
         outer: |model|::Plan,
         selector: |model|::Plan
     ) -> |model_file|::ProtocolResult {
-        transition request.kind {
+        let outcome: |model_file|::ProtocolResult = match request.kind {
             |field_model|::DeclarationKind::Index -> data_geometry(request, outer, selector),
             _ -> {
                 let unused: |model|::Plan;
                 selected(request, outer, selector, unused)
             }
-        }
+        };
+        outcome
     }
+
     machine data_geometry(
         request: @|model_file|::Request,
         outer: |model|::Plan,
@@ -66,6 +71,7 @@ public machine plan(
             |model|::PlanResult::Failure { error } -> (|model_file|::ProtocolResult::Failure { component: |model_file|::Component::Data, error: error })
         }
     }
+
     machine selected(
         request: @|model_file|::Request,
         outer: |model|::Plan,
@@ -78,6 +84,7 @@ public machine plan(
             _ -> last(request, outer, selector, data_reg, bank, outer.count)
         }
     }
+
     machine last(
         request: @|model_file|::Request,
         outer: |model|::Plan,
@@ -91,6 +98,7 @@ public machine plan(
             _ -> (|model_file|::ProtocolResult::Failure { component: |model_file|::Component::Field, error: |model|::Error::InvalidChunk })
         }
     }
+
     machine last_at(
         request: @|model_file|::Request,
         outer: |model|::Plan,
@@ -104,6 +112,7 @@ public machine plan(
             _ -> (|model_file|::ProtocolResult::Failure { component: |model_file|::Component::Field, error: |model|::Error::InvalidChunk })
         }
     }
+
     machine fits(
         request: @|model_file|::Request,
         outer: |model|::Plan,
@@ -112,12 +121,13 @@ public machine plan(
         bank: u64,
         maximum: u64
     ) -> |model_file|::ProtocolResult {
-        let fits: bool = selector_fits(selector.bit_length, maximum);
+        let fits: bool8 = selector_fits(selector.bit_length, maximum);
         transition fits {
             true -> initialize(request, outer, selector, data_reg, bank),
             _ -> (|model_file|::ProtocolResult::SelectorOverflow)
         }
     }
+
     machine initialize(
         request: @|model_file|::Request,
         outer: |model|::Plan,
@@ -156,6 +166,7 @@ machine bank_value(
         |field_model|::DeclarationKind::Bank -> normalized(request),
         _ -> (0)
     }
+
     machine normalized(
         request: @|model_file|::Request
     ) -> u64 {
@@ -163,22 +174,25 @@ machine bank_value(
         value
     }
 }
+
 machine selector_fits(
     bits: u64,
     value: u64
-) -> bool {
+) -> bool8 {
     transition bits >= 64 {
         true -> (true),
         _ -> small(bits, value)
     }
+
     machine small(
         bits: u64,
         value: u64
-    ) -> bool {
+    ) -> bool8 {
         let mask: u64 = |chunks|::low_mask(bits);
         value <= mask
     }
 }
+
 machine combined_lock(
     a: |model|::LockRequirement,
     b: |model|::LockRequirement,
@@ -189,6 +203,7 @@ machine combined_lock(
         _ -> (|model|::LockRequirement::NotRequested)
     }
 }
+
 machine sequence(
     current: Builder,
     index: u64,
@@ -202,6 +217,7 @@ machine sequence(
         _ -> (current)
     }
 }
+
 machine step(
     current: Builder,
     index: u64
@@ -211,18 +227,20 @@ machine step(
         true -> selected(current, index),
         _ -> (current)
     }
+
     machine selected(
         current: Builder,
         index: u64
     ) -> Builder {
         let value: u64 = selector_value(@current.recipe, index);
-        let read: bool = needs_read(@current.recipe, index);
+        let read: bool8 = needs_read(@current.recipe, index);
         let next: Builder = read_action(current, index, value, read);
         transition next.recipe.direction {
             |model_file|::Direction::Write -> write(next, index, value),
             _ -> (next)
         }
     }
+
     machine write(
         current: Builder,
         index: u64,
@@ -232,6 +250,7 @@ machine step(
         next
     }
 }
+
 machine selector_value(
     recipe: @|model_file|::Recipe,
     index: u64
@@ -240,6 +259,7 @@ machine selector_value(
         |field_model|::DeclarationKind::Bank -> (recipe.bank_value),
         _ -> indexed(recipe, index)
     }
+
     machine indexed(
         recipe: @|model_file|::Recipe,
         index: u64
@@ -250,34 +270,38 @@ machine selector_value(
         }
     }
 }
+
 machine needs_read(
     recipe: @|model_file|::Recipe,
     index: u64
-) -> bool {
+) -> bool8 {
     transition recipe.direction {
         |model_file|::Direction::Read -> (true),
         _ -> preserve(recipe, index)
     }
+
     machine preserve(
         recipe: @|model_file|::Recipe,
         index: u64
-    ) -> bool {
+    ) -> bool8 {
         transition index < 257 {
             true -> (recipe.outer.update == |field_model|::UpdateRule::Preserve && recipe.outer.chunks[index].partial),
             _ -> (false)
         }
     }
 }
+
 machine read_action(
     current: Builder,
     index: u64,
     value: u64,
-    read: bool
+    read: bool8
 ) -> Builder {
     transition read {
         true -> selected(current, index, value),
         _ -> (current)
     }
+
     machine selected(
         current: Builder,
         index: u64,
@@ -287,6 +311,7 @@ machine read_action(
         append(next, |model_file|::Action::ReadDatum { chunk: index })
     }
 }
+
 machine write_action(
     current: Builder,
     index: u64,
@@ -295,6 +320,7 @@ machine write_action(
     let next: Builder = append(current, |model_file|::Action::Select { value: value });
     append(next, |model_file|::Action::WriteDatum { chunk: index })
 }
+
 machine append(
     current: Builder,
     action: |model_file|::Action

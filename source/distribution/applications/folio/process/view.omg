@@ -13,7 +13,7 @@ use {notes}/state.omg as editor_state;
 
 public data Canvas {
     previous: |page|::Page;
-    fresh: bool;
+    fresh: bool8;
 }
 
 public machine frame(
@@ -21,7 +21,7 @@ public machine frame(
     io: @mutable |service|::Link,
     b: @mutable |files|::Cabinet,
     canvas: @mutable Canvas
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -29,25 +29,22 @@ public machine frame(
     b.editor.ticket = 0;
     match b.editor.requested {
         true -> {
-            let ok: bool = blocks? |service|::send(gate, io, @b.editor, |op|::Command::FrameDemand { epoch: b.editor.epoch });
+            let ok: bool8 = blocks? |service|::send(gate, io, @b.editor, |op|::Command::FrameDemand { epoch: b.editor.epoch });
             match io.result.event.reply {
                 |op|::Reply::Demand { status, ticket } -> {
                     match ok && status == 0 {
                         true -> {
                             b.editor.ticket = ticket;
                         },
-                        false -> {
-                        }
+                        false -> {}
                     };
                 },
-                _ -> {
-                }
+                _ -> {}
             };
         },
-        false -> {
-        }
+        false -> {}
     };
-    let ready: bool = !b.editor.frames || !b.editor.dirty || (blocks? draw(gate, io, b, canvas));
+    let ready: bool8 = !b.editor.frames || !b.editor.dirty || (blocks? draw(gate, io, b, canvas));
     transition {
         !ready -> (false),
         b.editor.ticket != 0 -> blocks? present(gate, io, @b.editor, |op|::Command::FrameReady { epoch: b.editor.epoch, ticket: b.editor.ticket }),
@@ -60,15 +57,15 @@ machine draw(
     io: @mutable |service|::Link,
     b: @mutable |files|::Cabinet,
     canvas: @mutable Canvas
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
     mutable next: |page|::Page;
     |page|::compose(@mutable next, b);
-    let created: bool = b.editor.scene || (blocks? create(gate, io, @mutable b.editor, 0));
-    let painted: bool = created && (!canvas.fresh || (blocks? present(
+    let created: bool8 = b.editor.scene || (blocks? create(gate, io, @mutable b.editor, 0));
+    let painted: bool8 = created && (!canvas.fresh || (blocks? present(
         gate,
         io,
         @b.editor,
@@ -80,7 +77,7 @@ machine draw(
             color: 0x0c1524
         }
     )));
-    transition painted && (blocks? strips(gate, io, @b.editor, canvas, @next, 0)) {
+    let outcome: bool8 = match painted && (blocks? strips(gate, io, @b.editor, canvas, @next, 0)) {
         true -> {
             canvas.previous = next;
             canvas.fresh = false;
@@ -88,7 +85,8 @@ machine draw(
             true
         },
         false -> (false)
-    }
+    };
+    outcome
 }
 
 machine create(
@@ -96,19 +94,19 @@ machine create(
     io: @mutable |service|::Link,
     s: @mutable |editor_state|::State,
     rank: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
-    let ok: bool = blocks? |service|::send(gate, io, s, |op|::Command::CreateSurface { epoch: s.epoch, rank: rank });
-    transition io.result.event.reply {
+    let ok: bool8 = blocks? |service|::send(gate, io, s, |op|::Command::CreateSurface { epoch: s.epoch, rank: rank });
+    let outcome: bool8 = match io.result.event.reply {
         |op|::Reply::Surface { status, handle } -> {
-            transition {
+            match {
                 !ok || status != 0 || handle == 0 || rank >= 4 -> (false),
                 _ -> {
                     s.surfaces[rank] = handle;
-                    transition rank == 3 {
+                    match rank == 3 {
                         true -> {
                             s.scene = true;
                             true
@@ -119,7 +117,8 @@ machine create(
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
 
 machine present(
@@ -127,12 +126,12 @@ machine present(
     io: @mutable |service|::Link,
     s: @|editor_state|::State,
     command: |op|::Command
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
-    let ok: bool = blocks? |service|::send(gate, io, s, command);
+    let ok: bool8 = blocks? |service|::send(gate, io, s, command);
     transition io.result.event.reply {
         |op|::Reply::Presented { status } -> (ok && status == 0),
         _ -> (false)
@@ -146,13 +145,13 @@ machine strips(
     canvas: @Canvas,
     p: @|page|::Page,
     i: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let y: u64 = |input|::top(s.height) +| i *| 48;
-    transition {
+    let outcome: bool8 = match {
         i >= 3 || y >= s.height -> (true),
         !canvas.fresh && |page|::same(@canvas.previous, p, i * 90, 90) -> blocks? strips(gate, io, s, canvas, p, i + 1),
         _ -> {
@@ -164,13 +163,14 @@ machine strips(
                 width: 240,
                 height: 48
             };
-            let ok: bool = blocks? stage(gate, io, p, i * 48);
-            transition ok && (blocks? present(gate, io, s, |op|::Command::PublishText { image: image })) {
+            let ok: bool8 = blocks? stage(gate, io, p, i * 48);
+            match ok && (blocks? present(gate, io, s, |op|::Command::PublishText { image: image })) {
                 true -> blocks? strips(gate, io, s, canvas, p, i + 1),
                 false -> (false)
             }
         }
-    }
+    };
+    outcome
 }
 
 public machine stage(
@@ -178,16 +178,16 @@ public machine stage(
     io: @mutable |service|::Link,
     p: @|page|::Page,
     y: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let allocation: |staging|::Allocation = blocks? |staging|::allocate(gate, 46080);
-    transition allocation {
+    let outcome: bool8 = match allocation {
         |staging|::Allocation::Ready { buffer } -> {
             io.context.text = buffer;
-            let complete: bool = blocks? write(gate, @io.context.text, p, y, 0);
+            let complete: bool8 = blocks? write(gate, @io.context.text, p, y, 0);
             io.context.text_filled = match complete {
                 true -> 46080,
                 false -> 0
@@ -195,15 +195,17 @@ public machine stage(
             complete
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 machine write(
     gate: @|kernel|::Gate,
     buffer: @|staging|::Buffer,
     p: @|page|::Page,
     y: u64,
     i: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?

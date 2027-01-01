@@ -18,7 +18,7 @@ const DEADLINE: u64 = 20;
 
 public machine start(
     s: @mutable |session|::Session
-) -> bool {
+) -> bool8 {
     let outbound: |table|::EndpointSpec = |table|::EndpointSpec { sender: 0, receiver: 1, has_revoker: false, revoker: 0 };
     let inbound: |table|::EndpointSpec = |table|::EndpointSpec { sender: 1, receiver: 0, has_revoker: false, revoker: 0 };
     let endpoints: [|table|::EndpointSpec; 4] = [outbound, inbound, inbound, outbound];
@@ -28,7 +28,7 @@ public machine start(
 public machine running(
     s: @|session|::Session,
     slot: u64
-) -> bool {
+) -> bool8 {
     s.scheduler.has_current && s.scheduler.current == slot
 }
 
@@ -37,7 +37,8 @@ machine ticket(
     slot: u64,
     index: u64
 ) -> |session|::SyscallOutcome {
-    transition running(s, slot) {
+    let condition: bool8 = running(s, slot);
+    transition condition {
         true -> |channel|::simple(s, slot, |user|::IPC_HANDLE, index, 0, NOW),
         _ -> |session|::syscall_err(|user|::BAD_HANDLE)
     }
@@ -48,15 +49,16 @@ public machine send(
     slot: u64,
     index: u64,
     bytes: @[u8]
-) -> bool {
+) -> bool8 {
     let handle: |session|::SyscallOutcome = ticket(s, slot, index);
-    transition handle.ok {
+    let outcome: bool8 = match handle.ok {
         true -> {
-            let out: |session|::SyscallOutcome = |channel|::invoke(s, slot, |user|::IPC_SEND, handle.value, bytes.length, bytes, 0, NOW);
+            let out: |session|::SyscallOutcome = |channel|::invoke (s, slot, |user|::IPC_SEND, handle.value, bytes.length, bytes, 0, NOW);
             out.ok && out.value == bytes.length
         },
         _ -> false
-    }
+    };
+    outcome
 }
 
 public machine receive(
@@ -74,28 +76,30 @@ public machine receive(
 public machine yield_to(
     s: @mutable |session|::Session,
     slot: u64
-) -> bool {
+) -> bool8 {
     |fixture|::select_slot(s, |sch|::Event::Yield, NOW, slot)
 }
 
 // Only wait on storage once the owner has disconnected.
 public machine park(
     s: @mutable |session|::Session,
-    connected: bool
-) -> bool {
+    connected: bool8
+) -> bool8 {
     let storage: |session|::SyscallOutcome = ticket(s, 0, RESULT);
-    transition {
+    let outcome: bool8 = match {
         !storage.ok || s.tasks[0].completion.has_result -> false,
         connected -> either(s, storage.value),
         _ -> {
             let wait: |session|::SyscallOutcome = |channel|::simple(s, 0, |user|::IPC_RECEIVE_UNTIL, storage.value, DEADLINE, NOW);
             suspend_task(s, wait)
         }
-    }
+    };
+    outcome
+
     machine either(
         s: @mutable |session|::Session,
         storage: u64
-    ) -> bool {
+    ) -> bool8 {
         let owner: |session|::SyscallOutcome = ticket(s, 0, QUERY);
         let empty: [u8; 0] = [];
         let waits: |session|::ReadinessWait;
@@ -114,10 +118,11 @@ public machine park(
         );
         owner.ok && suspend_task(s, wait)
     }
+
     machine suspend_task(
         s: @mutable |session|::Session,
         wait: |session|::SyscallOutcome
-    ) -> bool {
+    ) -> bool8 {
         wait.ok && wait.event in |sch|::Event::Block && |fixture|::select_slot(s, wait.event, NOW, 1) && s.scheduler.states[0] in |sch|::TaskState::Blocked
     }
 }
@@ -125,7 +130,7 @@ public machine park(
 public machine wake(
     s: @mutable |session|::Session,
     expected: u64
-) -> bool {
+) -> bool8 {
     |ops|::session_wake_waits(s, NOW, 3u32);
     let complete: |session|::TaskCompletion = s.tasks[0].completion;
     s.tasks[0].completion = |session|::empty_completion();
@@ -135,7 +140,7 @@ public machine wake(
 machine close_peer(
     s: @mutable |session|::Session,
     index: u64
-) -> bool {
+) -> bool8 {
     let handle: |session|::SyscallOutcome = ticket(s, 1, index);
     handle.ok && |channel|::simple(s, 1, |user|::IPC_CLOSE, handle.value, 0, NOW).ok
 }
@@ -143,14 +148,14 @@ machine close_peer(
 machine observed_closed(
     s: @mutable |session|::Session,
     index: u64
-) -> bool {
+) -> bool8 {
     let gone: |session|::SyscallOutcome = receive(s, 0, index);
     !gone.ok && gone.value == |user|::PEER_CLOSED && gone.copyout_len == 0
 }
 
 public machine detach(
     s: @mutable |session|::Session
-) -> bool {
+) -> bool8 {
     close_peer(s, REPORT) && close_peer(s, QUERY) && wake(s, 1) && observed_closed(s, QUERY) && park(s, false)
 }
 
@@ -158,9 +163,9 @@ public machine detach(
 // wait identifies the channel. A direct receive completes with PEER_CLOSED.
 public machine lose_reply(
     s: @mutable |session|::Session,
-    owner_connected: bool
-) -> bool {
-    transition {
+    owner_connected: bool8
+) -> bool8 {
+    let outcome: bool8 = match {
         !close_peer(s, RESULT) -> false,
         owner_connected -> (wake(s, 0) && observed_closed(s, RESULT)),
         _ -> {
@@ -170,32 +175,36 @@ public machine lose_reply(
             complete.has_result && !complete.ok && complete.value == |user|::PEER_CLOSED && complete.copyout_len == 0 && !s.tasks[1].completion.has_result
                 && yield_to(s, 0)
         }
-    }
+    };
+    outcome
 }
 
 public machine finish_reply(
     s: @mutable |session|::Session,
-    connected: bool,
+    connected: bool8,
     status: u64
-) -> bool {
+) -> bool8 {
     mutable packet: [u8; 80];
     |session|::put_le64_80(@mutable packet, 0, status);
-    transition {
+    let outcome: bool8 = match {
         !send(s, 1, RESULT, @packet[0..8]) -> false,
         connected -> (wake(s, 0) && consume(s, status)),
         _ -> direct(s, status)
-    }
+    };
+    outcome
+
     machine consume(
         s: @mutable |session|::Session,
         status: u64
-    ) -> bool {
+    ) -> bool8 {
         let result_msg: |session|::SyscallOutcome = receive(s, 0, RESULT);
         result_msg.ok && result_msg.copyout_len == 8 && |channel|::word(@result_msg.copyout, 0) == status
     }
+
     machine direct(
         s: @mutable |session|::Session,
         status: u64
-    ) -> bool {
+    ) -> bool8 {
         |ops|::session_wake_waits(s, NOW, 3u32);
         let complete: |session|::TaskCompletion = s.tasks[0].completion;
         s.tasks[0].completion = |session|::empty_completion();
@@ -206,7 +215,7 @@ public machine finish_reply(
 
 public machine finish(
     s: @mutable |session|::Session
-) -> bool {
+) -> bool8 {
     running(s, 0) && !s.tasks[0].completion.has_result && !s.tasks[1].completion.has_result && !s.ipc.endpoints[0].message.active && !s.ipc.endpoints[1].message.active
         && !s.ipc.endpoints[2].message.active && !s.ipc.endpoints[3].message.active && |fixture|::finish(s, NOW)
 }

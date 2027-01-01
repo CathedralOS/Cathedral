@@ -29,6 +29,7 @@ public machine start(
         true -> regrant(gate, context, slot, incarnation, held_until, view, surf[1]),
         _ -> |control|::fail(context)
     }
+
     machine regrant(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -57,13 +58,14 @@ public machine start(
         let plc_res: [u64; 8] = |world_main|::owner_command(@mutable context.world, @plc_cmd);
         let view_req2: [u64; 8] = [|main|::MATRIX_VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let after: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @view_req2);
-        let ok: bool = |control|::is_zero_reply(@rev_res) && lim_st == 0u64 && |control|::is_zero_reply(@plc_res) && after[0] == 0u64 && after[1] != view[1]
+        let ok: bool8 = |control|::is_zero_reply(@rev_res) && lim_st == 0u64 && |control|::is_zero_reply(@plc_res) && after[0] == 0u64 && after[1] != view[1]
             && after[2] == view[2] && after[3] == view[3] && after[4] == view[4];
         transition ok {
             true -> armed(gate, context, slot, incarnation, held_until, view, after[1]),
             _ -> |control|::fail(context)
         }
     }
+
     machine restore_limit(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -71,11 +73,13 @@ public machine start(
     ) -> u64
         requires slot <= 4u64
     {
-        transition slot == 1u64 && count <= context.world.allowance {
+        let outcome: u64 = match slot == 1u64 && count <= context.world.allowance {
             true -> top_slot1(context, count),
             _ -> (|surfaces|::limit(@mutable context.world, slot, count))
-        }
+        };
+        outcome
     }
+
     machine top_slot1(
         context: @mutable |shared_state|::State,
         count: u64
@@ -84,11 +88,13 @@ public machine start(
     {
         let base: u64 = context.world.allowance - count;
         let status: u64 = |surfaces|::range(@mutable context.world, 1u64, base, count);
-        transition status == |main|::NO_MEMORY {
+        let outcome: u64 = match status == |main|::NO_MEMORY {
             true -> (|surfaces|::limit(@mutable context.world, 1u64, count)),
             _ -> (status)
-        }
+        };
+        outcome
     }
+
     machine armed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -118,7 +124,7 @@ public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     now: u64,
-    held: bool
+    held: bool8
 )
     reaches none
     blocks?
@@ -128,31 +134,34 @@ public machine step(
         true -> done(),
         _ -> blocks? run(gate, context, now, held)
     }
+
     machine run(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         now: u64,
-        held: bool
+        held: bool8
     )
         reaches none
         blocks?
         terminates?
     {
         let slot: u64 = context.probe.delay.view_slot;
-        let bad: bool = slot >= 5u64 || !context.slots[slot].live || context.slots[slot].listener.incarnation != context.probe.delay.view_incarnation;
-        transition {
+        let bad: bool8 = slot >= 5u64 || !context.slots[slot].live || context.slots[slot].listener.incarnation != context.probe.delay.view_incarnation;
+        match {
             bad || |time|::reached(now, context.probe.delay.view_until) -> failed(context),
             held -> done(),
             slot <= 4u64 -> blocks? issue(gate, context, slot, now),
             _ -> failed(context)
-        }
+        };
     }
+
     machine failed(
         context: @mutable |shared_state|::State
     ) {
         |control|::fail(context);
         context.probe.delay.view_active = false;
     }
+
     machine issue(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -165,7 +174,7 @@ public machine step(
         terminates?
     {
         let stage: u64 = context.probe.delay.view_stage;
-        let ask: bool = !context.probe.delay.view_asked;
+        let ask: bool8 = !context.probe.delay.view_asked;
         let words: [u64; 8] = stage_words(context.probe.delay.view_packet, stage);
         let reply: |control|::ProbeReply = blocks? |control|::poll_control(gate, context, slot, ask, words, now);
         transition context.opening[slot] != 0u64 {
@@ -173,6 +182,7 @@ public machine step(
             _ -> handle(gate, context, stage, reply)
         }
     }
+
     machine stage_words(
         v: [u64; 8],
         stage: u64
@@ -186,6 +196,7 @@ public machine step(
             _ -> ([|matrix|::PLACE, 0u64, 8u64, v[3] -% 88u64, v[2] -% 16u64, 80u64, v[4], 0u64])
         }
     }
+
     machine handle(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -201,6 +212,7 @@ public machine step(
             |control|::ProbeReply::Answered { words } -> on_reply(gate, context, stage, words)
         }
     }
+
     machine on_reply(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -209,11 +221,13 @@ public machine step(
     )
         reaches none
     {
-        transition |control|::is_zero_reply(@words) {
+        let condition: bool8 = |control|::is_zero_reply(@words);
+        transition condition {
             true -> next_stage(gate, context, stage +% 1u64),
             _ -> failed(context)
         }
     }
+
     machine next_stage(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -228,6 +242,7 @@ public machine step(
             _ -> done()
         }
     }
+
     machine restored(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -238,6 +253,7 @@ public machine step(
         |probe|::sample0(gate, @lbl[..]);
         context.probe.delay.view_active = false;
     }
+
     machine done() {
     }
 }

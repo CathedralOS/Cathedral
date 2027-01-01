@@ -12,7 +12,7 @@ data SupState {
     launch: u64;
     client: |conn|::Peer;
     observer: |conn|::Peer;
-    has_stale: bool;
+    has_stale: bool8;
     stale_ticket: u64;
 }
 
@@ -29,8 +29,9 @@ public machine run(
     let c_recv: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
     let o_send: u64 = |kernel|::Kernel::bootstrap(gate, 2u64);
     let o_recv: u64 = |kernel|::Kernel::bootstrap(gate, 3u64);
-    transition |common|::is_ok(clock) && |common|::is_ok(launch) && |common|::is_ok(c_send) && |common|::is_ok(c_recv) && |common|::is_ok(o_send)
-            && |common|::is_ok(o_recv) {
+    let condition: bool8 = |common|::is_ok(clock) && |common|::is_ok(launch) && |common|::is_ok(c_send) && |common|::is_ok(c_recv) && |common|::is_ok(o_send)
+        && |common|::is_ok(o_recv);
+    transition condition {
         true -> blocks? connect_peers(gate, clock, launch, c_send, c_recv, o_send, o_recv),
         _ -> (1u64)
     }
@@ -51,8 +52,8 @@ public machine run(
         mutable state: SupState;
         state.clock = clock;
         state.launch = launch;
-        let ok_c: bool = blocks? |common|::connect_pair(gate, clock, @mutable state.client, c_send, c_recv, 300u64);
-        let ok_o: bool = blocks? |common|::connect_pair(gate, clock, @mutable state.observer, o_send, o_recv, 300u64);
+        let ok_c: bool8 = blocks? |common|::connect_pair(gate, clock, @mutable state.client, c_send, c_recv, 300u64);
+        let ok_o: bool8 = blocks? |common|::connect_pair(gate, clock, @mutable state.observer, o_send, o_recv, 300u64);
         transition ok_c && ok_o {
             true -> blocks? ready(gate, @mutable state),
             _ -> (2u64)
@@ -68,7 +69,7 @@ public machine run(
         terminates?
     {
         let msg: [u8; 45] = "Cathedral display: shared coordination ready\n";
-        let wrote: bool = |common|::write_marker(gate, @msg[..]);
+        let wrote: bool8 = |common|::write_marker(gate, @msg[..]);
         transition wrote {
             true -> blocks? run_rounds(gate, state, 0u64),
             _ -> (3u64)
@@ -102,7 +103,8 @@ public machine run(
         terminates?
     {
         let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, state.launch, round);
-        transition |common|::is_ok(child) {
+        let condition: bool8 = |common|::is_ok(child);
+        transition condition {
             true -> blocks? check_stale(gate, state, round, child),
             _ -> (4u64)
         }
@@ -155,10 +157,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, state.clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? notify_observer(gate, state, round, child, |time|::after(value, 200u64)),
             |time|::Tick::Failed { code } -> (6u64)
-        }
+        };
+        outcome
     }
 
     machine notify_observer(
@@ -196,7 +199,8 @@ public machine run(
         blocks?
         terminates?
     {
-        transition notification == 0u64 && frame.bytes == 8u64 && !|time|::reached(frame.payload[0u64], deadline) {
+        let condition: bool8 = notification == 0u64 && frame.bytes == 8u64 && !|time|::reached(frame.payload[0u64], deadline);
+        transition condition {
             true -> blocks? drive_client(gate, state, round, child, deadline),
             _ -> (8u64)
         }
@@ -351,7 +355,8 @@ public machine run(
         blocks?
         terminates?
     {
-        transition !|time|::reached(now, deadline) {
+        let condition: bool8 = !|time|::reached(now, deadline);
+        transition condition {
             true -> blocks? finish_observer(gate, state, round, child),
             _ -> (15u64)
         }
@@ -455,7 +460,7 @@ public machine run(
     {
         let ig0: u64 = blocks? |conn|::close(gate, @mutable state.client);
         let ig1: u64 = blocks? |conn|::close(gate, @mutable state.observer);
-        let reclaimed: bool = blocks? await_reclamation(gate, state.clock);
+        let reclaimed: bool8 = blocks? await_reclamation(gate, state.clock);
         transition reclaimed {
             true -> finish_log(gate),
             _ -> (20u64)
@@ -468,7 +473,8 @@ public machine run(
         reaches none
     {
         let msg: [u8; 49] = "Cathedral display: shared coordination reclaimed\n";
-        transition |common|::write_marker(gate, @msg[..]) {
+        let condition: bool8 = |common|::write_marker(gate, @msg[..]);
+        transition condition {
             true -> (0u64),
             _ -> (21u64)
         }
@@ -478,22 +484,23 @@ public machine run(
 machine await_reclamation(
     gate: @|kernel|::Gate,
     clock: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: bool8 = match tick {
         |time|::Tick::Read { value } -> blocks? poll_zero(gate, clock, |time|::after(value, 100u64)),
         |time|::Tick::Failed { code } -> (false)
-    }
+    };
+    outcome
 
     machine poll_zero(
         gate: @|kernel|::Gate,
         clock: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -514,7 +521,7 @@ machine await_reclamation(
         deadline: u64,
         res: @[u64; 8],
         notif: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -529,7 +536,7 @@ machine await_reclamation(
         gate: @|kernel|::Gate,
         clock: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -546,12 +553,13 @@ machine await_reclamation(
         clock: u64,
         now: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
-        transition !|time|::reached(now, deadline) {
+        let condition: bool8 = !|time|::reached(now, deadline);
+        transition condition {
             true -> blocks? do_yield(gate, clock, deadline),
             _ -> (false)
         }
@@ -561,7 +569,7 @@ machine await_reclamation(
         gate: @|kernel|::Gate,
         clock: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?

@@ -41,13 +41,13 @@ public machine begin(
         |exec|::FieldOperand::BytesStore { object,.. } -> object,
         _ -> 64
     };
-    transition |requests|::snapshot(@state.store.space, pending) {
+    let outcome: Admission = match |requests|::snapshot(@state.store.space, pending) {
         |requests|::Request::Normal { region, field, access } ->
             match region.space in |regions|::Space::PciConfig {
                 true -> {
                     // Address properties may be methods. Never run them on the suspended state.
                     mutable snapshot: |program|::Program = $state;
-                    transition |location|::locate(@mutable snapshot, object, budget) {
+                    match |location|::locate(@mutable snapshot, object, budget) {
                         |location|::Location::Located { geometry, address,.. } -> {
                             let source: Source = Source {
                                 region: region,
@@ -63,7 +63,8 @@ public machine begin(
                 false -> Admission::Unsupported
             },
         _ -> Admission::Unsupported
-    }
+    };
+    outcome
 }
 
 machine admitted(
@@ -72,7 +73,7 @@ machine admitted(
     address: |pci|::Observation,
     correlation: u64
 ) -> Admission {
-    transition {
+    let outcome: Admission = match {
         geometry.lock == |fields|::LockRequirement::UnmetGlobalLock -> Admission::RequiresGlobalLock,
         source.access in |requests|::Access::Read -> {
             mutable transfer: |reads|::Transfer;
@@ -84,7 +85,8 @@ machine admitted(
             Admission::Read { address: address, transfer: transfer }
         },
         _ -> Admission::Store { address: address, source: source }
-    }
+    };
+    outcome
 }
 
 public machine pass(
@@ -92,7 +94,7 @@ public machine pass(
     ordinal: u64,
     correlation: u64
 ) -> |stores|::Pass {
-    transition {
+    let outcome: |stores|::Pass = match {
         !(source.region.space in |regions|::Space::PciConfig) || source.access in |requests|::Access::Read -> |stores|::Pass::Unsupported,
         _ -> {
             let payload: |sources|::PayloadResult = |stores|::source(source.access, source.size, source.field.bit_length, ordinal);
@@ -106,5 +108,6 @@ public machine pass(
                 _ -> result
             }
         }
-    }
+    };
+    outcome
 }

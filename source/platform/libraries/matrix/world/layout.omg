@@ -23,7 +23,7 @@ public data Proposal [copy]
     before: [|geometry|::Rect; 5];
     grants: [|geometry|::Grant; 5];
     occupants: [u64; 5];
-    placed: [bool; 5];
+    placed: [bool8; 5];
     changed: u64;
 }
 public data Proposed [copy] {
@@ -40,11 +40,13 @@ public machine prepare(
 ) -> Proposed
     requires slot <= 4u64
 {
-    transition {
+    let outcome: Proposed = match {
         !allowed(world, slot, incarnation, epoch) -> (Proposed::Refused { code: |main|::DENIED }),
         !all_fit(world, rects, 0u64) -> (Proposed::Refused { code: |main|::INVALID_ARGUMENT }),
         _ -> prepared(world, slot, incarnation, epoch, rects)
-    }
+    };
+    outcome
+
     machine prepared(
         world: @|level|::World,
         slot: u64,
@@ -64,6 +66,7 @@ public machine prepare(
         Proposed::Ready { proposal: proposal }
     }
 }
+
 machine capture_proposal(
     world: @|level|::World,
     proposal: @mutable Proposal,
@@ -77,6 +80,7 @@ machine capture_proposal(
         true -> capture_child_state(world, proposal, proposed_rectangles, child_index),
         _ -> done()
     }
+
     machine capture_child_state(
         world: @|level|::World,
         proposal: @mutable Proposal,
@@ -97,6 +101,7 @@ machine capture_proposal(
             _ -> capture_proposal(world, proposal, proposed_rectangles, child_index + 1u64)
         }
     }
+
     machine check_child_grant_change(
         proposal: @mutable Proposal,
         child_index: u64,
@@ -112,6 +117,7 @@ machine capture_proposal(
             _ -> done()
         }
     }
+
     machine mark_changed_child(
         proposal: @mutable Proposal,
         child_index: u64
@@ -122,10 +128,11 @@ machine capture_proposal(
         proposal.changed = proposal.changed | (1u64 << child_index);
     }
 }
+
 public machine current(
     world: @|level|::World,
     proposal: @Proposal
-) -> bool {
+) -> bool8 {
     |geometry|::same_grant(world.parent, proposal.parent) && world.authority == proposal.authority && allowed(
         world,
         proposal.controller,
@@ -133,11 +140,12 @@ public machine current(
         proposal.epoch
     ) && bindings_match(world, proposal, 0u64)
 }
+
 machine bindings_match(
     world: @|level|::World,
     proposal: @Proposal,
     index: u64
-) -> bool
+) -> bool8
     requires index <= 5u64
     terminates by index -> |nat|::Nat::IncreasingTo(5u64)
 {
@@ -145,17 +153,18 @@ machine bindings_match(
         true -> compared(world, proposal, index),
         _ -> (true)
     }
+
     machine compared(
         world: @|level|::World,
         proposal: @Proposal,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index <= 4u64
         terminates by index -> |nat|::Nat::IncreasingTo(5u64)
     {
         let before: |geometry|::Rect = proposal.before[index];
         let now: |geometry|::Rect = world.children[index].rect;
-        let matches: bool = world.children[index].incarnation == proposal.occupants[index] && world.children[index].placed == proposal.placed[index]
+        let matches: bool8 = world.children[index].incarnation == proposal.occupants[index] && world.children[index].placed == proposal.placed[index]
             && |geometry|::same_grant(world.children[index].grant, proposal.grants[index]) && before.x == now.x && before.y == now.y && before.width == now.width
             && before.height == now.height;
         transition matches {
@@ -164,15 +173,18 @@ machine bindings_match(
         }
     }
 }
+
 public machine commit(
     world: @mutable |level|::World,
     proposal: @Proposal
 ) -> u64 {
-    transition current(world, proposal) {
+    let outcome: u64 = match current(world, proposal) {
         true -> (layout(world, proposal.controller, proposal.incarnation, proposal.epoch, @proposal.rects)),
         _ -> (|main|::DENIED)
-    }
+    };
+    outcome
 }
+
 // Resized slots retire old surface names on commit, so preview sends blank
 // draws first and keeps names alive if cancelled; apps redraw after commit.
 // Position-only moves keep names and shift existing content. Restoring always
@@ -182,17 +194,19 @@ public machine preview(
     proposal: @Proposal,
     slot: u64,
     rank: u64,
-    restoring: bool
+    restoring: bool8
 ) -> |surfaces|::Retained
     requires slot <= 4u64 && rank <= 63u64
 {
-    let changed: bool = ((proposal.changed >> slot) & 1u64) != 0u64;
-    transition {
+    let changed: bool8 = ((proposal.changed >> slot) & 1u64) != 0u64;
+    let outcome: |surfaces|::Retained = match {
         restoring -> (|surfaces|::preview_replay(world, slot, rank, !world.children[slot].hidden)),
         !proposal.placed[slot] -> (|surfaces|::Retained::Nothing),
         changed -> blanked(world, slot, rank),
         _ -> moved(world, proposal, slot, |surfaces|::preview_replay(world, slot, rank, !world.children[slot].hidden))
-    }
+    };
+    outcome
+
     machine blanked(
         world: @|level|::World,
         slot: u64,
@@ -217,6 +231,7 @@ public machine preview(
             _ -> (|surfaces|::Retained::Nothing)
         }
     }
+
     machine moved(
         world: @|level|::World,
         proposal: @Proposal,
@@ -230,6 +245,7 @@ public machine preview(
             |surfaces|::Retained::Nothing -> (|surfaces|::Retained::Nothing)
         }
     }
+
     machine translated(
         proposal: @Proposal,
         slot: u64,
@@ -242,6 +258,7 @@ public machine preview(
             _ -> (|surfaces|::Retained::Packet { words: words })
         }
     }
+
     machine offset(
         place: |geometry|::Rect,
         before: |geometry|::Rect,
@@ -259,7 +276,7 @@ public machine preview(
 public data Placement [copy]
     requires self.slot <= 4u64 && self.surfaces <= 64u64 && self.surface_base <= 64u64
 {
-    captured: bool;
+    captured: bool8;
     slot: u64;
     parent: |geometry|::Grant;
     authority: u64;
@@ -268,6 +285,7 @@ public data Placement [copy]
     surfaces: u64;
     surface_base: u64;
 }
+
 // Assign the layout controller; only the owner can grant this.
 public machine grant(
     world: @mutable |level|::World,
@@ -278,6 +296,7 @@ public machine grant(
         true -> granted(world, slot, incarnation),
         _ -> (|main|::DENIED)
     }
+
     machine granted(
         world: @mutable |level|::World,
         slot: u64,
@@ -290,25 +309,29 @@ public machine grant(
         0u64
     }
 }
+
 public machine allowed(
     world: @|level|::World,
     slot: u64,
     incarnation: u64,
     epoch: u64
-) -> bool {
-    let bound: bool = |level|::binding_matches(world, slot, incarnation, epoch);
+) -> bool8 {
+    let bound: bool8 = |level|::binding_matches(world, slot, incarnation, epoch);
     slot < 5u64 && |geometry|::plus(slot, 1u64) == world.controller && world.controller_incarnation == incarnation && bound
 }
+
 // Snapshot the live controller's placed view, or return an empty Placement.
 public machine placement(
     world: @|level|::World,
     slot: u64,
     incarnation: u64
 ) -> Placement {
-    transition slot < 5u64 {
+    let outcome: Placement = match slot < 5u64 {
         true -> checked(world, slot, incarnation),
         _ -> (none())
-    }
+    };
+    outcome
+
     machine checked(
         world: @|level|::World,
         slot: u64,
@@ -316,13 +339,15 @@ public machine placement(
     ) -> Placement
         requires slot < 5u64
     {
-        transition |geometry|::plus(slot, 1u64) == world.controller && world.controller_incarnation == incarnation && |geometry|::valid_grant(world.children[slot].grant)
+        let outcome: Placement = match |geometry|::plus(slot, 1u64) == world.controller && world.controller_incarnation == incarnation && |geometry|::valid_grant(world.children[slot].grant)
                 && |children|::surface_count(world.children[slot].surface_limit) != 0u64 && world.children[slot].placed {
             true -> (captured(world, slot)),
             _ -> (none())
-        }
+        };
+        outcome
     }
 }
+
 machine captured(
     world: @|level|::World,
     slot: u64
@@ -342,35 +367,39 @@ machine captured(
         surface_base: surface_base
     }
 }
+
 machine none(
 ) -> Placement {
     let saved: Placement;
     saved
 }
+
 public machine parent_matches(
     world: @|level|::World,
     saved: Placement
-) -> bool {
+) -> bool8 {
     |geometry|::same_grant(world.parent, saved.parent) && |geometry|::valid_grant(world.parent) && world.authority == saved.authority
 }
+
 // Restore only the saved view without affecting siblings; rejects if the parent
 // grant changed.
 public machine restore(
     world: @mutable |level|::World,
     saved: Placement,
     incarnation: u64,
-    controls_layout: bool
+    controls_layout: bool8
 ) -> u64 {
-    let matches: bool = parent_matches(world, saved);
+    let matches: bool8 = parent_matches(world, saved);
     transition saved.captured && matches && incarnation != 0u64 && saved.slot < world.slots && !world.children[saved.slot].placed && world.controller == 0u64 {
         true -> ranging(world, saved, incarnation, controls_layout),
         _ -> (|main|::DENIED)
     }
+
     machine ranging(
         world: @mutable |level|::World,
         saved: Placement,
         incarnation: u64,
-        controls_layout: bool
+        controls_layout: bool8
     ) -> u64 {
         let status: u64 = |surfaces|::range(world, saved.slot, saved.surface_base, saved.surfaces);
         transition status == 0u64 {
@@ -378,19 +407,22 @@ public machine restore(
             _ -> (status)
         }
     }
+
     machine placing(
         world: @mutable |level|::World,
         saved: Placement,
         incarnation: u64,
-        controls_layout: bool
+        controls_layout: bool8
     ) -> u64 {
         let status: u64 = |level|::place(world, saved.slot, saved.rect, saved.keys);
-        transition status == 0u64 && controls_layout {
+        let outcome: u64 = match status == 0u64 && controls_layout {
             true -> (grant(world, saved.slot, incarnation)),
             _ -> (status)
-        }
+        };
+        outcome
     }
 }
+
 // Validate every rectangle, then apply all layout changes at once. Moving live
 // views never undoes an earlier revocation.
 public machine layout(
@@ -400,13 +432,14 @@ public machine layout(
     epoch: u64,
     rects: @[|geometry|::Rect; 5]
 ) -> u64 {
-    let permitted: bool = allowed(world, slot, incarnation, epoch);
-    let valid: bool = all_fit(world, rects, 0u64);
+    let permitted: bool8 = allowed(world, slot, incarnation, epoch);
+    let valid: bool8 = all_fit(world, rects, 0u64);
     transition {
         !permitted -> (|main|::DENIED),
         !valid -> (|main|::INVALID_ARGUMENT),
         _ -> applying(world, rects, 0u64)
     }
+
     machine applying(
         world: @mutable |level|::World,
         rects: @[|geometry|::Rect; 5],
@@ -420,6 +453,7 @@ public machine layout(
             _ -> (0u64)
         }
     }
+
     machine moved(
         world: @mutable |level|::World,
         rects: @[|geometry|::Rect; 5],
@@ -435,6 +469,7 @@ public machine layout(
         }
     }
 }
+
 machine moving(
     world: @mutable |level|::World,
     rect: |geometry|::Rect,
@@ -443,16 +478,18 @@ machine moving(
 ) -> u64
     requires index < 5u64
 {
-    transition world.children[index].placed {
+    let outcome: u64 = match world.children[index].placed {
         true -> (|level|::place(world, index, rect, keys)),
         _ -> (0u64)
-    }
+    };
+    outcome
 }
+
 machine all_fit(
     world: @|level|::World,
     rects: @[|geometry|::Rect; 5],
     index: u64
-) -> bool
+) -> bool8
     requires index <= 5u64
     terminates by index -> |nat|::Nat::IncreasingTo(5u64)
 {
@@ -460,25 +497,28 @@ machine all_fit(
         true -> checked(world, rects, index),
         _ -> (true)
     }
+
     machine checked(
         world: @|level|::World,
         rects: @[|geometry|::Rect; 5],
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index < 5u64
         terminates by index -> |nat|::Nat::IncreasingTo(5u64)
     {
-        transition fits(world, rects[index]) {
+        let condition: bool8 = fits(world, rects[index]);
+        transition condition {
             true -> all_fit(world, rects, index + 1u64),
             _ -> (false)
         }
     }
 }
+
 // Check that rect fits inside the parent; valid rects cannot overflow.
 machine fits(
     world: @|level|::World,
     rect: |geometry|::Rect
-) -> bool {
+) -> bool8 {
     |geometry|::valid_rect(rect) && |geometry|::plus(rect.x, rect.width) <= world.parent.width && |geometry|::plus(rect.y, rect.height) <= world.parent.height
 }
 

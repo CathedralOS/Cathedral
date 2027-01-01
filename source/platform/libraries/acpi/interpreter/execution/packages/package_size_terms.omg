@@ -13,16 +13,17 @@ public machine runtime_operand(
     input: @[u8; 1024],
     end: u64,
     at: u64
-) -> bool {
+) -> bool8 {
     let first: |model|::Read = |bytes|::read_le(input, end, at, 1);
     first.outcome == |model|::Outcome::Success && (|decode_execution|::name_token(first.value) || (first.value >= 0x60 && first.value <= 0x6e)
         || expression(input, end, at))
 }
+
 machine expression(
     input: @[u8; 1024],
     end: u64,
     at: u64
-) -> bool {
+) -> bool8 {
     let token: |model|::Read = |bytes|::opcode(input, end, at);
     let op: u64 = token.value;
     token.outcome == |model|::Outcome::Success && (op == 0x0d || (op >= 0x11 && op <= 0x13) || (op >= 0x70 && op <= 0x85) || (op >= 0x87 && op <= 0x89)
@@ -33,22 +34,25 @@ machine expression(
 machine cached(
     trace: @|execution|::SizeTrace,
     at: u64
-) -> bool {
+) -> bool8 {
     let i: u64 = trace.cursor;
     i < 128 && i < trace.count && trace.entries[i].at == at
 }
+
 machine consume(
     trace: @mutable |execution|::SizeTrace
 ) -> |execution|::PackageSize {
     let i: u64 = trace.cursor;
-    transition i < 128 && i < trace.count {
+    let outcome: |execution|::PackageSize = match i < 128 && i < trace.count {
         true -> {
             trace.cursor = i + 1;
             trace.entries[i]
         },
         false -> |execution|::PackageSize { at: 0, next: 0, number: 0 }
-    }
+    };
+    outcome
 }
+
 machine append(
     trace: @mutable |execution|::SizeTrace,
     at: u64,
@@ -56,7 +60,7 @@ machine append(
     number: u64
 ) -> |execution|::ExecutionOutcome {
     let i: u64 = trace.count;
-    transition {
+    let outcome: |execution|::ExecutionOutcome = match {
         i != trace.cursor || next <= at -> |execution|::ExecutionOutcome::InvalidState,
         i >= 128 -> |execution|::ExecutionOutcome::WorkLimit,
         _ -> {
@@ -65,8 +69,10 @@ machine append(
             trace.cursor = i + 1;
             |execution|::ExecutionOutcome::Success
         }
-    }
+    };
+    outcome
 }
+
 machine request(
     trace: @mutable |execution|::SizeTrace,
     body: |model|::Envelope
@@ -77,6 +83,7 @@ machine request(
 }
 
 const SIZE_OPERAND: u64 = 0x10001;
+
 machine suspend(
     frame: @mutable |execution|::Frame,
     context: |execution|::PackageParse
@@ -84,7 +91,7 @@ machine suspend(
     let slot: u64 = frame.operation_count;
     let at: u64 = frame.package_sizes.pending_at;
     let end: u64 = frame.package_sizes.pending_end;
-    transition {
+    let outcome: |execution|::ExecutionOutcome = match {
         slot >= 16 -> |execution|::ExecutionOutcome::Depth,
         at >= end || end > context.end -> |execution|::ExecutionOutcome::InvalidState,
         _ -> {
@@ -102,8 +109,10 @@ machine suspend(
             };
             status
         }
-    }
+    };
+    outcome
 }
+
 machine resume(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -111,7 +120,7 @@ machine resume(
     op: |execution|::Operation
 ) -> |execution|::ExecutionOutcome {
     let slot: u64 = frame.operation_count;
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         slot >= 16 || frame.pc <= op.predicate || frame.pc > op.body_end || frame.end != op.body_end -> |execution|::ExecutionOutcome::InvalidState,
         _ -> {
             let context: |execution|::PackageParse = frame.package_parses[slot];
@@ -123,12 +132,12 @@ machine resume(
                 frame.size,
                 op.operands[0]
             );
-            transition size.outcome == |execution|::ExecutionOutcome::Success {
+            match size.outcome == |execution|::ExecutionOutcome::Success {
                 false -> size.outcome,
                 true -> {
                     frame.package_sizes.cursor = frame.package_sizes.count;
                     let saved: |execution|::ExecutionOutcome = append(@mutable frame.package_sizes, op.predicate, frame.pc, size.slot.number);
-                    transition saved == |execution|::ExecutionOutcome::Success {
+                    match saved == |execution|::ExecutionOutcome::Success {
                         false -> saved,
                         true -> {
                             frame.pc = context.start;
@@ -139,5 +148,6 @@ machine resume(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }

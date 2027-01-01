@@ -12,7 +12,7 @@ public const OP_RELEASE: u64 = 5u64;
 
 public data Uart [copy] {
     device: u64;
-    receiving: bool;
+    receiving: bool8;
 }
 
 public data SendOutcome [copy] {
@@ -28,7 +28,7 @@ public data RecvOutcome [copy] {
 
 public machine is_ok(
     value: u64
-) -> bool
+) -> bool8
     reaches none
 {
     value < |kernel|::ERROR_BASE
@@ -102,8 +102,8 @@ public machine start(
     gate: @|kernel|::Gate,
     uart: @mutable Uart,
     device: u64,
-    loopback: bool
-) -> bool
+    loopback: bool8
+) -> bool8
     reaches none
     blocks?
 {
@@ -124,7 +124,7 @@ public machine start(
     }
 
     machine pick_mcr(
-        loopback: bool
+        loopback: bool8
     ) -> u64
         reaches none
     {
@@ -137,7 +137,7 @@ public machine start(
     machine finish_start(
         uart: @mutable Uart,
         device: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         uart.device = device;
@@ -156,7 +156,8 @@ public machine try_send(
     blocks?
 {
     let lsr: u64 = blocks? read8(gate, uart.device, 5u64);
-    transition is_ok(lsr) {
+    let condition: bool8 = is_ok(lsr);
+    transition condition {
         true -> blocks? check_ready(gate, uart.device, lsr, byte),
         _ -> (SendOutcome::Failed)
     }
@@ -262,11 +263,12 @@ public machine receive(
         terminates by count -> |nat|::Nat::IncreasingTo(16u64)
     {
         let lsr: u64 = blocks? read8(gate, uart.device, 5u64);
-        transition {
+        let outcome: RecvOutcome = match {
             !is_ok(lsr) -> (RecvOutcome::Failed),
             (lsr & 1u64) != 0u64 -> blocks? read_one(gate, uart, bytes, count),
             _ -> blocks? maybe_rearm(gate, uart, count)
-        }
+        };
+        outcome
     }
 
     machine read_one(
@@ -281,7 +283,8 @@ public machine receive(
         terminates by count -> |nat|::Nat::IncreasingTo(16u64)
     {
         let b: u64 = blocks? read8(gate, uart.device, 0u64);
-        transition is_ok(b) {
+        let condition: bool8 = is_ok(b);
+        transition condition {
             true -> blocks? store_and_next(gate, uart, bytes, count, (b & 0xffu64) as u8),
             _ -> (RecvOutcome::Failed)
         }
@@ -313,11 +316,12 @@ public machine receive(
         blocks?
     {
         let lsr: u64 = blocks? read8(gate, uart.device, 5u64);
-        transition {
+        let outcome: RecvOutcome = match {
             !is_ok(lsr) -> (RecvOutcome::Failed),
             (lsr & 1u64) == 0u64 -> blocks? do_rearm(gate, uart, count),
             _ -> (RecvOutcome::Ok { count: count })
-        }
+        };
+        outcome
     }
 
     machine do_rearm(

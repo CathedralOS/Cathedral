@@ -26,7 +26,7 @@ public machine integer_sized(
     size: |integers|::IntegerSize
 ) -> |model|::Read {
     let tag: |model|::Read = |bytes|::opcode_slice(input, end, at);
-    transition tag.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Read = match tag.outcome == |model|::Outcome::Success {
         false -> tag,
         true ->
             match tag.value {
@@ -63,7 +63,8 @@ public machine integer_sized(
                         offset: at
                     }
             }
-    }
+    };
+    dispatch_result
 }
 
 public machine span(
@@ -72,12 +73,12 @@ public machine span(
     at: u64
 ) -> |model|::Read {
     let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
-    transition {
+    let dispatch_result: |model|::Read = match {
         tag.outcome != |model|::Outcome::Success -> tag,
         tag.value == 0x0d && tag.next <= end -> string_end(input, end, tag.next),
         tag.value == 0x11 || tag.value == 0x12 || tag.value == |opcodes|::OP_VarPackage as u64 -> {
             let package: |model|::Envelope = |bytes|::envelope_slice(input, end, tag.next);
-            transition {
+            match {
                 package.outcome != |model|::Outcome::Success -> |model|::Read {
                         outcome: package.outcome,
                         value: 0,
@@ -92,7 +93,7 @@ public machine span(
                     },
                 tag.value == |opcodes|::OP_VarPackage as u64 -> {
                     let count: |model|::Read = count_operand(input, package.end, package.body);
-                    transition count.outcome == |model|::Outcome::Success {
+                    match count.outcome == |model|::Outcome::Success {
                         true -> |model|::Read {
                                 outcome: count.outcome,
                                 value: 0,
@@ -111,7 +112,8 @@ public machine span(
             }
         },
         _ -> integer(input, end, at)
-    }
+    };
+    dispatch_result
 }
 
 // The package envelope bounds its contents. A NameString occupies a known
@@ -122,7 +124,7 @@ machine count_operand(
     at: u64
 ) -> |model|::Read {
     let first: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
-    transition {
+    let dispatch_result: |model|::Read = match {
         first.outcome != |model|::Outcome::Success -> first,
         |names|::lead_char(first.value) || first.value == 0x5c || first.value == 0x5e || first.value == 0x2e || first.value == 0x2f -> {
             let name: |model|::PathResult = |names|::namestring_slice(input, end, at);
@@ -142,7 +144,8 @@ machine count_operand(
             }
         },
         _ -> integer(input, end, at)
-    }
+    };
+    dispatch_result
 }
 
 machine string_end(
@@ -188,6 +191,7 @@ public machine buffer(
         _ -> (|model|::ValueRead { outcome: package.outcome, value: |model|::Value::Uninitialized, next: 0, offset: package.offset })
     }
 }
+
 machine buffer_size(
     input: @[u8],
     package: |model|::Envelope,
@@ -210,6 +214,7 @@ machine buffer_size(
         _ -> (|model|::ValueRead { outcome: size.outcome, value: |model|::Value::Uninitialized, next: 0, offset: size.offset })
     }
 }
+
 // A Create*Field source may be a scoped name or a bounded Buffer literal.
 public machine field_source(
     input: @[u8],
@@ -219,7 +224,7 @@ public machine field_source(
     scope: |model|::Path
 ) -> |model|::ValueRead {
     let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
-    transition {
+    let dispatch_result: |model|::ValueRead = match {
         tag.outcome != |model|::Outcome::Success ->
             |model|::ValueRead {
                 outcome: tag.outcome,
@@ -230,7 +235,7 @@ public machine field_source(
         tag.value == 0x11 -> buffer(input, end, tag.next, unit),
         _ -> {
             let name: |model|::PathResult = |names|::namestring_slice(input, end, at);
-            transition {
+            match {
                 name.outcome != |model|::Outcome::Success ->
                     |model|::ValueRead {
                         outcome: name.outcome,
@@ -254,5 +259,6 @@ public machine field_source(
                     }
             }
         }
-    }
+    };
+    dispatch_result
 }

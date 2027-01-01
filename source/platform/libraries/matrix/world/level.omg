@@ -31,28 +31,30 @@ public data World
     controller_incarnation: u64;
     // Surface allowance received from above, and whether frames are wanted.
     allowance: u64;
-    no_frames: bool;
+    no_frames: bool8;
     // Upstream names of surfaces retired since the last flush; each owes the
     // parent an ERASE under whatever epoch is current when it is taken.
     owed: [u64; 64];
-    owed_live: [bool; 64];
+    owed_live: [bool8; 64];
 }
+
 // A request from `slot` under `incarnation` names this occupant. A changed
 // incarnation on the same slot is a replacement whose predecessor is forgotten.
 public machine identify(
     world: @mutable World,
     slot: u64,
     incarnation: u64
-) -> bool {
+) -> bool8 {
     transition slot < world.slots {
         true -> occupant(world, slot, incarnation),
         _ -> (false)
     }
+
     machine occupant(
         world: @mutable World,
         slot: u64,
         incarnation: u64
-    ) -> bool
+    ) -> bool8
         requires slot < 5u64
     {
         let previous: u64 = world.children[slot].incarnation;
@@ -61,11 +63,12 @@ public machine identify(
             _ -> current(world, slot, incarnation)
         }
     }
+
     machine replaced(
         world: @mutable World,
         slot: u64,
         incarnation: u64
-    ) -> bool
+    ) -> bool8
         requires slot < 5u64
     {
         disconnected(world, slot);
@@ -73,28 +76,31 @@ public machine identify(
             _ -> current(world, slot, incarnation)
         }
     }
+
     machine current(
         world: @mutable World,
         slot: u64,
         incarnation: u64
-    ) -> bool
+    ) -> bool8
         requires slot < 5u64
     {
         world.children[slot].incarnation = incarnation;
         true
     }
 }
+
 public machine binding_matches(
     world: @World,
     slot: u64,
     incarnation: u64,
     epoch: u64
-) -> bool {
-    transition slot < 5u64 {
+) -> bool8 {
+    let outcome: bool8 = match slot < 5u64 {
         true ->
             (world.children[slot].incarnation == incarnation && |geometry|::valid_grant(world.children[slot].grant) && world.children[slot].grant.epoch == epoch),
         _ -> (false)
-    }
+    };
+    outcome
 }
 
 // Adopt a parent grant. Any change ends every producer grant; a new epoch
@@ -105,26 +111,29 @@ public machine inherit(
     grant: |geometry|::Grant
 ) {
     let accepted: |geometry|::Grant = accept(grant);
-    transition |geometry|::same_grant(world.parent, accepted) {
+    let condition: bool8 = |geometry|::same_grant(world.parent, accepted);
+    transition condition {
         true -> done(),
         _ -> changed(world, accepted)
     }
+
     machine changed(
         world: @mutable World,
         accepted: |geometry|::Grant
     ) {
         |producer|::revoke_all(world);
         world.authority = (world.authority +% 1u64);
-        let replaced: bool = world.parent.epoch != accepted.epoch;
+        let replaced: bool8 = world.parent.epoch != accepted.epoch;
         transition replaced {
             true -> rebound(world, accepted, replaced),
             _ -> kept(world, accepted, replaced)
         }
     }
+
     machine rebound(
         world: @mutable World,
         accepted: |geometry|::Grant,
-        replaced: bool
+        replaced: bool8
     ) {
         let empty: |input_main|::Input;
         world.input = empty;
@@ -134,20 +143,23 @@ public machine inherit(
             _ -> kept(world, accepted, replaced)
         }
     }
+
     machine kept(
         world: @mutable World,
         accepted: |geometry|::Grant,
-        replaced: bool
+        replaced: bool8
     ) {
-        transition |geometry|::valid_grant(world.parent) && (replaced || !|geometry|::valid_grant(accepted)) {
+        let condition: bool8 = |geometry|::valid_grant(world.parent) && (replaced || !|geometry|::valid_grant(accepted));
+        transition condition {
             true -> unplaced(world, accepted, replaced, 0u64),
             _ -> adopted(world, accepted, replaced)
         }
     }
+
     machine unplaced(
         world: @mutable World,
         accepted: |geometry|::Grant,
-        replaced: bool,
+        replaced: bool8,
         index: u64
     )
         requires index <= 5u64
@@ -158,10 +170,11 @@ public machine inherit(
             _ -> adopted(world, accepted, replaced)
         }
     }
+
     machine unplace(
         world: @mutable World,
         accepted: |geometry|::Grant,
-        replaced: bool,
+        replaced: bool8,
         index: u64
     )
         requires index < 5u64
@@ -174,26 +187,30 @@ public machine inherit(
             _ -> unplaced(world, accepted, replaced, index + 1u64)
         }
     }
+
     machine adopted(
         world: @mutable World,
         accepted: |geometry|::Grant,
-        replaced: bool
+        replaced: bool8
     ) {
         world.parent = accepted;
         refresh_all(world, replaced, 0u64);
     }
 }
+
 machine accept(
     grant: |geometry|::Grant
 ) -> |geometry|::Grant {
-    transition |geometry|::valid_grant(grant) {
+    let outcome: |geometry|::Grant = match |geometry|::valid_grant(grant) {
         true -> (grant),
         _ -> (|geometry|::no_grant())
-    }
+    };
+    outcome
 }
+
 machine refresh_all(
     world: @mutable World,
-    force: bool,
+    force: bool8,
     index: u64
 )
     requires index <= 5u64
@@ -203,9 +220,10 @@ machine refresh_all(
         true -> refreshed(world, force, index),
         _ -> done()
     }
+
     machine refreshed(
         world: @mutable World,
-        force: bool,
+        force: bool8,
         index: u64
     )
         requires index < 5u64
@@ -214,14 +232,16 @@ machine refresh_all(
         let previous: |geometry|::Grant = world.children[index].grant;
         |children|::refresh(@mutable world.children[index], world.parent, force);
         |demand|::refresh_child(world, index);
-        transition |geometry|::same_grant(world.children[index].grant, previous) {
+        let condition: bool8 = |geometry|::same_grant(world.children[index].grant, previous);
+        transition condition {
             true -> refresh_all(world, force, index + 1u64),
             _ -> forgotten(world, force, index)
         }
     }
+
     machine forgotten(
         world: @mutable World,
-        force: bool,
+        force: bool8,
         index: u64
     )
         requires index < 5u64
@@ -234,6 +254,7 @@ machine refresh_all(
         }
     }
 }
+
 // Placement within already supplied authority: keys may only narrow the parent's.
 // A changed grant ends the slot's producer grant with its routes and surfaces.
 public machine place(
@@ -242,10 +263,12 @@ public machine place(
     rect: |geometry|::Rect,
     keys: u64
 ) -> u64 {
-    transition |geometry|::valid_grant(world.parent) && |geometry|::valid_rect(rect) && (keys & ~world.parent.keys) == 0u64 && slot < world.slots {
+    let condition: bool8 = |geometry|::valid_grant(world.parent) && |geometry|::valid_rect(rect) && (keys & ~world.parent.keys) == 0u64 && slot < world.slots;
+    transition condition {
         true -> placing(world, slot, rect, keys),
         _ -> (|main|::DENIED)
     }
+
     machine placing(
         world: @mutable World,
         slot: u64,
@@ -260,11 +283,13 @@ public machine place(
         world.children[slot].keys = keys;
         |children|::refresh(@mutable world.children[slot], world.parent, false);
         |demand|::refresh_child(world, slot);
-        transition |geometry|::same_grant(world.children[slot].grant, previous) {
+        let condition: bool8 = |geometry|::same_grant(world.children[slot].grant, previous);
+        transition condition {
             true -> (0u64),
             _ -> forgotten(world, slot)
         }
     }
+
     machine forgotten(
         world: @mutable World,
         slot: u64
@@ -277,6 +302,7 @@ public machine place(
         0u64
     }
 }
+
 public machine revoke(
     world: @mutable World,
     slot: u64
@@ -285,6 +311,7 @@ public machine revoke(
         true -> revoking(world, slot),
         _ -> (|main|::DENIED)
     }
+
     machine revoking(
         world: @mutable World,
         slot: u64
@@ -302,6 +329,7 @@ public machine revoke(
         0u64
     }
 }
+
 // A revoked controller loses its authority with its view.
 machine release_controller(
     world: @mutable World,
@@ -313,6 +341,7 @@ machine release_controller(
         true -> released(world),
         _ -> done()
     }
+
     machine released(
         world: @mutable World
     ) {
@@ -320,6 +349,7 @@ machine release_controller(
         world.controller_incarnation = 0u64;
     }
 }
+
 // The occupant left: its grant, queued input, incarnation and capacity limits are gone.
 public machine disconnected(
     world: @mutable World,
@@ -332,17 +362,19 @@ public machine disconnected(
     world.children[slot].input_limited = false;
     world.children[slot].locked = false;
 }
+
 // Coalesced wake hint; clients re-read only their local view and events.
 public machine take_notification(
     world: @mutable World,
     slot: u64
-) -> bool
+) -> bool8
     requires slot <= 4u64
 {
-    let pending: bool = world.children[slot].notify;
+    let pending: bool8 = world.children[slot].notify;
     world.children[slot].notify = false;
     pending
 }
+
 public machine notify(
     world: @mutable World,
     slot: u64
@@ -351,6 +383,7 @@ public machine notify(
 {
     world.children[slot].notify = true;
 }
+
 // The topmost visible child under (x, y): higher surface ranks stack above
 // lower ones, and among equals the later slot. Returns slot plus one, or zero.
 public machine hit_pointer(
@@ -361,6 +394,7 @@ public machine hit_pointer(
     transition {
         _ -> scan(world, x, y, 0u64, 0u64, 0u64)
     }
+
     machine scan(
         world: @World,
         x: u64,
@@ -377,6 +411,7 @@ public machine hit_pointer(
             _ -> (best)
         }
     }
+
     machine tested(
         world: @World,
         x: u64,
@@ -388,20 +423,23 @@ public machine hit_pointer(
         requires index < 5u64
         terminates by index -> |nat|::Nat::IncreasingTo(5u64)
     {
-        transition contains (@world.children[index], x, y) && (best == 0u64 || (world.children[index].surface_base as - |children|::SurfaceCount) >= best_base) {
+        let condition: bool8 = contains (@world.children[index], x, y) && (best == 0u64 || (world.children[index].surface_base as - |children|::SurfaceCount) >= best_base);
+        transition condition {
             true -> scan(world, x, y, index + 1u64, index + 1u64, (world.children[index].surface_base as - |children|::SurfaceCount)),
             _ -> scan(world, x, y, index + 1u64, best, best_base)
         }
     }
 }
+
 machine contains(
     child: @|children|::Child,
     x: u64,
     y: u64
-) -> bool {
+) -> bool8 {
     child.placed && !child.hidden && !child.locked && |geometry|::valid_grant(child.grant) && x >= child.rect.x && y >= child.rect.y && x - child.rect.x < child.grant.width
         && y - child.rect.y < child.grant.height
 }
+
 // Interrupt one routed stream everywhere it was delivered.
 public machine cancel_stream(
     world: @mutable World,
@@ -413,6 +451,7 @@ public machine cancel_stream(
     cancel_in_children(world, index, id, 0u64);
     |input_main|::cancel(@mutable world.input.streams[index]);
 }
+
 machine cancel_in_children(
     world: @mutable World,
     index: u64,
@@ -426,6 +465,7 @@ machine cancel_in_children(
         true -> cancelled(world, index, id, slot),
         _ -> done()
     }
+
     machine cancelled(
         world: @mutable World,
         index: u64,
@@ -441,6 +481,7 @@ machine cancel_in_children(
         }
     }
 }
+
 // The whole upstream binding was interrupted: every live stream, preserving
 // local selections and retirements in progress.
 public machine cancel_streams(
@@ -450,6 +491,7 @@ public machine cancel_streams(
         _ -> cancelling(world, 0u64)
     }
 }
+
 machine cancelling(
     world: @mutable World,
     index: u64
@@ -461,6 +503,7 @@ machine cancelling(
         true -> checked(world, index),
         _ -> done()
     }
+
     machine checked(
         world: @mutable World,
         index: u64
@@ -468,11 +511,13 @@ machine cancelling(
         requires index < 4u64
         terminates by index -> |nat|::Nat::IncreasingTo(4u64)
     {
-        transition |names|::valid(world.input.streams[index].id) && !world.input.streams[index].retiring {
+        let condition: bool8 = |names|::valid(world.input.streams[index].id) && !world.input.streams[index].retiring;
+        transition condition {
             true -> cancelled(world, index),
             _ -> cancelling(world, index + 1u64)
         }
     }
+
     machine cancelled(
         world: @mutable World,
         index: u64
@@ -486,6 +531,7 @@ machine cancelling(
         }
     }
 }
+
 // Move a group's keyboard selection. The old target's queued keys are cancelled
 // and keys held at the switch are suppressed until released. Locked children
 // cannot be focused.
@@ -501,6 +547,7 @@ public machine select_group(
         true -> done(),
         _ -> switching(world, group, effective, 0u64)
     }
+
     machine target_if_unlocked(
         world: @World,
         target: u64
@@ -510,6 +557,7 @@ public machine select_group(
             _ -> (target)
         }
     }
+
     machine check_unlocked(
         world: @World,
         slot: u64
@@ -521,6 +569,7 @@ public machine select_group(
             _ -> (slot + 1u64)
         }
     }
+
     machine switching(
         world: @mutable World,
         group: u64,
@@ -535,6 +584,7 @@ public machine select_group(
             _ -> selected(world, group, target)
         }
     }
+
     machine checked(
         world: @mutable World,
         group: u64,
@@ -544,11 +594,13 @@ public machine select_group(
         requires index < 4u64 && group <= 3u64
         terminates by index -> |nat|::Nat::IncreasingTo(4u64)
     {
-        transition |names|::valid(world.input.streams[index].id) && !world.input.streams[index].retiring && world.input.streams[index].group == group {
+        let condition: bool8 = |names|::valid(world.input.streams[index].id) && !world.input.streams[index].retiring && world.input.streams[index].group == group;
+        transition condition {
             true -> interrupted(world, group, target, index),
             _ -> switching(world, group, target, index + 1u64)
         }
     }
+
     machine interrupted(
         world: @mutable World,
         group: u64,
@@ -564,6 +616,7 @@ public machine select_group(
             _ -> suppressed(world, group, target, index)
         }
     }
+
     machine keys_cancelled(
         world: @mutable World,
         group: u64,
@@ -580,6 +633,7 @@ public machine select_group(
             _ -> suppressed(world, group, target, index)
         }
     }
+
     machine suppressed(
         world: @mutable World,
         group: u64,
@@ -594,6 +648,7 @@ public machine select_group(
             _ -> switching(world, group, target, index + 1u64)
         }
     }
+
     machine selected(
         world: @mutable World,
         group: u64,
@@ -604,5 +659,6 @@ public machine select_group(
         world.input.groups[group].focus = target;
     }
 }
+
 machine done() {
 }

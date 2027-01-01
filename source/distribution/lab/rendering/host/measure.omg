@@ -8,9 +8,9 @@ use {omega}/language/core/memory/run.omg;
 use {rendering}/error.omg as err;
 use {rendering}/pixels.omg;
 use {rendering}/scene.omg;
-use {system}/time.omg;
-use {system}/time_host.omg;
-use {system}/virtual_memory.omg as vm;
+use {system}/time/time.omg;
+use {system}/time/time_host.omg;
+use {system}/virtual_memory/virtual_memory.omg as vm;
 
 public domain<T> T::PagePlacement;
 
@@ -32,14 +32,14 @@ public data Cost [copy] {
 }
 
 public data SampleOutcome [copy] {
-    ok: bool;
+    ok: bool8;
     cost: Cost;
     elapsed_us: u64;
-    verified: bool;
+    verified: bool8;
 }
 
 public data MeasureOutcome [copy] {
-    ok: bool;
+    ok: bool8;
     cost: Cost;
     median_us: u64;
 }
@@ -86,7 +86,7 @@ machine sat_add(
 // arithmetic so bounds are proved without symbolic div/mul inversion.
 machine logical_length(
     payload: u64,
-    pages: bool
+    pages: bool8
 ) -> u64
     requires payload <= 0x4000_0000u64
     ensures result >= payload && result <= 1073745920u64
@@ -96,6 +96,7 @@ machine logical_length(
         true -> round_4k(payload),
         _ -> payload
     }
+
     machine round_4k(
         n: u64
     ) -> u64
@@ -108,6 +109,7 @@ machine logical_length(
             true -> n,
             _ -> check_rem(n, rem)
         }
+
         machine check_rem(
             n: u64,
             rem: u64
@@ -121,6 +123,7 @@ machine logical_length(
                 _ -> n
             }
         }
+
         machine bump(
             n: u64,
             rem: u64
@@ -137,7 +140,7 @@ machine logical_length(
 machine alloc_run(
     cost: @mutable Cost,
     payload: u64,
-    pages: bool
+    pages: bool8
 ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
     requires payload >= 1u64 && payload <= 0x4000_0000u64
     ensures result.count >= payload
@@ -150,10 +153,11 @@ machine alloc_run(
     cost.padding = sat_add(cost.padding, length - payload);
     cost.zeroed = sat_add(cost.zeroed, length);
     cost.allocations = sat_add(cost.allocations, 1u64);
-    transition |vm|::VirtualMemoryHost::try_allocate(length) {
+    let outcome: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = match |vm|::VirtualMemoryHost::try_allocate(length) {
         |vm|::VirtualMemoryResult::Ok { extent as storage } -> check_len(move storage, payload),
         |vm|::VirtualMemoryResult::Failed { code as _ } -> fail_alloc(payload)
-    }
+    };
+    outcome
 
     machine check_len(
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
@@ -239,10 +243,10 @@ machine copy_slice_range(
         terminates by rem -> |nat|::Nat::Descending
         reaches none
     {
-        transition rem > 0u64 {
+        match rem > 0u64 {
             true -> step(src, s, dst, d, rem),
             _ -> {}
-        }
+        };
     }
 
     machine step(
@@ -330,10 +334,11 @@ public machine run_sample(
         crashes? Trap
         crashes? Abort
     {
-        transition |scene|::resolve(@nodes[0..count], width, height) {
+        let outcome: SampleOutcome = match |scene|::resolve(@nodes[0..count], width, height) {
             |scene|::PlanResult::Ok { plan } -> check_frame_bytes(width, height, depth, strategy, start, cost, nodes, plan),
             _ -> (SampleOutcome { ok: false, cost: $cost, elapsed_us: 0u64, verified: false })
-        }
+        };
+        outcome
     }
 
     machine check_frame_bytes(
@@ -398,17 +403,18 @@ machine draw_direct_slice(
     depth: u64,
     bytes: u64,
     cost: @mutable Cost
-) -> bool
+) -> bool8
     requires bytes <= target_bytes.length
     reaches none
 {
-    match |pixels|::direct(target_bytes, width, height, depth, false, 0u64) {
+    let outcome: bool8 = match |pixels|::direct(target_bytes, width, height, depth, false, 0u64) {
         |err|::U64Result::Ok { value } -> {
             cost.rendered = value;
             true
         },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine verify_slice(
@@ -416,7 +422,7 @@ machine verify_slice(
     width: u64,
     height: u64,
     bytes: u64
-) -> bool
+) -> bool8
     requires bytes <= ro.length
     reaches none
 {
@@ -438,10 +444,10 @@ machine run_rows(
 {
     mutable target: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
     let target_bytes: @mutable [u8] = |run|::Run::as_mut_slice(@mutable target);
-    let ok: bool = draw_direct_slice(target_bytes, width, height, depth, bytes, cost);
+    let ok: bool8 = draw_direct_slice(target_bytes, width, height, depth, bytes, cost);
     let us: u64 = elapsed_micros(start);
     let ro: @[u8] = |run|::Run::as_slice(@target);
-    let verified: bool = ok && verify_slice(ro, width, height, bytes);
+    let verified: bool8 = ok && verify_slice(ro, width, height, bytes);
     free_run(move target);
     SampleOutcome { ok: ok, cost: $cost, elapsed_us: us, verified: verified }
 }
@@ -469,7 +475,7 @@ machine render_leaf_run(
     rect: |scene|::Rect,
     sz: u64,
     stride: u64,
-    pages: bool
+    pages: bool8
 ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
     requires sz >= 4u64 && sz <= 67108864u64
     ensures result.count >= sz
@@ -500,17 +506,18 @@ machine compose_into(
     dst: @mutable [u8],
     bytes: u64,
     cost: @mutable Cost
-) -> bool
+) -> bool8
     requires sz0 <= s0.length && sz1 <= s1.length && sz2 <= s2.length && sz3 <= s3.length && bytes <= dst.length
     reaches none
 {
-    match |pixels|::compose(plan, s0, st0, s1, st1, s2, st2, s3, st3, dst) {
+    let outcome: bool8 = match |pixels|::compose(plan, s0, st0, s1, st1, s2, st2, s3, st3, dst) {
         |err|::U64Result::Ok { value } -> {
             cost.copied = sat_add(cost.copied, value);
             true
         },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine run_leaves(
@@ -518,8 +525,8 @@ machine run_leaves(
     height: u64,
     depth: u64,
     bytes: u64,
-    pages: bool,
-    copy_tree: bool,
+    pages: bool8,
+    copy_tree: bool8,
     start: |time|::Instant,
     cost: @mutable Cost,
     nodes: @[|scene|::Node; 12],
@@ -585,8 +592,8 @@ machine alloc_leaves_and_compose(
     height: u64,
     depth: u64,
     bytes: u64,
-    pages: bool,
-    copy_tree: bool,
+    pages: bool8,
+    copy_tree: bool8,
     start: |time|::Instant,
     cost: @mutable Cost,
     r0: |scene|::Rect,
@@ -667,8 +674,8 @@ machine compose_on_target(
     height: u64,
     depth: u64,
     bytes: u64,
-    pages: bool,
-    copy_tree: bool,
+    pages: bool8,
+    copy_tree: bool8,
     start: |time|::Instant,
     cost: @mutable Cost,
     plan: @|scene|::Plan,
@@ -703,7 +710,7 @@ machine compose_on_target(
 {
     mutable target: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, pages);
     let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable target);
-    let ok: bool = compose_into(plan, s0, sz0, st0, s1, sz1, st1, s2, sz2, st2, s3, sz3, st3, dst, bytes, cost);
+    let ok: bool8 = compose_into(plan, s0, sz0, st0, s1, sz1, st1, s2, sz2, st2, s3, sz3, st3, dst, bytes, cost);
     let extra_copies: u64 = match copy_tree {
         true -> depth - 1u64,
         _ -> 0u64
@@ -724,7 +731,7 @@ machine anc_chain_7(
     bytes: u64,
     start: |time|::Instant,
     cost: @mutable Cost,
-    ok: bool
+    ok: bool8
 ) -> SampleOutcome
     requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
     reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -735,6 +742,7 @@ machine anc_chain_7(
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_7(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
     }
+
     machine step_7(
         rem: u64,
         prev: @[u8],
@@ -743,7 +751,7 @@ machine anc_chain_7(
         bytes: u64,
         start: |time|::Instant,
         cost: @mutable Cost,
-        ok: bool
+        ok: bool8
     ) -> SampleOutcome
         requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -769,7 +777,7 @@ machine anc_chain_6(
     bytes: u64,
     start: |time|::Instant,
     cost: @mutable Cost,
-    ok: bool
+    ok: bool8
 ) -> SampleOutcome
     requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
     reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -780,6 +788,7 @@ machine anc_chain_6(
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_6(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
     }
+
     machine step_6(
         rem: u64,
         prev: @[u8],
@@ -788,7 +797,7 @@ machine anc_chain_6(
         bytes: u64,
         start: |time|::Instant,
         cost: @mutable Cost,
-        ok: bool
+        ok: bool8
     ) -> SampleOutcome
         requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -814,7 +823,7 @@ machine anc_chain_5(
     bytes: u64,
     start: |time|::Instant,
     cost: @mutable Cost,
-    ok: bool
+    ok: bool8
 ) -> SampleOutcome
     requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
     reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -825,6 +834,7 @@ machine anc_chain_5(
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_5(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
     }
+
     machine step_5(
         rem: u64,
         prev: @[u8],
@@ -833,7 +843,7 @@ machine anc_chain_5(
         bytes: u64,
         start: |time|::Instant,
         cost: @mutable Cost,
-        ok: bool
+        ok: bool8
     ) -> SampleOutcome
         requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -859,7 +869,7 @@ machine anc_chain_4(
     bytes: u64,
     start: |time|::Instant,
     cost: @mutable Cost,
-    ok: bool
+    ok: bool8
 ) -> SampleOutcome
     requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
     reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -870,6 +880,7 @@ machine anc_chain_4(
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_4(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
     }
+
     machine step_4(
         rem: u64,
         prev: @[u8],
@@ -878,7 +889,7 @@ machine anc_chain_4(
         bytes: u64,
         start: |time|::Instant,
         cost: @mutable Cost,
-        ok: bool
+        ok: bool8
     ) -> SampleOutcome
         requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -904,7 +915,7 @@ machine anc_chain_3(
     bytes: u64,
     start: |time|::Instant,
     cost: @mutable Cost,
-    ok: bool
+    ok: bool8
 ) -> SampleOutcome
     requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
     reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -915,6 +926,7 @@ machine anc_chain_3(
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_3(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
     }
+
     machine step_3(
         rem: u64,
         prev: @[u8],
@@ -923,7 +935,7 @@ machine anc_chain_3(
         bytes: u64,
         start: |time|::Instant,
         cost: @mutable Cost,
-        ok: bool
+        ok: bool8
     ) -> SampleOutcome
         requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -949,7 +961,7 @@ machine anc_chain_2(
     bytes: u64,
     start: |time|::Instant,
     cost: @mutable Cost,
-    ok: bool
+    ok: bool8
 ) -> SampleOutcome
     requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
     reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -960,6 +972,7 @@ machine anc_chain_2(
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_2(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
     }
+
     machine step_2(
         rem: u64,
         prev: @[u8],
@@ -968,7 +981,7 @@ machine anc_chain_2(
         bytes: u64,
         start: |time|::Instant,
         cost: @mutable Cost,
-        ok: bool
+        ok: bool8
     ) -> SampleOutcome
         requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -994,7 +1007,7 @@ machine anc_chain_1(
     bytes: u64,
     start: |time|::Instant,
     cost: @mutable Cost,
-    ok: bool
+    ok: bool8
 ) -> SampleOutcome
     requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
     reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -1005,6 +1018,7 @@ machine anc_chain_1(
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_1(prev, width, height, bytes, start, cost, ok)
     }
+
     machine step_1(
         prev: @[u8],
         width: u64,
@@ -1012,7 +1026,7 @@ machine anc_chain_1(
         bytes: u64,
         start: |time|::Instant,
         cost: @mutable Cost,
-        ok: bool
+        ok: bool8
     ) -> SampleOutcome
         requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -1037,13 +1051,13 @@ machine finish_timing(
     bytes: u64,
     start: |time|::Instant,
     cost: @mutable Cost,
-    ok: bool
+    ok: bool8
 ) -> SampleOutcome
     requires bytes >= 16u64 && bytes <= final_bytes.length
     reaches |time_host|::TimeHost
 {
     let us: u64 = elapsed_micros(start);
-    let verified: bool = ok && verify_slice(final_bytes, width, height, bytes);
+    let verified: bool8 = ok && verify_slice(final_bytes, width, height, bytes);
     SampleOutcome { ok: ok, cost: $cost, elapsed_us: us, verified: verified }
 }
 
@@ -1095,7 +1109,7 @@ public machine measure(
 {
     mutable times: [u64; 5];
     mutable last_cost: Cost = cost_zero();
-    let ok: bool = sample_loop(width, height, depth, strategy, @mutable times, @mutable last_cost, 0u64);
+    let ok: bool8 = sample_loop(width, height, depth, strategy, @mutable times, @mutable last_cost, 0u64);
     sort5(@mutable times);
     MeasureOutcome { ok: ok, cost: last_cost, median_us: times[2u64] }
 
@@ -1107,7 +1121,7 @@ public machine measure(
         times: @mutable [u64; 5],
         last_cost: @mutable Cost,
         sample_index: u64
-    ) -> bool
+    ) -> bool8
         requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && sample_index <= 5u64
         terminates by 5u64 - sample_index -> |nat|::Nat::Descending
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
@@ -1118,6 +1132,7 @@ public machine measure(
             true -> step(width, height, depth, strategy, times, last_cost, sample_index),
             _ -> true
         }
+
         machine step(
             width: u64,
             height: u64,
@@ -1126,7 +1141,7 @@ public machine measure(
             times: @mutable [u64; 5],
             last_cost: @mutable Cost,
             sample_index: u64
-        ) -> bool
+        ) -> bool8
             requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && sample_index < 5u64
             terminates by 5u64 - sample_index -> |nat|::Nat::Descending
             reaches |vm|::OsPageMemory, |time_host|::TimeHost

@@ -21,6 +21,7 @@ public machine next(
         |time|::Tick::Failed { code } -> failed(code)
     }
 }
+
 machine poll(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -33,15 +34,17 @@ machine poll(
 {
     blocks? |control|::poll(gate, context, state, now);
     let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, context.services.wake, now, 1u64);
-    transition {
+    let outcome: |operations|::Completion = match {
         // The app yields between bounded batches for owner control. Already
         // queued input must resume even if its coalesced bell was consumed.
         hint == |kernel|::NOTIFY_SIGNALED || (hint == |kernel|::NOTIFY_TIMED_OUT && state.more) ->
             (|operations|::Completion { transport_status: 0u64, reply: |operations|::Reply::Wake }),
         hint == |kernel|::NOTIFY_TIMED_OUT -> blocks? park(gate, context, state, |time|::after(now, 300u64)),
         _ -> failed(hint)
-    }
+    };
+    outcome
 }
+
 machine park(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -60,6 +63,7 @@ machine park(
         _ -> blocks? wait(gate, context, state, interests, 1u64, deadline)
     }
 }
+
 machine wait_with_owner_interests(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -75,10 +79,12 @@ machine wait_with_owner_interests(
     combined_wait_interests[2] = 2u64;
     combined_wait_interests[3] = context.owner.peer.bell.wait;
     combined_wait_interests[5] = context.owner.peer.receiver;
-    transition {
+    let outcome: |operations|::Completion = match {
         _ -> (blocks? wait(gate, context, state, combined_wait_interests, 3u64, deadline))
-    }
+    };
+    outcome
 }
+
 machine wait(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -93,11 +99,13 @@ machine wait(
     terminates?
 {
     let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, count, deadline);
-    transition status < count || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
+    let outcome: |operations|::Completion = match status < count || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
         true -> (blocks? next(gate, context, state)),
         _ -> blocks? interrupted(gate, context, state, status)
-    }
+    };
+    outcome
 }
+
 machine interrupted(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -112,6 +120,7 @@ machine interrupted(
         true -> blocks? detach(gate, context, state),
         _ -> failed(code)
     }
+
     machine detach(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
@@ -122,11 +131,13 @@ machine interrupted(
         terminates?
     {
         blocks? |server_main|::close(gate, @mutable context.owner);
-        transition {
+        let outcome: |operations|::Completion = match {
             _ -> (blocks? next(gate, context, state))
-        }
+        };
+        outcome
     }
 }
+
 machine failed(
     code: u64
 ) -> |operations|::Completion {

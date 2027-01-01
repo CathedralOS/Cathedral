@@ -25,9 +25,10 @@ use owner_launch/owner_launch.omg;
 
 public machine owner_word(
     op: u64
-) -> bool {
+) -> bool8 {
     |matrix|::is_stored_run(op) || op == |matrix|::LAUNCH_IMPORTS
 }
+
 public machine owner(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -38,11 +39,13 @@ public machine owner(
     blocks?
     terminates?
 {
-    transition {
+    let outcome: u64 = match {
         |matrix|::is_stored_run(frame.payload[0]) && context.launch.phase != 0u64 -> blocks? reply(gate, context, error(|kernel|::BUSY)),
         frame.payload[1] < 5u64 -> blocks? slotted(gate, context, now, frame, frame.payload[1]),
         _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
-    }
+    };
+    outcome
+
     machine slotted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -55,14 +58,16 @@ public machine owner(
         blocks?
         terminates?
     {
-        transition {
+        let outcome: u64 = match {
             frame.payload[0] == |matrix|::LAUNCH_IMPORTS && |geometry|::zeros_from(@frame.payload, 3u64) ->
                 blocks? imported(gate, context, slot, frame.payload[2]),
             frame.payload[0] == |matrix|::RUN_OBJECT_UNBOUND && frame.payload[3] != 0u64 -> blocks? reply(gate, context, error(|kernel|::DENIED)),
             |matrix|::is_stored_run(frame.payload[0]) -> blocks? running(gate, context, now, slot, frame),
             _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
-        }
+        };
+        outcome
     }
+
     // The services a later launch into this slot is offered; callers may only
     // withhold from them.
     machine imported(
@@ -81,6 +86,7 @@ public machine owner(
         context.policies[slot].imports_set = true;
         blocks? reply(gate, context, ok())
     }
+
     // [RUN_OBJECT, slot, object, scope, argument, channels, descendants, cpu]
     machine running(
         gate: @|kernel|::Gate,
@@ -95,12 +101,14 @@ public machine owner(
         terminates?
     {
         let status: u64 = |owner_launch|::begin(gate, context, slot, frame);
-        transition status == 0u64 {
+        let outcome: u64 = match status == 0u64 {
             true -> (0u64),
             _ -> blocks? reply(gate, context, error(status))
-        }
+        };
+        outcome
     }
 }
+
 // Admit a child from a sealed image this matrix holds: resolve its
 // declaration, fit it to the allowances with the stock resource policy (an
 // app in a desktop takes the desktop's share), reserve it, admit it, and
@@ -123,8 +131,8 @@ public machine admit_image(
     reader_pages: u64,
     frames: u64,
     offered: u64,
-    desktop_app: bool,
-    bound: bool
+    desktop_app: bool8,
+    bound: bool8
 ) -> u64
     reaches none
     requires slot <= 4u64
@@ -133,8 +141,9 @@ public machine admit_image(
 {
     context.last_granted = 0u64;
     context.allotted_surfaces = 0u64;
-    transition !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64 && descendants < 64u64
-            && image != 0u64 && !(context.launch.phase != 0u64 && |bounds|::child_slot(context.launch.slot) == slot) {
+    let condition: bool8 = !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64 && descendants < 64u64
+        && image != 0u64 && !(context.launch.phase != 0u64 && |bounds|::child_slot(context.launch.slot) == slot);
+    transition condition {
         true ->
             blocks? declared(
                 gate,
@@ -157,6 +166,7 @@ public machine admit_image(
             ),
         _ -> (|kernel|::BUSY)
     }
+
     machine declared(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -173,8 +183,8 @@ public machine admit_image(
         reader_pages: u64,
         frames: u64,
         offered: u64,
-        desktop_app: bool,
-        bound: bool
+        desktop_app: bool8,
+        bound: bool8
     ) -> u64
         reaches none
         requires slot <= 4u64
@@ -188,11 +198,13 @@ public machine admit_image(
             descendants: descendants
         };
         let plan: |admission|::Plan = blocks? |resources|::prepare(gate, image, length, offered, capacity, frames, desktop_app);
-        transition plan.status == 0u64 {
+        let outcome: u64 = match plan.status == 0u64 {
             true -> blocks? funded(gate, context, now, slot, subtree, argument, cpu, image, plan, bound),
             _ -> (failed_stage(gate, slot, plan.stage, plan.status))
-        }
+        };
+        outcome
     }
+
     machine funded(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -203,7 +215,7 @@ public machine admit_image(
         cpu: u64,
         image: u64,
         plan: |admission|::Plan,
-        bound: bool
+        bound: bool8
     ) -> u64
         reaches none
         requires slot <= 4u64
@@ -211,12 +223,14 @@ public machine admit_image(
         terminates?
     {
         let status: u64 = blocks? |funding|::ensure(gate, context, now, |resources|::needed(plan));
-        transition status == 0u64 {
+        let outcome: u64 = match status == 0u64 {
             true -> blocks? admit_plan(gate, context, now, slot, subtree, argument, cpu, image, plan, bound, false),
             _ -> (failed_stage(gate, slot, 7u64, status))
-        }
+        };
+        outcome
     }
 }
+
 // The caller retained the image and obtained funding. Install the plan only at
 // admission, so intervening owner work cannot overwrite its resource choices.
 public machine admit_plan(
@@ -229,8 +243,8 @@ public machine admit_plan(
     cpu: u64,
     image: u64,
     plan: |admission|::Plan,
-    bound: bool,
-    deferred: bool
+    bound: bool8,
+    deferred: bool8
 ) -> u64
     reaches none
     requires slot <= 4u64
@@ -242,6 +256,7 @@ public machine admit_plan(
         true -> blocks? prepared(gate, context, now, slot, subtree, argument, cpu, image, plan, bound, deferred),
         _ -> (|kernel|::DENIED)
     }
+
     machine prepared(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -252,8 +267,8 @@ public machine admit_plan(
         cpu: u64,
         image: u64,
         plan: |admission|::Plan,
-        bound: bool,
-        deferred: bool
+        bound: bool8,
+        deferred: bool8
     ) -> u64
         reaches none
         requires slot <= 4u64
@@ -284,6 +299,7 @@ public machine admit_plan(
             deferred
         )
     }
+
     machine imaging(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -299,8 +315,8 @@ public machine admit_plan(
         channels: u64,
         descendants: u64,
         frames: u64,
-        bound: bool,
-        deferred: bool
+        bound: bool8,
+        deferred: bool8
     ) -> u64
         reaches none
         requires slot <= 4u64
@@ -309,7 +325,7 @@ public machine admit_plan(
     {
         let executable: u64 = |task_main|::image_from_object(gate, image, 0u64);
         context.funding[slot] = |resources_funding|::policy([private_pages, reader_pages, channels, descendants, frames]);
-        transition executable < |kernel|::ERROR_BASE {
+        let outcome: u64 = match executable < |kernel|::ERROR_BASE {
             true ->
                 blocks? reserved(
                     gate,
@@ -326,8 +342,10 @@ public machine admit_plan(
                     deferred
                 ),
             _ -> (failed_stage(gate, slot, 3u64, executable))
-        }
+        };
+        outcome
     }
+
     // A reservation consumes the image grant; a refused one leaves it to release.
     machine reserved(
         gate: @|kernel|::Gate,
@@ -340,19 +358,21 @@ public machine admit_plan(
         found: |admission|::Plan,
         executable: u64,
         launch: u64,
-        bound: bool,
-        deferred: bool
+        bound: bool8,
+        deferred: bool8
     ) -> u64
         reaches none
         requires slot <= 4u64
         blocks?
         terminates?
     {
-        transition launch < |kernel|::ERROR_BASE {
+        let outcome: u64 = match launch < |kernel|::ERROR_BASE {
             true -> blocks? admitting(gate, context, now, slot, subtree, argument, cpu, found, launch, bound, deferred),
             _ -> (unreserved(gate, slot, executable, launch))
-        }
+        };
+        outcome
     }
+
     machine unreserved(
         gate: @|kernel|::Gate,
         slot: u64,
@@ -365,6 +385,7 @@ public machine admit_plan(
         let ignored: u64 = |task_main|::image_release(gate, executable);
         failed_stage(gate, slot, 4u64, status)
     }
+
     // The kernel keeps its own reference to the code once it is reserved.
     machine admitting(
         gate: @|kernel|::Gate,
@@ -376,8 +397,8 @@ public machine admit_plan(
         cpu: u64,
         found: |admission|::Plan,
         launch: u64,
-        bound: bool,
-        deferred: bool
+        bound: bool8,
+        deferred: bool8
     ) -> u64
         reaches none
         requires slot <= 4u64
@@ -389,12 +410,14 @@ public machine admit_plan(
         let status: u64 = blocks? |construction|::start_reserved(gate, context, slot, launch, argument, images, cpu, granted, deferred);
         context.last_granted = granted;
         admitted_budget(gate, slot, status, deferred);
-        transition {
+        let outcome: u64 = match {
             status != 0u64 -> (failed_stage(gate, slot, 5u64, status)),
             bound && (granted & |services|::STORAGE) != 0u64 -> blocks? binding(gate, context, now, slot, subtree),
             _ -> (0u64)
-        }
+        };
+        outcome
     }
+
     // A launched child's storage is bound to the realm the owner named; a
     // binding that cannot be made takes the child back down.
     machine binding(
@@ -415,6 +438,7 @@ public machine admit_plan(
             _ -> blocks? unbound(gate, context, slot, status)
         }
     }
+
     machine unbound(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -430,12 +454,13 @@ public machine admit_plan(
         failed_stage(gate, slot, 6u64, status)
     }
 }
+
 // What the matrix itself uses once a child stands, for the lab to size manifests by.
 machine admitted_budget(
     gate: @|kernel|::Gate,
     slot: u64,
     status: u64,
-    deferred: bool
+    deferred: bool8
 )
     reaches none
 {
@@ -443,6 +468,7 @@ machine admitted_budget(
         true -> reported(gate, slot),
         _ -> idle()
     }
+
     machine reported(
         gate: @|kernel|::Gate,
         slot: u64
@@ -453,8 +479,10 @@ machine admitted_budget(
         |report|::budget(gate);
     }
 }
+
 machine idle() {
 }
+
 // A failed stage goes to the console, where a proof can read where and why.
 machine failed_stage(
     gate: @|kernel|::Gate,
@@ -467,6 +495,7 @@ machine failed_stage(
     |report|::launch_stage(gate, slot, stage, code);
     code
 }
+
 machine reply(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -478,6 +507,7 @@ machine reply(
 {
     blocks? |server_main|::reply(gate, @mutable context.owner, @words)
 }
+
 machine error(
     code: u64
 ) -> [u64; 8] {
@@ -485,6 +515,7 @@ machine error(
     words[0] = code;
     words
 }
+
 machine ok(
 ) -> [u64; 8] {
     let words: [u64; 8];

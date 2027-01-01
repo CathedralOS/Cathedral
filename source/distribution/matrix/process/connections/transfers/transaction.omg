@@ -22,7 +22,7 @@ public machine begin(
     slot: u64,
     ticket: |main|::Ticket,
     revision: u64,
-    compact: bool
+    compact: bool8
 ) -> u64
     requires slot <= 4u64
 {
@@ -30,12 +30,13 @@ public machine begin(
         true -> held(context, slot, ticket, revision, compact),
         _ -> retained(context, slot, ticket, revision, compact)
     }
+
     machine held(
         context: @mutable |shared_state|::State,
         slot: u64,
         ticket: |main|::Ticket,
         revision: u64,
-        compact: bool
+        compact: bool8
     ) -> u64
         requires slot <= 4u64
     {
@@ -45,12 +46,13 @@ public machine begin(
             _ -> (status)
         }
     }
+
     machine retained(
         context: @mutable |shared_state|::State,
         slot: u64,
         ticket: |main|::Ticket,
         revision: u64,
-        compact: bool
+        compact: bool8
     ) -> u64
         requires slot <= 4u64
     {
@@ -71,6 +73,7 @@ public machine begin(
         0u64
     }
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -88,6 +91,7 @@ public machine step(
         _ -> blocks? next(gate, context)
     }
 }
+
 machine draining(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -99,6 +103,7 @@ machine draining(
     let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
     let status: u64 = blocks? |responses|::step(gate, context, slot);
 }
+
 machine receive(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -107,10 +112,12 @@ machine receive(
     blocks?
     terminates?
 {
-    transition |backing|::ready(context) {
+    let condition: bool8 = |backing|::ready(context);
+    transition condition {
         true -> blocks? received(gate, context),
         _ -> done()
     }
+
     machine received(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -125,6 +132,7 @@ machine receive(
         blocks? next(gate, context);
     }
 }
+
 machine answered(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -141,6 +149,7 @@ machine answered(
         |presentation|::Phase::Abort -> blocks? aborted(gate, context, status),
         _ -> completed(context, |kernel|::IO_ERROR)
     }
+
     machine begun(
         context: @mutable |shared_state|::State,
         status: u64
@@ -150,11 +159,13 @@ machine answered(
             _ -> completed(context, status)
         }
     }
+
     machine entering(
         context: @mutable |shared_state|::State
     ) {
         context.presentation_work.phase = |presentation|::Phase::Entry;
     }
+
     machine entry(
         context: @mutable |shared_state|::State,
         status: u64
@@ -166,6 +177,7 @@ machine answered(
             _ -> aborting(context, |kernel|::IO_ERROR)
         }
     }
+
     machine advanced(
         context: @mutable |shared_state|::State,
         index: u64
@@ -174,6 +186,7 @@ machine answered(
     {
         context.presentation_work.index = (index + 1u64) as + |bounds|::TransferIndex;
     }
+
     machine committed(
         context: @mutable |shared_state|::State,
         status: u64
@@ -184,6 +197,7 @@ machine answered(
         }
     }
 }
+
 // An abort denial after the parent epoch retired is already fenced by that
 // retirement. Otherwise a failed abort leaves unknown remote state: lose the
 // connection rather than interleave a new transaction with the old one.
@@ -201,6 +215,7 @@ machine aborted(
         _ -> blocks? lost(gate, context, status)
     }
 }
+
 machine next(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -209,15 +224,16 @@ machine next(
     blocks?
     terminates?
 {
-    transition {
+    match {
         context.presentation_work.phase == |presentation|::Phase::Finished -> blocks? finish(gate, context),
         context.presentation_work.phase == |presentation|::Phase::Abort -> blocks? control(gate, context, |matrix|::PRESENT_ABORT),
         !|transfer|::current(context) -> invalidated(context),
         context.presentation_work.phase == |presentation|::Phase::Begin -> blocks? control(gate, context, |matrix|::PRESENT_BEGIN),
         context.presentation_work.phase == |presentation|::Phase::Commit -> blocks? control(gate, context, |matrix|::PRESENT_COMMIT),
         _ -> blocks? entries(gate, context)
-    }
+    };
 }
+
 machine invalidated(
     context: @mutable |shared_state|::State
 ) {
@@ -226,6 +242,7 @@ machine invalidated(
         _ -> aborting(context, |kernel|::DENIED)
     }
 }
+
 machine entries(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -239,6 +256,7 @@ machine entries(
         true -> blocks? entry(gate, context, index),
         _ -> blocks? committing(gate, context)
     }
+
     machine entry(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -255,6 +273,7 @@ machine entries(
             _ -> blocks? skipped(gate, context, index)
         }
     }
+
     machine skipped(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -270,6 +289,7 @@ machine entries(
             _ -> blocks? entries(gate, context)
         }
     }
+
     machine translated(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -290,6 +310,7 @@ machine entries(
             |surfaces|::Updated::Refused { code } -> aborting(context, code)
         }
     }
+
     machine committing(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -302,6 +323,7 @@ machine entries(
         blocks? control(gate, context, |matrix|::PRESENT_COMMIT);
     }
 }
+
 machine control(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -323,6 +345,7 @@ machine control(
     ];
     blocks? submit(gate, context, words, 0u64);
 }
+
 machine submit(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -339,12 +362,14 @@ machine submit(
         status == |kernel|::WOULD_BLOCK -> done(),
         _ -> blocks? lost(gate, context, status)
     }
+
     machine submitted(
         context: @mutable |shared_state|::State
     ) {
         context.presentation_work.submitted = true;
     }
 }
+
 machine lost(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -358,6 +383,7 @@ machine lost(
     |level|::inherit(@mutable context.world, |geometry|::no_grant());
     completed(context, status);
 }
+
 machine aborting(
     context: @mutable |shared_state|::State,
     status: u64
@@ -365,6 +391,7 @@ machine aborting(
     context.presentation_work.status = status;
     context.presentation_work.phase = |presentation|::Phase::Abort;
 }
+
 machine completed(
     context: @mutable |shared_state|::State,
     status: u64
@@ -372,11 +399,13 @@ machine completed(
     context.presentation_work.status = status;
     finished(context);
 }
+
 machine finished(
     context: @mutable |shared_state|::State
 ) {
     context.presentation_work.phase = |presentation|::Phase::Finished;
 }
+
 machine finish(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -385,11 +414,12 @@ machine finish(
     blocks?
     terminates?
 {
-    let valid: bool = |transfer|::current(context);
+    let valid: bool8 = |transfer|::current(context);
     transition valid && context.presentation_work.status == 0u64 {
         true -> blocks? commit(gate, context),
         _ -> blocks? refused(gate, context, valid)
     }
+
     machine commit(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -405,10 +435,11 @@ machine finish(
         blocks? |retirement|::drain(gate, context);
         blocks? reply(gate, context, answer[0]);
     }
+
     machine refused(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -419,10 +450,11 @@ machine finish(
             _ -> blocks? rejected(gate, context, valid)
         }
     }
+
     machine discarded(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -440,10 +472,11 @@ machine finish(
         blocks? |retirement|::drain(gate, context);
         blocks? reply(gate, context, final_status);
     }
+
     machine rejected(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -456,6 +489,7 @@ machine finish(
         }
     }
 }
+
 // Commit/discard changes local bookkeeping once. Keep the scene barrier and
 // original ticket through retirement; an epoch change cannot revive that ticket.
 machine retiring(
@@ -465,6 +499,7 @@ machine retiring(
     context.presentation_work.status = status;
     context.presentation_work.phase = |presentation|::Phase::Releasing;
 }
+
 machine releasing(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -473,11 +508,12 @@ machine releasing(
     blocks?
     terminates?
 {
-    let complete: bool = blocks? |retirement|::step(gate, context);
+    let complete: bool8 = blocks? |retirement|::step(gate, context);
     transition complete {
         true -> blocks? released(gate, context),
         _ -> done()
     }
+
     machine released(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -487,12 +523,14 @@ machine releasing(
         terminates?
     {
         let status: u64 = context.presentation_work.status;
-        transition |transfer|::current(context) {
+        let condition: bool8 = |transfer|::current(context);
+        transition condition {
             true -> blocks? reply(gate, context, status),
             _ -> blocks? reply(gate, context, |kernel|::DENIED)
         }
     }
 }
+
 machine reply(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -510,5 +548,6 @@ machine reply(
     let words: [u64; 8] = |present_submission|::error(status);
     let sent: u64 = blocks? |responses|::send(gate, context, slot, work.ticket, words);
 }
+
 machine done() {
 }

@@ -66,10 +66,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? open_control_channel(gate, env, clock, |time|::after(value, |wire|::READY_TICKS)),
             |time|::Tick::Failed { code } -> (3u64)
-        }
+        };
+        outcome
     }
 
     machine open_control_channel(
@@ -279,6 +280,7 @@ machine serve(
             true -> clear_byte(page, byte_index),
             _ -> done()
         }
+
         machine clear_byte(
             page: @mutable [u8; 4096],
             byte_index: u64
@@ -306,6 +308,7 @@ machine serve(
             true -> write_pixel(page, color, pixel_count, pixel_index),
             _ -> done()
         }
+
         machine write_pixel(
             page: @mutable [u8; 4096],
             color: u64,
@@ -339,6 +342,7 @@ machine serve(
             true -> blocks? write_and_freeze(gate, page_handle, page, byte_count),
             _ -> (FreezeOutcome::Failed { code: page_handle })
         }
+
         machine write_and_freeze(
             gate: @|kernel|::Gate,
             page_handle: u64,
@@ -355,6 +359,7 @@ machine serve(
                 _ -> blocks? release_failed_page(gate, page_handle, page_write_status)
             }
         }
+
         machine seal(
             gate: @|kernel|::Gate,
             page_handle: u64
@@ -368,6 +373,7 @@ machine serve(
                 _ -> blocks? release_failed_page(gate, page_handle, object_freeze_status)
             }
         }
+
         machine release_failed_page(
             gate: @|kernel|::Gate,
             page_handle: u64,
@@ -400,6 +406,7 @@ machine serve(
             true -> blocks? do_freeze(gate, st, view[1], surf, w, h, flags, bytes),
             _ -> (view)
         }
+
         machine do_freeze(
             gate: @|kernel|::Gate,
             st: @mutable LeafState,
@@ -421,6 +428,7 @@ machine serve(
                 FreezeOutcome::Failed { code } -> ([code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
             }
         }
+
         machine send_and_drop(
             gate: @|kernel|::Gate,
             st: @mutable LeafState,
@@ -456,6 +464,7 @@ machine serve(
             true -> blocks? create_s(gate, st, view[1], view[2], view[3], rank),
             _ -> blocks? reply_and_loop(gate, st, view)
         }
+
         machine create_s(
             gate: @|kernel|::Gate,
             st: @mutable LeafState,
@@ -504,6 +513,7 @@ machine serve(
             true -> blocks? make_img(gate, st, view[1], res_id, gen, color, w, h),
             _ -> blocks? reply_and_loop(gate, st, [|kernel|::INVALID_ARGUMENT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
         }
+
         machine make_img(
             gate: @|kernel|::Gate,
             st: @mutable LeafState,
@@ -527,6 +537,7 @@ machine serve(
                 FreezeOutcome::Failed { code } -> blocks? reply_and_loop(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
             }
         }
+
         machine send_reg(
             gate: @|kernel|::Gate,
             st: @mutable LeafState,
@@ -571,6 +582,7 @@ machine serve(
             true -> blocks? send_drop(gate, st, view[1], res_id),
             _ -> blocks? reply_and_loop(gate, st, view)
         }
+
         machine send_drop(
             gate: @|kernel|::Gate,
             st: @mutable LeafState,
@@ -730,18 +742,18 @@ machine serve(
         terminates?
     {
         // 1. Mutation-race refusal on frozen batch object.
-        let m1: bool = blocks? check_mutation_refused(gate, st);
+        let m1: bool8 = blocks? check_mutation_refused(gate, st);
         // 2. Bad magic batch refused with INVALID_ARGUMENT.
         clear_page(@mutable st.page, 0u64);
         |draw|::write_u64_le(@mutable st.page, 0u64, 0x12345678u64);
         let r2: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, 0u64, 32u64);
-        let m2: bool = r2[0] == |kernel|::INVALID_ARGUMENT;
+        let m2: bool8 = r2[0] == |kernel|::INVALID_ARGUMENT;
         // 3. Unbalanced PUSH_CLIP without POP_CLIP refused with INVALID_ARGUMENT.
         clear_page(@mutable st.page, 0u64);
         let b3: u64 = |draw|::encode_header(@mutable st.page, 1u64, 901u64);
         |draw|::encode_cmd(@mutable st.page, 0u64, [|draw|::DRAW_OP_PUSH_CLIP, 0u64, 0u64, 10u64, 10u64, 0u64, 0u64, 0u64]);
         let r3: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, 0u64, b3);
-        let m3: bool = r3[0] == |kernel|::INVALID_ARGUMENT;
+        let m3: bool8 = r3[0] == |kernel|::INVALID_ARGUMENT;
         // 4. Over-budget cmd_count = 49 > MAX_DRAW_COMMANDS refused with INVALID_ARGUMENT.
         clear_page(@mutable st.page, 0u64);
         |draw|::write_u64_le(@mutable st.page, 0u64, |draw|::DRAW_BATCH_MAGIC);
@@ -749,24 +761,25 @@ machine serve(
         |draw|::write_u64_le(@mutable st.page, 16u64, 902u64);
         |draw|::write_u64_le(@mutable st.page, 24u64, 3168u64);
         let r4: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, 0u64, 3168u64);
-        let m4: bool = r4[0] == |kernel|::INVALID_ARGUMENT;
+        let m4: bool8 = r4[0] == |kernel|::INVALID_ARGUMENT;
         // 5. Unattached SURFACE_DRAW refused with DENIED.
         let view: [u64; 8] = blocks? read_view(gate, st);
         let r5: [u64; 8] = blocks? call_parent(gate, st, [|proto|::SURFACE_DRAW, view[1], surf, 0u64, 0u64, 180u64, 160u64, 0u64], 0u64);
-        let m5: bool = r5[0] == |kernel|::DENIED;
+        let m5: bool8 = r5[0] == |kernel|::DENIED;
         // 6. Unauthorized capture/PIXEL attempt on interaction channel refused.
         let r6: [u64; 8] = blocks? call_parent(gate, st, [|disp_comp|::PIXEL, 10u64, 10u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64);
-        let m6: bool = r6[0] != 0u64;
+        let m6: bool8 = r6[0] != 0u64;
         let passed: u64 = b2u(m1) + b2u(m2) + b2u(m3) + b2u(m4) + b2u(m5) + b2u(m6);
-        transition passed == 6u64 {
+        let outcome: u64 = match passed == 6u64 {
             true -> blocks? reply_and_loop(gate, st, [0u64, passed, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
             _ -> blocks? reply_and_loop(gate, st, [|kernel|::IO_ERROR, passed, b2u(m1), b2u(m2), b2u(m3), b2u(m4), b2u(m5), b2u(m6)])
-        }
+        };
+        outcome
 
         machine check_mutation_refused(
             gate: @|kernel|::Gate,
             st: @mutable LeafState
-        ) -> bool
+        ) -> bool8
             reaches none
             blocks?
         {
@@ -782,7 +795,7 @@ machine serve(
             gate: @|kernel|::Gate,
             page: @[u8; 4096],
             handle: u64
-        ) -> bool
+        ) -> bool8
             reaches none
             blocks?
         {
@@ -792,7 +805,7 @@ machine serve(
         }
 
         machine b2u(
-            b: bool
+            b: bool8
         ) -> u64
             ensures result <= 1u64
             reaches none

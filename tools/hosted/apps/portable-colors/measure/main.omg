@@ -1,7 +1,7 @@
 // Measures external process wall time. Every child must produce the full
 // expected export result. WABT may report a trap on stdout and exit zero.
-use {system}/console.omg;
-use {system}/program_launch.omg as run;
+use {system}/console/console.omg;
+use {system}/program_launch/program_launch.omg as run;
 
 data Samples {
     times: [u64; 30];
@@ -30,6 +30,7 @@ machine entry()
     report("open", @once);
     report("batch", @many);
 }
+
 machine measure(
     once: @mutable Samples,
     many: @mutable Samples,
@@ -39,7 +40,7 @@ machine measure(
     crashes? Trap
     terminates?
 {
-    transition i < 30 {
+    match i < 30 {
         true -> {
             let single: [@[u8]; 7] = [
                 "-V",
@@ -63,13 +64,14 @@ machine measure(
             let b: |run|::CapturedRunResult = blocks? execute(@batch[..], "batch() => i64:127\n");
             record(once, i, a);
             record(many, i, b);
-            transition {
+            match {
                 _ -> blocks? measure(once, many, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
+
 machine execute(
     args: @[@[u8]],
     expected: @[u8]
@@ -81,11 +83,12 @@ machine execute(
     mutable out: [u8; 256];
     mutable err: [u8; 256];
     let r: |run|::CapturedRunResult = blocks? |run|::ProgramLauncher::launch_captured("/tools/interpreter", args, 5000, @mutable out[..], @mutable err[..]);
-    let ok: bool = match r.outcome {
+    let ok: bool8 = match r.outcome {
         |run|::RunResult::Exited { status } -> status == 0,
         _ -> false
     };
-    transition ok && r.stdout_len == expected.length && r.stderr_len == 0 && !r.stdout_truncated && !r.stderr_truncated && exact(@out[..], expected, 0) {
+    let dispatch_result: |run|::CapturedRunResult = match ok && r.stdout_len == expected.length && r.stderr_len == 0 && !r.stdout_truncated && !r.stderr_truncated
+            && exact(@out[..], expected, 0) {
         true -> (r),
         false -> {
             match r.stdout_len <= 256 {
@@ -98,13 +101,15 @@ machine execute(
             };
             crash Trap;
         }
-    }
+    };
+    dispatch_result
 }
+
 machine exact(
     out: @[u8],
     expected: @[u8],
     i: u64
-) -> bool
+) -> bool8
     terminates?
 {
     transition {
@@ -113,6 +118,7 @@ machine exact(
         _ -> false
     }
 }
+
 machine record(
     s: @mutable Samples,
     i: u64,
@@ -128,6 +134,7 @@ machine record(
         false -> {}
     };
     insert(@mutable s.times, i, r.elapsed_ns)
+
     machine insert(
         values: @mutable [u64; 30],
         j: u64,
@@ -136,19 +143,20 @@ machine record(
         requires j < 30
         terminates by j
     {
-        transition j > 0 && values[j - 1] > ns {
+        match j > 0 && values[j - 1] > ns {
             true -> {
                 values[j] = values[j - 1];
-                transition {
+                match {
                     _ -> insert(values, j - 1, ns)
                 }
             },
             false -> {
                 values[j] = ns;
             }
-        }
+        };
     }
 }
+
 machine report(
     name: @[u8],
     s: @Samples
@@ -161,6 +169,7 @@ machine report(
     number(" peak_rss_bytes=", s.peak);
     |console|::Console::write_line("");
 }
+
 machine number(
     label: @[u8],
     value: u64
@@ -170,6 +179,7 @@ machine number(
     mutable digits: [u8; 20];
     |console|::Console::write(label);
     emit(@mutable digits, value, 19)
+
     machine emit(
         digits: @mutable [u8; 20],
         n: u64,

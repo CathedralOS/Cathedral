@@ -11,7 +11,7 @@ use services/volume.omg;
 use services/objects.omg;
 
 public data Request {
-    storage: bool;
+    storage: bool8;
     id: u64;
     sequence: u64;
     frame: [u64; 8];
@@ -24,42 +24,43 @@ public data Request {
 public machine bind(
     scope: @mutable |volume|::Scope,
     words: @[u64; 8],
-    attached: bool,
+    attached: bool8,
     tick: u64
 ) -> [u64; 8] {
-    transition !attached && words[0] == |matrix|::STORAGE_INFO && words[1] == 0 && words[2] == 0 && words[3] == 0 && words[4] == 0 && words[5] == 0
-            && words[6] == 0 && words[7] > tick {
+    let outcome: [u64; 8] = match !attached && words[0] == |matrix|::STORAGE_INFO && words[1] == 0 && words[2] == 0 && words[3] == 0 && words[4] == 0
+            && words[5] == 0 && words[6] == 0 && words[7] > tick {
         true -> {
             scope.bound = true;
             [0, 1, 1, 0, 0, 0, 0, 0]
         },
         false -> ([|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0])
-    }
+    };
+    outcome
 }
 
 public machine capture(
     m: @|cpu|::Cpu,
     r: @mutable Request,
     object: @|objects|::Object,
-    disk: bool,
+    disk: bool8,
     words: @[u64; 8],
     id: u64,
     sequence: u64,
-    bound: bool,
+    bound: bool8,
     tick: u64,
     epoch: u64,
     surfaces: u64
-) -> bool {
-    let attached: bool = object.pending != 0;
+) -> bool8 {
+    let attached: bool8 = object.pending != 0;
     let op: u64 = match disk {
         true -> words[0] & 255,
         false -> words[0]
     };
-    let valid: bool = match disk {
+    let valid: bool8 = match disk {
         true -> bound && directory(words, op, attached, tick, object.pages),
         false -> interaction(words, op, attached, epoch, surfaces, object.pages)
     };
-    transition valid && (!attached || object.frozen) {
+    let outcome: bool8 = match valid && (!attached || object.frozen) {
         true -> {
             r.id = id;
             r.sequence = sequence;
@@ -77,7 +78,9 @@ public machine capture(
             true
         },
         false -> (false)
-    }
+    };
+    outcome
+
     machine copy(
         m: @|cpu|::Cpu,
         r: @mutable Request,
@@ -86,40 +89,42 @@ public machine capture(
         terminates by i -> |nat|::Nat::IncreasingTo(510u64)
     {
         let left: u64 = r.payload_bytes -| (i *| 8);
-        transition i < 510 && left > 0 {
+        match i < 510 && left > 0 {
             true -> {
                 r.payload[i] = |cpu|::frozen_word(m, i, left);
-                transition {
+                match {
                     _ -> copy(m, r, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
+
 machine directory(
     f: @[u64; 8],
     op: u64,
-    attached: bool,
+    attached: bool8,
     tick: u64,
     pages: u64
-) -> bool {
+) -> bool8 {
     let n: u64 = f[4];
-    let allowed: bool = match attached {
+    let allowed: bool8 = match attached {
         true -> (op == |code|::COPY_TREE || op == |code|::PUBLISH || op == |code|::LOOKUP) && n > 0 && n <= 4080 && n <= pages *| 4096,
         false -> op == |code|::ENTRIES || op == |code|::HEAD || op == |code|::READ
     };
     allowed && (f[0] >> 8) == 0x101 && f[5] == 0 && f[6] == 0 && f[7] > tick
 }
+
 machine interaction(
     f: @[u64; 8],
     op: u64,
-    attached: bool,
+    attached: bool8,
     epoch: u64,
     surfaces: u64,
     pages: u64
-) -> bool {
-    let surface: bool = f[1] == epoch && f[2] > 0 && f[2] <= surfaces;
+) -> bool8 {
+    let surface: bool8 = f[1] == epoch && f[2] > 0 && f[2] <= surfaces;
     transition {
         attached ->
             (surface && op == |protocol|::SURFACE_IMAGE && f[5] > 0 && f[6] > 0 && f[7] == f[5] && f[5] *| f[6] <= 16384 && f[5] *| f[6] *| 4 <= pages *| 4096),
@@ -141,8 +146,8 @@ public machine reply(
     frame: @[u64; 8],
     payload: @[u64; 510],
     bytes: u64
-) -> bool {
-    transition {
+) -> bool8 {
+    let outcome: bool8 = match {
         !r.storage || r.frame[0] != |code|::ENTRIES || frame[0] != 0 || frame[1] == 0 -> (bytes == 0),
         bytes <= 4080 && bytes == frame[1] *| 80 && !scope.live && scope.grant == 0 && scope.serial < 0x7fffffffffffffff && |entries|::valid(payload, frame[1], r.frame[3], frame[2]) -> {
             publish(m, payload, bytes / 8, 0);
@@ -152,7 +157,9 @@ public machine reply(
             true
         },
         _ -> (false)
-    }
+    };
+    outcome
+
     machine publish(
         m: @mutable |cpu|::Cpu,
         data_words: @[u64; 510],
@@ -161,18 +168,18 @@ public machine reply(
     )
         terminates by i -> |nat|::Nat::IncreasingTo(512u64)
     {
-        transition i < 512 {
+        match i < 512 {
             true -> {
                 let value: u64 = match i < 510 && i < count {
                     true -> data_words[i],
                     false -> 0
                 };
                 |cpu|::publish(m, 9, i, value);
-                transition {
+                match {
                     _ -> publish(m, data_words, count, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }

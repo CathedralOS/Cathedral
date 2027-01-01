@@ -43,13 +43,14 @@ use {integer_helpers}/string_numbers.omg;
 use operators/mid_execution.omg;
 use operators/size_execution.omg;
 use {integer_helpers}/integers.omg;
+
 public machine retire_operation(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
     frame: @mutable |execution_model|::Frame,
     operation: |execution_model|::Operation
 ) -> |execution_model|::ExecutionOutcome {
-    transition operation.opcode {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match operation.opcode {
         |package_size_terms|::SIZE_OPERAND -> |package_size_terms|::resume(input, space, frame, operation),
         0x5b21 -> host_service(input, space, frame, operation),
         0x5b22 -> host_service(input, space, frame, operation),
@@ -59,7 +60,7 @@ public machine retire_operation(
         0x5b26 -> |event_operations|::retire(space, frame, operation, 0),
         0x5b25 -> {
             let timeout: |execution_model|::SlotResult = scalar_operand(input, space, frame, operation.operands[1]);
-            transition timeout.outcome == |execution_model|::ExecutionOutcome::Success {
+            match timeout.outcome == |execution_model|::ExecutionOutcome::Success {
                 true -> |event_operations|::retire(space, frame, operation, timeout.slot.number),
                 false -> timeout.outcome
             }
@@ -104,7 +105,7 @@ public machine retire_operation(
             },
         0x8e -> {
             let found: |object_type_execution|::ObjectTypeResult = |object_type_execution|::inspect_operand(space, operation.operands[0], frame.pc);
-            transition found.outcome == |execution_model|::ExecutionOutcome::Success {
+            match found.outcome == |execution_model|::ExecutionOutcome::Success {
                 true -> |operands|::contribute_integer(frame, found.number),
                 false -> found.outcome
             }
@@ -129,7 +130,9 @@ public machine retire_operation(
                 operation.operands[0],
                 operation.operands[1]
             )
-    }
+    };
+    dispatch_result
+
     machine notify(
         input: @[u8; 1024],
         store: @|model|::ObjectStore,
@@ -145,6 +148,7 @@ public machine retire_operation(
             _ -> |execution_model|::ExecutionOutcome::UnsupportedValue
         }
     }
+
     machine notice(
         input: @[u8; 1024],
         store: @|model|::ObjectStore,
@@ -154,7 +158,7 @@ public machine retire_operation(
         operand: |execution_model|::Operand
     ) -> |execution_model|::ExecutionOutcome {
         let value: |execution_model|::SlotResult = scalar_operand(input, store, frame, operand);
-        transition value.outcome == |execution_model|::ExecutionOutcome::Success {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match value.outcome == |execution_model|::ExecutionOutcome::Success {
             true -> {
                 let primary: |model|::Lookup = |namespace|::primary_name(@store.space, object, 0);
                 frame.host_request = |execution_model|::HostRequest::Notify {
@@ -166,8 +170,10 @@ public machine retire_operation(
                 |execution_model|::ExecutionOutcome::UnresolvedService
             },
             false -> value.outcome
-        }
+        };
+        dispatch_result
     }
+
     machine host_service(
         input: @[u8; 1024],
         store: @|model|::ObjectStore,
@@ -179,7 +185,7 @@ public machine retire_operation(
             false -> op.operands[0]
         };
         let value: |execution_model|::SlotResult = scalar_operand(input, store, frame, operand);
-        transition value.outcome == |execution_model|::ExecutionOutcome::Success {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match value.outcome == |execution_model|::ExecutionOutcome::Success {
             false -> value.outcome,
             true -> {
                 frame.host_request = match op.opcode {
@@ -192,14 +198,16 @@ public machine retire_operation(
                     false -> |execution_model|::ExecutionOutcome::UnresolvedService
                 }
             }
-        }
+        };
+        dispatch_result
     }
+
     machine fatal_request(
         kind: |execution_model|::Operand,
         code: |execution_model|::Operand,
         argument: u64
     ) -> |execution_model|::HostRequest {
-        match kind {
+        let outcome: |execution_model|::HostRequest = match kind {
             |execution_model|::Operand::Integer { number as tag } ->
                 match code {
                     |execution_model|::Operand::Integer { number } ->
@@ -214,8 +222,10 @@ public machine retire_operation(
                     _ -> |execution_model|::HostRequest::None
                 },
             _ -> |execution_model|::HostRequest::None
-        }
+        };
+        outcome
     }
+
     machine integer_conversion_retirement(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -226,6 +236,7 @@ public machine retire_operation(
         let result: |execution_model|::ExecutionOutcome = |to_integer_execution|::retire_to_integer(input, space, frame, operand, target);
         result
     }
+
     machine mid_retirement(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -243,6 +254,7 @@ public machine retire_operation(
         );
         result
     }
+
     machine returned(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -259,6 +271,7 @@ public machine retire_operation(
             _ -> (admitted)
         }
     }
+
     machine return_value(
         frame: @mutable |execution_model|::Frame,
         operand: |execution_model|::Operand
@@ -266,6 +279,7 @@ public machine retire_operation(
         let result: |execution_model|::ExecutionOutcome = |control|::return_operand(frame, operand);
         result
     }
+
     machine branch(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -282,6 +296,7 @@ public machine retire_operation(
             _ -> (scalar.outcome)
         }
     }
+
     machine branch_value(
         input: @[u8; 1024],
         frame: @mutable |execution_model|::Frame,
@@ -294,6 +309,7 @@ public machine retire_operation(
         let result: |execution_model|::ExecutionOutcome = retire_branch(input, frame, opcode, body_end, parent_end, predicate, number);
         result
     }
+
     machine store(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -301,7 +317,7 @@ public machine retire_operation(
         target: |execution_model|::Target,
         operand: |execution_model|::Operand
     ) -> |execution_model|::ExecutionOutcome {
-        transition {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match {
             |package_transfer|::accepts(frame, target, operand) -> {
                 let result: |execution_model|::ExecutionOutcome = ordinary_store(input, space, frame, target, operand);
                 frame.private_package = |package_transfer|::finish(frame, target, result);
@@ -309,7 +325,7 @@ public machine retire_operation(
             },
             operand in |execution_model|::Operand::Object && |copy_object|::accepts_package_store(space, target) -> {
                 let found: |execution_model|::ValueResult = |generic_values|::read_value(space, operand);
-                transition found.outcome == |execution_model|::ExecutionOutcome::Success && found.value in |model|::Value::Package {
+                match found.outcome == |execution_model|::ExecutionOutcome::Success && found.value in |model|::Value::Package {
                     true -> {
                         let contribution: |execution_model|::Operand = match target {
                             |execution_model|::Target::Named { object_id } -> |execution_model|::Operand::Object { object_id: object_id },
@@ -321,8 +337,10 @@ public machine retire_operation(
                 }
             },
             _ -> ordinary_store(input, space, frame, target, operand)
-        }
+        };
+        dispatch_result
     }
+
     machine ordinary_store(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -330,7 +348,7 @@ public machine retire_operation(
         target: |execution_model|::Target,
         operand: |execution_model|::Operand
     ) -> |execution_model|::ExecutionOutcome {
-        transition target {
+        let outcome: |execution_model|::ExecutionOutcome = match target {
             |execution_model|::Target::Indexed { reference, byte_field } -> |indexed_store|::retire(input, space, frame, reference, byte_field, operand),
             |execution_model|::Target::Named { object_id } ->
                 match |named_field_store|::is_field(space, object_id) {
@@ -338,8 +356,10 @@ public machine retire_operation(
                     false -> store_value(input, space, frame, target, operand)
                 },
             _ -> store_value(input, space, frame, target, operand)
-        }
+        };
+        outcome
     }
+
     machine store_value(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -348,15 +368,17 @@ public machine retire_operation(
         operand: |execution_model|::Operand
     ) -> |execution_model|::ExecutionOutcome {
         let result: |execution_model|::ExecutionOutcome = |generic_target_bridge|::write_generic_target(input, space, frame, target, operand, false);
-        transition {
+        let outcome: |execution_model|::ExecutionOutcome = match {
             result == |execution_model|::ExecutionOutcome::Success -> stored(space, frame, target, operand),
             result == |execution_model|::ExecutionOutcome::UnresolvedRegion && (frame.field_operand in |execution_model|::FieldOperand::Store || frame.field_operand in |execution_model|::FieldOperand::BytesStore) -> {
                 frame.field_value_resume = |execution_model|::FieldValueResume::Stored { source: operand };
                 result
             },
             _ -> result
-        }
+        };
+        outcome
     }
+
     // Store contributes the converted data written to a named destination.
     machine stored(
         space: @|model|::ObjectStore,
@@ -369,6 +391,7 @@ public machine retire_operation(
             _ -> contribute(frame, operand)
         }
     }
+
     machine named_result(
         space: @|model|::ObjectStore,
         frame: @mutable |execution_model|::Frame,
@@ -378,6 +401,7 @@ public machine retire_operation(
         let result: |execution_model|::ExecutionOutcome = |operands|::contribute_operand(frame, operand);
         result
     }
+
     machine contribute(
         frame: @mutable |execution_model|::Frame,
         operand: |execution_model|::Operand
@@ -385,6 +409,7 @@ public machine retire_operation(
         let result: |execution_model|::ExecutionOutcome = |operands|::contribute_operand(frame, operand);
         result
     }
+
     machine increment(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -395,15 +420,17 @@ public machine retire_operation(
         second: |execution_model|::Target
     ) -> |execution_model|::ExecutionOutcome {
         let value: |execution_model|::SlotResult = |targets|::read_arithmetic_target(input, space, frame, first);
-        transition {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match {
             value.outcome == |execution_model|::ExecutionOutcome::Success -> compute(input, space, frame, opcode, targets, first, second, value.slot.number, 1),
             value.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && frame.field_operand in |execution_model|::FieldOperand::Read -> {
                 frame.field_value_resume = |execution_model|::FieldValueResume::Update { opcode: opcode };
                 value.outcome
             },
             _ -> (value.outcome)
-        }
+        };
+        dispatch_result
     }
+
     machine scalar_a(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -422,6 +449,7 @@ public machine retire_operation(
             _ -> (value.outcome)
         }
     }
+
     machine scalar_b(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -439,6 +467,7 @@ public machine retire_operation(
             _ -> compute(input, space, frame, opcode, targets, first, second, a, 0)
         }
     }
+
     machine scalar_second(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -456,6 +485,7 @@ public machine retire_operation(
             _ -> (value.outcome)
         }
     }
+
     machine compute(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -474,6 +504,7 @@ public machine retire_operation(
             _ -> store(input, space, frame, opcode, targets, first, second, result)
         }
     }
+
     machine store(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -490,6 +521,7 @@ public machine retire_operation(
             _ -> (outcome)
         }
     }
+
     machine integer(
         frame: @mutable |execution_model|::Frame,
         number: u64
@@ -498,6 +530,7 @@ public machine retire_operation(
         result
     }
 }
+
 machine operation_stores(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
@@ -513,6 +546,7 @@ machine operation_stores(
         opcode == 0x78 -> divide(input, space, frame, first, second, result),
         _ -> |targets|::store_result(input, space, frame, first, result.value)
     }
+
     machine divide(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
@@ -522,22 +556,25 @@ machine operation_stores(
         result: |integers|::IntegerResult
     ) -> |execution_model|::ExecutionOutcome {
         let outcome: |execution_model|::ExecutionOutcome = |targets|::store_target(input, space, frame, first, result.remainder);
-        transition {
+        let dispatch_result: |execution_model|::ExecutionOutcome = match {
             outcome == |execution_model|::ExecutionOutcome::Success -> |targets|::store_result(input, space, frame, second, result.value),
             outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && frame.field_operand in |execution_model|::FieldOperand::Store -> {
                 frame.field_value_resume = |execution_model|::FieldValueResume::Quotient { target: second, number: result.value };
                 outcome
             },
             _ -> (outcome)
-        }
+        };
+        dispatch_result
     }
 }
+
 public data ElseBranch [copy] {
     outcome: |execution_model|::ExecutionOutcome;
-    present: bool;
+    present: bool8;
     start: u64;
     end: u64;
 }
+
 machine else_branch(
     input: @[u8; 1024],
     at: u64,
@@ -547,6 +584,7 @@ machine else_branch(
         true -> peek(input, at, end),
         _ -> (ElseBranch { outcome: |execution_model|::ExecutionOutcome::Success, present: false, start: 0, end: at })
     }
+
     machine peek(
         input: @[u8; 1024],
         at: u64,
@@ -558,6 +596,7 @@ machine else_branch(
             _ -> (ElseBranch { outcome: |execution_model|::ExecutionOutcome::Success, present: false, start: 0, end: at })
         }
     }
+
     machine package(
         input: @[u8; 1024],
         at: u64,
@@ -573,6 +612,7 @@ machine else_branch(
         }
     }
 }
+
 machine retire_branch(
     input: @[u8; 1024],
     frame: @mutable |execution_model|::Frame,
@@ -586,6 +626,7 @@ machine retire_branch(
         true -> restore(input, frame, opcode, body_end, parent_end, predicate, condition),
         _ -> (|execution_model|::ExecutionOutcome::BadEncoding)
     }
+
     machine restore(
         input: @[u8; 1024],
         frame: @mutable |execution_model|::Frame,
@@ -601,6 +642,7 @@ machine retire_branch(
             _ -> if_branch(input, frame, opcode, body_end, parent_end, predicate, condition)
         }
     }
+
     machine while_branch(
         frame: @mutable |execution_model|::Frame,
         opcode: u64,
@@ -614,6 +656,7 @@ machine retire_branch(
             _ -> skip(frame, body_end)
         }
     }
+
     machine enter_while(
         frame: @mutable |execution_model|::Frame,
         opcode: u64,
@@ -626,6 +669,7 @@ machine retire_branch(
         let result: |execution_model|::ExecutionOutcome = |control|::enter_block(frame, pc, body_end, body_end, true, predicate);
         result
     }
+
     machine if_branch(
         input: @[u8; 1024],
         frame: @mutable |execution_model|::Frame,
@@ -641,6 +685,7 @@ machine retire_branch(
             _ -> (otherwise.outcome)
         }
     }
+
     machine choose(
         frame: @mutable |execution_model|::Frame,
         opcode: u64,
@@ -656,6 +701,7 @@ machine retire_branch(
             _ -> skip(frame, body_end)
         }
     }
+
     machine then(
         frame: @mutable |execution_model|::Frame,
         opcode: u64,
@@ -669,6 +715,7 @@ machine retire_branch(
         let result: |execution_model|::ExecutionOutcome = |control|::enter_block(frame, pc, body_end, otherwise.end, false, 0);
         result
     }
+
     machine enter_otherwise(
         frame: @mutable |execution_model|::Frame,
         otherwise: ElseBranch,
@@ -677,6 +724,7 @@ machine retire_branch(
         let result: |execution_model|::ExecutionOutcome = |control|::enter_block(frame, otherwise.start, otherwise.end, otherwise.end, false, 0);
         result
     }
+
     machine skip(
         frame: @mutable |execution_model|::Frame,
         next: u64
@@ -708,7 +756,7 @@ machine sized_object(
     frame: @mutable |execution_model|::Frame,
     op: |execution_model|::Operation
 ) -> |execution_model|::ExecutionOutcome {
-    transition {
+    let dispatch_result: |execution_model|::ExecutionOutcome = match {
         frame.end != op.body_end || frame.pc > frame.end || op.predicate >= frame.pc || op.parent_end < frame.end || op.parent_end > frame.source_length ->
             |execution_model|::ExecutionOutcome::InvalidState,
         _ -> {
@@ -720,7 +768,7 @@ machine sized_object(
                 frame.size,
                 op.operands[0]
             );
-            transition converted.outcome {
+            match converted.outcome {
                 |execution_model|::ExecutionOutcome::Success -> {
                     let status: |execution_model|::ExecutionOutcome = match op.opcode {
                         0x11 -> |byte_literals|::sized_buffer(input, store, frame, converted.slot.number, op.predicate),
@@ -736,7 +784,7 @@ machine sized_object(
                             |package_literals|::construct(input, store, frame, context)
                         }
                     };
-                    transition status == |execution_model|::ExecutionOutcome::Success && op.opcode == 0x11 {
+                    match status == |execution_model|::ExecutionOutcome::Success && op.opcode == 0x11 {
                         true -> {
                             frame.end = op.parent_end;
                             status
@@ -747,5 +795,6 @@ machine sized_object(
                 _ -> converted.outcome
             }
         }
-    }
+    };
+    dispatch_result
 }

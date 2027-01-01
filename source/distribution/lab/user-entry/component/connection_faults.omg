@@ -4,87 +4,230 @@ use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg;
 use {runtime}/time.omg;
 
-public machine check(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, mode: u64) -> u64
-    reaches none blocks? terminates? {
+public machine check(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    clock: u64,
+    mode: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable payload: [u64; 8];
     let status: u64 = blocks? |main|::begin(gate, peer, @payload);
-    transition status == 0u64 {
+    let outcome: u64 = match status == 0u64 {
         true -> (blocks? started(gate, peer, clock, mode)),
         _ -> (blocks? finish(gate, peer, 180u64))
-    }
+    };
+    outcome
 }
-machine started(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, mode: u64) -> u64 reaches none blocks? terminates? {
+
+machine started(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    clock: u64,
+    mode: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: u64 = match tick {
         |time|::Tick::Read { value } -> (blocks? poll(gate, peer, clock, mode, |time|::after(value, 700u64))),
         _ -> (blocks? finish(gate, peer, 181u64))
-    }
+    };
+    outcome
 }
-machine poll(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, mode: u64, deadline: u64) -> u64 reaches none blocks? terminates? {
+
+machine poll(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    clock: u64,
+    mode: u64,
+    deadline: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: u64 = match tick {
         |time|::Tick::Read { value } -> (blocks? polled(gate, peer, clock, mode, deadline, value)),
         _ -> (blocks? finish(gate, peer, 181u64))
-    }
+    };
+    outcome
 }
-machine polled(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, mode: u64, deadline: u64, now: u64) -> u64 reaches none blocks? terminates? {
+
+machine polled(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    clock: u64,
+    mode: u64,
+    deadline: u64,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let reply: |main|::Reply = blocks? |main|::poll(gate, peer, now);
-    transition reply {
+    let outcome: u64 = match reply {
         |main|::Reply::Object { frame, object } -> blocks? unexpected_object(gate, peer, object),
         |main|::Reply::Endpoint { frame, endpoint } -> blocks? unexpected(gate, peer, endpoint),
         |main|::Reply::Failed { code } -> (blocks? refused(gate, peer, mode, code)),
         |main|::Reply::Complete { frame, notification } -> (blocks? delivered(gate, peer, mode, frame, notification)),
         |main|::Reply::Pending -> (blocks? pending(gate, peer, clock, mode, deadline, now))
-    }
+    };
+    outcome
 }
-machine unexpected(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, endpoint: u64) -> u64 reaches none blocks? terminates? {
+
+machine unexpected(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    endpoint: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
- blocks? finish(gate, peer, 184u64)
+    blocks? finish(gate, peer, 184u64)
 }
-machine pending(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, mode: u64, deadline: u64, now: u64) -> u64 reaches none blocks? terminates? {
-    transition |time|::reached(now, deadline) {
+
+machine pending(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    clock: u64,
+    mode: u64,
+    deadline: u64,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let outcome: u64 = match |time|::reached(now, deadline) {
         true -> (blocks? finish(gate, peer, 182u64)),
         _ -> (blocks? waited(gate, peer, clock, mode, deadline))
-    }
+    };
+    outcome
 }
-machine waited(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, mode: u64, deadline: u64) -> u64 reaches none blocks? terminates? {
+
+machine waited(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    clock: u64,
+    mode: u64,
+    deadline: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |main|::wait(gate, peer, deadline);
-    transition { _ -> (blocks? poll(gate, peer, clock, mode, deadline)) }
+    let outcome: u64 = match {
+        _ -> (blocks? poll(gate, peer, clock, mode, deadline))
+    };
+    outcome
 }
-machine refused(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, mode: u64, code: u64) -> u64 reaches none blocks? terminates? {
+
+machine refused(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    mode: u64,
+    code: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let expected: u64 = |kernel|::IO_ERROR;
-    transition mode == 95u64 || mode == 96u64 {
+    let outcome: u64 = match mode == 95u64 || mode == 96u64 {
         true -> (blocks? refused_with(gate, peer, mode, code, |kernel|::TIMED_OUT)),
         _ -> (blocks? refused_with(gate, peer, mode, code, expected))
-    }
+    };
+    outcome
 }
-machine refused_with(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, mode: u64, code: u64, expected: u64) -> u64 reaches none blocks? terminates? {
-    transition mode != 98u64 && code == expected && peer.grant == 0u64
-        && peer.sender == 0u64 && peer.reader.handle == 0u64 && peer.writer.handle == 0u64 {
+
+machine refused_with(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    mode: u64,
+    code: u64,
+    expected: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let outcome: u64 = match mode != 98u64 && code == expected && peer.grant == 0u64 && peer.sender == 0u64 && peer.reader.handle == 0u64 && peer.writer.handle == 0u64 {
         true -> (blocks? finish(gate, peer, 0u64)),
         _ -> (blocks? finish(gate, peer, 183u64))
-    }
+    };
+    outcome
 }
-machine delivered(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, mode: u64, frame: |main|::Frame, notification: u64) -> u64 reaches none blocks? terminates? {
-    transition notification != 0u64 {
+
+machine delivered(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    mode: u64,
+    frame: |main|::Frame,
+    notification: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let outcome: u64 = match notification != 0u64 {
         true -> (blocks? release(gate, peer, mode, frame, notification)),
         _ -> (blocks? finish(gate, peer, 184u64))
-    }
+    };
+    outcome
 }
-machine release(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, mode: u64, frame: |main|::Frame, notification: u64) -> u64 reaches none blocks? terminates? {
+
+machine release(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    mode: u64,
+    frame: |main|::Frame,
+    notification: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = |kernel|::Kernel::notify_drop(gate, notification);
-    transition mode == 98u64 && frame.bytes == 4u64
-        && frame.payload[0] == 0x74696177u64 && status == 0u64 {
+    let outcome: u64 = match mode == 98u64 && frame.bytes == 4u64 && frame.payload[0] == 0x74696177u64 && status == 0u64 {
         true -> (blocks? finish(gate, peer, 0u64)),
         _ -> (blocks? finish(gate, peer, 185u64))
-    }
+    };
+    outcome
 }
-machine finish(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, result: u64) -> u64 reaches none blocks? terminates? {
+
+machine finish(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    result: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |main|::close(gate, peer);
     result
 }
 
-machine unexpected_object(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, object: u64) -> u64 reaches none blocks? terminates? {
+machine unexpected_object(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    object: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
- blocks? finish(gate, peer, 184u64)
+    blocks? finish(gate, peer, 184u64)
 }

@@ -64,7 +64,8 @@ data RunFlags [copy] {
 machine read_all_args(
     slab: @mutable ArgSlab
 ) -> bool8
-    reaches |proc_auth|::ProcessArguments {
+    reaches |proc_auth|::ProcessArguments
+{
     slab.len = 0;
     slab.count = 0;
     walk(slab, 0, MAX_ARGS)
@@ -75,8 +76,9 @@ machine read_all_args(
         fuel: u64
     ) -> bool8
         reaches |proc_auth|::ProcessArguments
-        terminates by fuel {
-        transition fuel > 0 && idx < MAX_ARGS {
+        terminates by fuel
+    {
+        let outcome: bool8 = match fuel > 0 && idx < MAX_ARGS {
             true -> {
                 mutable tmp: [u8; 2048];
                 match |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable tmp[..]) {
@@ -92,7 +94,8 @@ machine read_all_args(
                 }
             },
             false -> true
-        }
+        };
+        outcome
     }
 }
 
@@ -100,8 +103,9 @@ machine slab_push_arg(
     slab: @mutable ArgSlab,
     src: @[u8]
 ) -> bool8
-    reaches none {
-    transition slab.count < MAX_ARGS && slab.len <= ARG_SLAB_CAP && src.length <= ARG_SLAB_CAP - slab.len {
+    reaches none
+{
+    let outcome: bool8 = match slab.count < MAX_ARGS && slab.len <= ARG_SLAB_CAP && src.length <= ARG_SLAB_CAP - slab.len {
         true -> {
             let start: u64 = slab.len;
             copy_bytes(src, @mutable slab.bytes, start, 0, src.length);
@@ -113,7 +117,8 @@ machine slab_push_arg(
             true
         },
         false -> false
-    }
+    };
+    outcome
 
     machine copy_bytes(
         src: @[u8],
@@ -122,14 +127,15 @@ machine slab_push_arg(
         src_i: u64,
         rem: u64
     )
-        terminates by rem {
-        transition rem > 0 && src_i < src.length && dst_i < ARG_SLAB_CAP {
+        terminates by rem
+    {
+        match rem > 0 && src_i < src.length && dst_i < ARG_SLAB_CAP {
             true -> {
                 dst[dst_i] = src[src_i];
                 copy_bytes(src, dst, dst_i + 1, src_i + 1, rem - 1)
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -137,7 +143,8 @@ machine arg_at<'p>(
     slab: @'p ArgSlab,
     idx: u64
 ) -> @'p [u8]
-    reaches none {
+    reaches none
+{
     let raw_lo: u64 = match idx < slab.count && idx < MAX_ARGS {
         true -> |qmp|::clamp_u64(slab.starts[idx], ARG_SLAB_CAP),
         false -> 0
@@ -161,8 +168,9 @@ machine child_push_arg(
     slab: @mutable ChildArgSlab,
     src: @[u8]
 ) -> bool8
-    reaches none {
-    transition slab.count < CHILD_MAX_ARGS && slab.len <= ARG_SLAB_CAP && src.length <= ARG_SLAB_CAP - slab.len {
+    reaches none
+{
+    let outcome: bool8 = match slab.count < CHILD_MAX_ARGS && slab.len <= ARG_SLAB_CAP && src.length <= ARG_SLAB_CAP - slab.len {
         true -> {
             let start: u64 = slab.len;
             copy_bytes(src, @mutable slab.bytes, start, 0, src.length);
@@ -174,7 +182,8 @@ machine child_push_arg(
             true
         },
         false -> false
-    }
+    };
+    outcome
 
     machine copy_bytes(
         src: @[u8],
@@ -183,14 +192,15 @@ machine child_push_arg(
         src_i: u64,
         rem: u64
     )
-        terminates by rem {
-        transition rem > 0 && src_i < src.length && dst_i < ARG_SLAB_CAP {
+        terminates by rem
+    {
+        match rem > 0 && src_i < src.length && dst_i < ARG_SLAB_CAP {
             true -> {
                 dst[dst_i] = src[src_i];
                 copy_bytes(src, dst, dst_i + 1, src_i + 1, rem - 1)
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -198,7 +208,8 @@ machine child_arg_at<'p>(
     slab: @'p ChildArgSlab,
     idx: u64
 ) -> @'p [u8]
-    reaches none {
+    reaches none
+{
     let raw_lo: u64 = match idx < slab.count && idx < CHILD_MAX_ARGS {
         true -> |qmp|::clamp_u64(slab.starts[idx], ARG_SLAB_CAP),
         false -> 0
@@ -223,7 +234,8 @@ machine copy_tail_args(
     first_idx: u64,
     dst: @mutable ChildArgSlab
 ) -> bool8
-    reaches none {
+    reaches none
+{
     let total: u64 = |qmp|::clamp_u64(src.count, MAX_ARGS);
     transition first_idx <= total {
         true -> walk(src, first_idx, total, dst, total - first_idx),
@@ -237,15 +249,17 @@ machine copy_tail_args(
         dst: @mutable ChildArgSlab,
         fuel: u64
     ) -> bool8
-        terminates by fuel {
-        transition fuel > 0 && i < total {
+        terminates by fuel
+    {
+        let outcome: bool8 = match fuel > 0 && i < total {
             true ->
                 match child_push_arg(dst, arg_at(src, i)) {
                     true -> walk(src, i + 1, total, dst, fuel - 1),
                     false -> false
                 },
             false -> true
-        }
+        };
+        outcome
     }
 }
 
@@ -255,7 +269,8 @@ machine spawn_child<'p>(
     cwd: @[u8]
 ) -> |cp|::SpawnOutcome
     blocks?
-    reaches |launch_auth|::ProgramLaunch {
+    reaches |launch_auth|::ProgramLaunch
+{
     let n: u64 = |qmp|::clamp_u64(cargs.count, CHILD_MAX_ARGS);
     let arr: [@'p [u8]; 48] = [
         child_arg_at(cargs, 0),
@@ -319,7 +334,8 @@ machine spawn_child<'p>(
 machine parse_run_flags(
     csv: @[u8]
 ) -> RunFlags
-    reaches none {
+    reaches none
+{
     let bad: RunFlags = RunFlags {
         ok: false,
         reboot: false,
@@ -332,25 +348,25 @@ machine parse_run_flags(
         healthy_fc: false
     };
     let c0: u64 = |qmp|::find_byte(csv, 0, 44);
-    transition c0 != |qmp|::NOT_FOUND && c0 + 1 < csv.length {
+    let outcome: RunFlags = match c0 != |qmp|::NOT_FOUND && c0 + 1 < csv.length {
         true -> {
             let c1: u64 = |qmp|::find_byte(csv, c0 + 1, 44);
-            transition c1 != |qmp|::NOT_FOUND && c1 + 1 < csv.length {
+            match c1 != |qmp|::NOT_FOUND && c1 + 1 < csv.length {
                 true -> {
                     let c2: u64 = |qmp|::find_byte(csv, c1 + 1, 44);
-                    transition c2 != |qmp|::NOT_FOUND && c2 + 1 < csv.length {
+                    match c2 != |qmp|::NOT_FOUND && c2 + 1 < csv.length {
                         true -> {
                             let c3: u64 = |qmp|::find_byte(csv, c2 + 1, 44);
-                            transition c3 != |qmp|::NOT_FOUND && c3 + 1 < csv.length {
+                            match c3 != |qmp|::NOT_FOUND && c3 + 1 < csv.length {
                                 true -> {
                                     let c4: u64 = |qmp|::find_byte(csv, c3 + 1, 44);
-                                    transition c4 != |qmp|::NOT_FOUND && c4 + 1 < csv.length {
+                                    match c4 != |qmp|::NOT_FOUND && c4 + 1 < csv.length {
                                         true -> {
                                             let c5: u64 = |qmp|::find_byte(csv, c4 + 1, 44);
-                                            transition c5 != |qmp|::NOT_FOUND && c5 + 1 < csv.length {
+                                            match c5 != |qmp|::NOT_FOUND && c5 + 1 < csv.length {
                                                 true -> {
                                                     let c6: u64 = |qmp|::find_byte(csv, c5 + 1, 44);
-                                                    transition c6 != |qmp|::NOT_FOUND && c6 + 1 < csv.length {
+                                                    match c6 != |qmp|::NOT_FOUND && c6 + 1 < csv.length {
                                                         true -> {
                                                             let m: u64 = |qmp|::parse_u64(@csv[(c2 + 1)..c3]);
                                                             let b: u64 = |qmp|::parse_u64(@csv[(c3 + 1)..c4]);
@@ -389,7 +405,8 @@ machine parse_run_flags(
             }
         },
         false -> bad
-    }
+    };
+    outcome
 }
 
 machine drain_stderr(
@@ -398,7 +415,8 @@ machine drain_stderr(
 )
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable buf: [u8; 65536];
     let n: u64 = blocks? read_all(@err_pipe, @mutable buf, 0);
     _ = |cp|::ConsoleProcessService::close_reader(err_pipe);
@@ -411,8 +429,9 @@ machine drain_stderr(
     ) -> u64
         requires off <= 65536
         blocks?
-        terminates? {
-        transition off < 65536 {
+        terminates?
+    {
+        let outcome: u64 = match off < 65536 {
             true ->
                 match blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable buf[off..65536], 65536 - off) {
                     |cp|::PipeTransferOutcome::Ok { count } ->
@@ -423,7 +442,8 @@ machine drain_stderr(
                     |cp|::PipeTransferOutcome::Error { .. } -> off
                 },
             false -> off
-        }
+        };
+        outcome
     }
 }
 
@@ -433,13 +453,14 @@ machine log_time(
     label: @[u8],
     tenths: u64
 )
-    reaches |proc_auth|::StandardError {
+    reaches |proc_auth|::StandardError
+{
     mutable line: |qmp|::SmallBuf;
     let ok: bool8 = |qmp|::buf_append(@mutable line, label) && |qmp|::buf_append_tenths_ms(@mutable line, tenths);
-    transition ok {
+    match ok {
         true -> |stderr|::ErrorConsole::write_line(@line.bytes[0..|qmp|::clamp_u64(line.len, 1024)]),
         false -> {}
-    }
+    };
 }
 
 machine run_desktop(
@@ -447,18 +468,19 @@ machine run_desktop(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     // argv: [0]=exe, [1]=--run, [2]=out_dir, [3]=timeout_ms, [4]=font_hex, [5]=timing_tool, [6]=workload, [7]=flags|arg1|allowed_panic, [8]=--, [9]=qemu, [10..]=args
-    transition slab.count >= 10 && |qmp|::bytes_eq(arg_at(slab, 8), "--") {
+    let outcome: i32 = match slab.count >= 10 && |qmp|::bytes_eq(arg_at(slab, 8), "--") {
         true -> {
             let timeout_ms: u64 = |qmp|::parse_u64(arg_at(slab, 3));
             let font_hex: @[u8] = arg_at(slab, 4);
             let spec: @[u8] = arg_at(slab, 7);
             let p1: u64 = |qmp|::find_byte(spec, 0, 124);
-            transition p1 != |qmp|::NOT_FOUND && p1 + 1 < spec.length {
+            match p1 != |qmp|::NOT_FOUND && p1 + 1 < spec.length {
                 true -> {
                     let p2: u64 = |qmp|::find_byte(spec, p1 + 1, 124);
-                    transition p2 != |qmp|::NOT_FOUND && p2 < spec.length {
+                    match p2 != |qmp|::NOT_FOUND && p2 < spec.length {
                         true -> {
                             let flags: RunFlags = parse_run_flags(@spec[0..p1]);
                             mutable arg1_b: |qmp|::SmallBuf;
@@ -471,8 +493,8 @@ machine run_desktop(
                             );
                             mutable font: |ppm|::FontTable;
                             let font_ok: bool8 = blocks? |ppm|::read_font_file(font_hex, @mutable font);
-                            transition timeout_ms != |qmp|::NOT_FOUND && flags.ok && flags.margin <= 100 && flags.bar >= 64 && flags.bar <= 200
-                                    && font_ok && copy_ok {
+                            match timeout_ms != |qmp|::NOT_FOUND && flags.ok && flags.margin <= 100 && flags.bar >= 64 && flags.bar <= 200 && font_ok
+                                    && copy_ok {
                                 true ->
                                     blocks? launch_session(
                                         slab,
@@ -504,7 +526,8 @@ machine run_desktop(
             _ = |ses|::fail_msg("usage: desktop-runner --run <out-dir> <timeout-ms> <font-hex> <timing-tool|-> <workload> <flags|arg1|allowed_panic> -- <qemu...>");
             2
         }
-    }
+    };
+    outcome
 
     machine launch_session(
         slab: @ArgSlab,
@@ -517,7 +540,8 @@ machine run_desktop(
         requires flags.margin <= 100 && flags.bar >= 64 && flags.bar <= 200
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let out_dir: @[u8] = arg_at(slab, 2);
         let timing_tool: @[u8] = arg_at(slab, 5);
         let workload: @[u8] = arg_at(slab, 6);
@@ -537,7 +561,7 @@ machine run_desktop(
             "display.png",
             @mutable png_p
         ) && |ses|::join_path(out_dir, lat_name, @mutable lat_p);
-        transition ok_p {
+        let outcome: i32 = match ok_p {
             true -> {
                 let serial_s: @[u8] = @serial_p.bytes[0..|qmp|::clamp_u64(serial_p.len, 1024)];
                 let log_s: @[u8] = @log_p.bytes[0..|qmp|::clamp_u64(log_p.len, 1024)];
@@ -546,7 +570,7 @@ machine run_desktop(
                 let png_s: @[u8] = @png_p.bytes[0..|qmp|::clamp_u64(png_p.len, 1024)];
                 let lat_s: @[u8] = @lat_p.bytes[0..|qmp|::clamp_u64(lat_p.len, 1024)];
                 let trunc_ok: bool8 = blocks? |ses|::write_file_bytes(serial_s, "");
-                transition trunc_ok {
+                match trunc_ok {
                     true -> {
                         let addr: |net|::EndpointAddress = |net|::ipv4_endpoint(127, 0, 0, 1, 0);
                         match blocks? |net|::NetworkService::bind_listener(addr, 1) {
@@ -600,7 +624,8 @@ machine run_desktop(
                 }
             },
             false -> 1
-        }
+        };
+        outcome
     }
 
     machine spawn_and_run(
@@ -625,9 +650,10 @@ machine run_desktop(
         requires flags.margin <= 100 && flags.bar >= 64 && flags.bar <= 200
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let launch_t: |time|::Instant = |time|::instant_now();
-        match blocks? spawn_child(exe, cargs, out_dir) {
+        let outcome: i32 = match blocks? spawn_child(exe, cargs, out_dir) {
             |cp|::SpawnOutcome::Ok { child } -> {
                 _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
                 _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
@@ -649,7 +675,7 @@ machine run_desktop(
                                 },
                             _ -> false
                         };
-                        transition hs_ok {
+                        match hs_ok {
                             true -> {
                                 mutable sbuf: |qmp|::SerialBuf;
                                 blocks? wait_ready(
@@ -692,7 +718,8 @@ machine run_desktop(
                 _ = |ses|::fail_msg("desktop-runner: failed to spawn QEMU");
                 1
             }
-        }
+        };
+        outcome
     }
 
     machine wait_ready(
@@ -721,14 +748,15 @@ machine run_desktop(
         requires flags.margin <= 100 && flags.bar >= 64 && flags.bar <= 200
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let n_txt: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, true);
         let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n_txt, |qmp|::SERIAL_CAP)];
         let marker: @[u8] = "Cathedral desktop: ready; choose a user";
         let verdict: |qmp|::SerialVerdict = |qmp|::evaluate_capture_serial(txt, marker, false);
         let handoff_ok: bool8 = |qmp|::capture_ready_handoff_ok(txt);
         let no_lab: bool8 = |qmp|::capture_no_lab_exercises(txt);
-        transition verdict {
+        let outcome: i32 = match verdict {
             |qmp|::SerialVerdict::Failed -> blocks? abort_session(flow, proc, err_pipe, log_s, "Capture boot failed"),
             |qmp|::SerialVerdict::Ready ->
                 match handoff_ok {
@@ -987,7 +1015,8 @@ machine run_desktop(
                         1
                     }
                 }
-        }
+        };
+        outcome
     }
 
     machine dispatch_nested(
@@ -1006,7 +1035,8 @@ machine run_desktop(
     ) -> bool8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let d: u64 = |qmp|::parse_u64(arg1);
         transition d >= 1 && d <= 4 {
             true -> blocks? |wn|::run_nested_desktop(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, reboot, d, sbuf),
@@ -1032,7 +1062,8 @@ machine run_desktop(
     ) -> bool8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let d: u64 = |qmp|::parse_u64(arg1);
         transition d >= 1 && d <= 4 {
             true -> blocks? |wn|::run_latency(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, reboot, d, sbuf),
@@ -1057,18 +1088,19 @@ machine run_desktop(
     ) -> bool8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         // arg1 = "<cycles>,<depth>,<coll_pressure>"
         let c0: u64 = |qmp|::find_byte(arg1, 0, 44);
-        transition c0 != |qmp|::NOT_FOUND && c0 + 1 < arg1.length {
+        let outcome: bool8 = match c0 != |qmp|::NOT_FOUND && c0 + 1 < arg1.length {
             true -> {
                 let c1: u64 = |qmp|::find_byte(arg1, c0 + 1, 44);
-                transition c1 != |qmp|::NOT_FOUND && c1 + 1 < arg1.length {
+                match c1 != |qmp|::NOT_FOUND && c1 + 1 < arg1.length {
                     true -> {
                         let cyc: u64 = |qmp|::parse_u64(@arg1[0..c0]);
                         let dep: u64 = |qmp|::parse_u64(@arg1[(c0 + 1)..c1]);
                         let pres: bool8 = |qmp|::bytes_eq(@arg1[(c1 + 1)..arg1.length], "1");
-                        transition cyc >= 1 && cyc <= 100 && dep >= 1 && dep <= 4 {
+                        match cyc >= 1 && cyc <= 100 && dep >= 1 && dep <= 4 {
                             true ->
                                 blocks? |wn|::run_soak(
                                     flow,
@@ -1094,7 +1126,8 @@ machine run_desktop(
                 }
             },
             false -> |ses|::fail_msg("desktop-runner: soak expects cycles,depth,pressure")
-        }
+        };
+        outcome
     }
 
     machine finish_session(
@@ -1106,7 +1139,8 @@ machine run_desktop(
     ) -> i32
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive {
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive
+    {
         mutable rep: |ses|::LineBuf;
         let qres: |ses|::QmpExchangeStatus = blocks? |ses|::qmp_exchange(@flow, qb, "{\"execute\": \"quit\"}\n", @mutable rep);
         _ = blocks? |net|::NetworkService::close_flow(flow);
@@ -1125,13 +1159,14 @@ machine run_desktop(
                 },
             _ -> false
         };
-        match qok && exit_ok {
+        let outcome: i32 = match qok && exit_ok {
             true -> 0,
             false -> {
                 _ = |ses|::fail_msg("desktop-runner: QEMU quit or exit status failed");
                 1
             }
-        }
+        };
+        outcome
     }
 
     machine abort_session(
@@ -1143,7 +1178,8 @@ machine run_desktop(
     ) -> i32
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         _ = blocks? |net|::NetworkService::close_flow(flow);
         _ = blocks? |cp|::ConsoleProcessService::terminate(proc);
         blocks? drain_stderr(err_pipe, log_s);
@@ -1155,7 +1191,8 @@ machine run_desktop(
 public machine main()
     blocks?
     terminates?
-    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     mutable slab: ArgSlab;
     let ok_args: bool8 = read_all_args(@mutable slab);
     let code: i32 = match ok_args && slab.count >= 2 {

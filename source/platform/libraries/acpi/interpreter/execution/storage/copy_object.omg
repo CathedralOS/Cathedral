@@ -20,16 +20,17 @@ public machine retire(
     source: |exec|::Operand
 ) -> |exec|::ExecutionOutcome {
     let found: |exec|::ValueResult = |values|::read_value(store, source);
-    transition found.outcome == |exec|::ExecutionOutcome::Success && found.value in |model|::Value::Package {
+    let dispatch_result: |exec|::ExecutionOutcome = match found.outcome == |exec|::ExecutionOutcome::Success && found.value in |model|::Value::Package {
         true -> package(input, store, frame, target, source, found.object, source),
         false -> {
             let wrote: |exec|::ExecutionOutcome = |writer|::write_generic_target(input, store, frame, target, source, true);
-            transition wrote == |exec|::ExecutionOutcome::Success {
+            match wrote == |exec|::ExecutionOutcome::Success {
                 true -> |operands|::contribute_operand(frame, source),
                 false -> wrote
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 // Store only replaces the type of a private cell or an indexed element.
@@ -37,13 +38,13 @@ public machine retire(
 machine accepts_package_store(
     store: @|model|::ObjectStore,
     target: |exec|::Target
-) -> bool {
-    transition target {
+) -> bool8 {
+    let outcome: bool8 = match target {
         |exec|::Target::Local { local_index } -> true,
         |exec|::Target::Argument { argument_index } -> true,
         |exec|::Target::Indexed { reference, byte_field } -> !byte_field,
         |exec|::Target::Named { object_id } -> {
-            transition object_id < store.space.object_count && object_id < 64 {
+            match object_id < store.space.object_count && object_id < 64 {
                 true ->
                     match store.space.objects[object_id].value {
                         |model|::Value::Package { first, count } -> true,
@@ -54,8 +55,10 @@ machine accepts_package_store(
             }
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine package(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -68,7 +71,7 @@ machine package(
     mutable staged: |model|::ObjectStore = $store;
     mutable next: |exec|::Frame = $frame;
     let wrote: |exec|::ExecutionOutcome = |writer|::write_generic_target(input, @mutable staged, @mutable next, target, source, true);
-    transition wrote == |exec|::ExecutionOutcome::Success {
+    let outcome: |exec|::ExecutionOutcome = match wrote == |exec|::ExecutionOutcome::Success {
         false -> wrote,
         true -> {
             let destination: |exec|::OperandResult = match target {
@@ -80,7 +83,7 @@ machine package(
                 true -> |operands|::contribute_operand(@mutable next, contribution),
                 false -> detached
             };
-            transition result == |exec|::ExecutionOutcome::Success {
+            match result == |exec|::ExecutionOutcome::Success {
                 true -> {
                     $store = staged;
                     $frame = next;
@@ -89,7 +92,8 @@ machine package(
                 false -> result
             }
         }
-    }
+    };
+    outcome
 }
 
 // New member IDs are also the work queue. Each package reserves consecutive
@@ -98,6 +102,7 @@ data Member [copy] {
     source: u64;
     ancestors: u64;
 }
+
 machine detach(
     input: @[u8; 1024],
     original: @|model|::ObjectStore,
@@ -106,15 +111,15 @@ machine detach(
     root: u64,
     destination: |exec|::OperandResult
 ) -> |exec|::ExecutionOutcome {
-    transition destination.operand {
+    let dispatch_result: |exec|::ExecutionOutcome = match destination.operand {
         |exec|::Operand::Object { object_id } -> {
             let first: u64 = staged.space.object_count;
             mutable queue: [Member; 64];
-            transition destination.outcome == |exec|::ExecutionOutcome::Success && first <= 64 && object_id < first && object_id < 64 && root < 64 {
+            match destination.outcome == |exec|::ExecutionOutcome::Success && first <= 64 && object_id < first && object_id < 64 && root < 64 {
                 true -> {
                     let value: |model|::Value = staged.space.objects[object_id].value;
                     let status: |exec|::ExecutionOutcome = expand(original, staged, @mutable queue, object_id, value, (1 as u64) << root);
-                    transition status == |exec|::ExecutionOutcome::Success {
+                    match status == |exec|::ExecutionOutcome::Success {
                         true -> drain(input, original, staged, frame, @mutable queue, first),
                         false -> status
                     }
@@ -123,7 +128,8 @@ machine detach(
             }
         },
         _ -> |exec|::ExecutionOutcome::InvalidState
-    }
+    };
+    dispatch_result
 }
 
 machine drain(
@@ -137,19 +143,21 @@ machine drain(
     requires id <= 64
     terminates by 64 - id
 {
-    transition {
+    let outcome: |exec|::ExecutionOutcome = match {
         id == staged.space.object_count -> |exec|::ExecutionOutcome::Success,
         id < staged.space.object_count && id < 64 -> {
             let item: Member = queue[id];
             let status: |exec|::ExecutionOutcome = member(input, original, staged, frame, queue, id, item);
-            transition status == |exec|::ExecutionOutcome::Success {
+            match status == |exec|::ExecutionOutcome::Success {
                 true -> drain(input, original, staged, frame, queue, id + 1),
                 false -> status
             }
         },
         _ -> |exec|::ExecutionOutcome::InvalidState
-    }
+    };
+    outcome
 }
+
 machine member(
     input: @[u8; 1024],
     original: @|model|::ObjectStore,
@@ -162,12 +170,12 @@ machine member(
     requires id < 64
 {
     let src: u64 = item.source;
-    transition src < original.space.object_count && src < 64 {
+    let outcome: |exec|::ExecutionOutcome = match src < original.space.object_count && src < 64 {
         false -> |exec|::ExecutionOutcome::InvalidState,
         true -> {
             let value: |model|::Value = original.space.objects[src].value;
             let mask: u64 = (1 as u64) << src;
-            transition {
+            match {
                 (item.ancestors & mask) != 0 -> |exec|::ExecutionOutcome::ReferenceCycle,
                 value in |model|::Value::Package -> expand(original, staged, queue, id, value, item.ancestors | mask),
                 value in |model|::Value::Buffer || value in |model|::Value::String ->
@@ -175,8 +183,10 @@ machine member(
                 _ -> plain(original, staged, id, value)
             }
         }
-    }
+    };
+    outcome
 }
+
 // Object references keep their target identity. Copying them does not
 // perform a namespace lookup or a field, method or service operation.
 machine plain(
@@ -198,14 +208,16 @@ machine plain(
             },
         _ -> |exec|::ExecutionOutcome::UnsupportedValue
     };
-    transition status == |exec|::ExecutionOutcome::Success {
+    let outcome: |exec|::ExecutionOutcome = match status == |exec|::ExecutionOutcome::Success {
         true -> {
             staged.space.objects[id].value = value;
             status
         },
         false -> status
-    }
+    };
+    outcome
 }
+
 machine copy_bytes(
     input: @[u8; 1024],
     original: @|model|::ObjectStore,
@@ -213,7 +225,7 @@ machine copy_bytes(
     frame: @|exec|::Frame,
     id: u64,
     src: u64,
-    string: bool
+    string: bool8
 ) -> |exec|::ExecutionOutcome
     requires id < 64
 {
@@ -226,7 +238,7 @@ machine copy_bytes(
         |integers|::IntegerSize::EightBytes,
         |convert|::BufferRule::PinnedObjectBytes
     );
-    transition result {
+    let outcome: |exec|::ExecutionOutcome = match result {
         |convert|::ConversionResult::Bytes { length, bytes } -> {
             let payload: |model|::Value = match string {
                 true -> |model|::Value::String {
@@ -242,8 +254,10 @@ machine copy_bytes(
         },
         |convert|::ConversionResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
         _ -> |exec|::ExecutionOutcome::InvalidState
-    }
+    };
+    outcome
 }
+
 machine expand(
     original: @|model|::ObjectStore,
     staged: @mutable |model|::ObjectStore,
@@ -254,10 +268,10 @@ machine expand(
 ) -> |exec|::ExecutionOutcome
     requires id < 64
 {
-    transition value {
+    let outcome: |exec|::ExecutionOutcome = match value {
         |model|::Value::Package { first, count } -> {
             let start: u64 = staged.space.object_count;
-            transition {
+            match {
                 start > 64 || count > 64 -> |exec|::ExecutionOutcome::InvalidState,
                 count > 64 - start -> |exec|::ExecutionOutcome::Capacity,
                 _ -> {
@@ -271,8 +285,10 @@ machine expand(
             }
         },
         _ -> |exec|::ExecutionOutcome::InvalidState
-    }
+    };
+    outcome
 }
+
 machine reserve(
     original: @|model|::ObjectStore,
     staged: @mutable |model|::ObjectStore,
@@ -284,13 +300,13 @@ machine reserve(
     terminates by remaining
 {
     let id: u64 = staged.space.object_count;
-    transition {
+    let outcome: |exec|::ExecutionOutcome = match {
         remaining == 0 -> |exec|::ExecutionOutcome::Success,
         src >= original.space.object_count || src >= 64 || id >= 64 -> |exec|::ExecutionOutcome::InvalidState,
         _ -> {
             let child: |model|::Object = original.space.objects[src];
-            let more: bool = remaining > 1;
-            transition child.has_next == more {
+            let more: bool8 = remaining > 1;
+            match child.has_next == more {
                 false -> |exec|::ExecutionOutcome::InvalidState,
                 true -> {
                     let next: u64 = match more {
@@ -310,5 +326,6 @@ machine reserve(
                 }
             }
         }
-    }
+    };
+    outcome
 }

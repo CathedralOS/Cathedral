@@ -21,7 +21,7 @@ const MAX_DIM: u64 = |fb|::MAX_DIM;
 
 machine release_if(
     gate: @|kernel|::Gate,
-    should: bool,
+    should: bool8,
     handle: u64
 )
     reaches none
@@ -31,6 +31,7 @@ machine release_if(
         true -> blocks? rel(gate, handle),
         _ -> done()
     }
+
     machine rel(
         gate: @|kernel|::Gate,
         handle: u64
@@ -40,6 +41,7 @@ machine release_if(
     {
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
     }
+
     machine done()
         reaches none
     {
@@ -69,7 +71,7 @@ machine reject_obj(
 public machine process_resource_set(
     gate: @|kernel|::Gate,
     comp: @mutable |comp_engine|::CompositorState,
-    is_control: bool,
+    is_control: bool8,
     frame: |conn|::Frame,
     object: u64
 ) -> [u64; 6]
@@ -122,7 +124,8 @@ public machine process_resource_set(
         reaches none
         blocks?
     {
-        transition |wire|::valid_image(rw, rh, stride, bytes) {
+        let condition: bool8 = |wire|::valid_image(rw, rh, stride, bytes);
+        transition condition {
             true -> blocks? map_obj(gate, comp, owner_scope, res_id, gen, rw, rh, stride, bytes, object),
             _ -> blocks? reject_obj(gate, object, |user|::INVALID_ARGUMENT)
         }
@@ -203,17 +206,18 @@ public machine process_resource_drop(
     surf: @|fb|::HardwareSurface,
     comp: @mutable |comp_engine|::CompositorState,
     draw_buf: @mutable [u8; 4096],
-    is_control: bool,
+    is_control: bool8,
     frame: |conn|::Frame
 ) -> [u64; 6]
     requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
     reaches none
     blocks?
 {
-    transition !is_control {
+    let outcome: [u64; 6] = match !is_control {
         true -> (err_words(|user|::DENIED)),
         _ -> blocks? validate_drop(gate, surf, comp, draw_buf, frame)
-    }
+    };
+    outcome
 
     machine validate_drop(
         gate: @|kernel|::Gate,
@@ -230,13 +234,14 @@ public machine process_resource_drop(
         let owner_scope: u64 = frame.payload[1u64];
         let res_id: u64 = frame.payload[2u64];
         let mask: u64 = frame.payload[3u64];
-        transition {
+        let outcome: [u64; 6] = match {
             frame.bytes != 48u64 || op != |draw|::MATRIX_RESOURCE_DROP || frame.payload[4u64] != 0u64 || frame.payload[5u64] != 0u64 ->
                 (err_words(|user|::INVALID_ARGUMENT)),
             res_id != 0u64 && mask == 0u64 -> blocks? drop_one(gate, surf, comp, draw_buf, owner_scope, res_id),
             res_id == 0u64 && mask != 0u64 -> blocks? drop_scope(gate, surf, comp, draw_buf, owner_scope, mask),
             _ -> (err_words(|user|::INVALID_ARGUMENT))
-        }
+        };
+        outcome
     }
 
     machine drop_one(
@@ -316,7 +321,7 @@ public machine process_resource_drop(
         draw_buf: @mutable [u8; 4096],
         owner_scope: u64,
         mask: u64,
-        any: bool
+        any: bool8
     )
         requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
         reaches none
@@ -381,7 +386,7 @@ public machine process_resource_drop(
     }
 
     machine maybe_push(
-        cond: bool,
+        cond: bool8,
         r: |geometry|::Rect,
         dmg: @mutable |geometry|::DamageList
     )
@@ -389,14 +394,14 @@ public machine process_resource_drop(
         ensures dmg.count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
     {
-        transition cond {
+        match cond {
             true -> (|geometry|::damage_push(dmg, r)),
             _ -> done()
-        }
+        };
     }
 
     machine bool_u64(
-        b: bool
+        b: bool8
     ) -> u64
         reaches none
     {
@@ -417,7 +422,7 @@ public machine process_draw(
     surf: @|fb|::HardwareSurface,
     comp: @mutable |comp_engine|::CompositorState,
     draw_buf: @mutable [u8; 4096],
-    is_control: bool,
+    is_control: bool8,
     frame: |conn|::Frame,
     object: u64
 ) -> [u64; 6]
@@ -453,7 +458,7 @@ public machine process_draw(
         let rh: u64 = frame.payload[4u64];
         let owner_scope: u64 = frame.payload[5u64];
         let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
-        let rect_ok: bool = (rw == 0u64 && rh == 0u64) || |display|::valid_rect(surf.width, surf.height, x, y, rw, rh);
+        let rect_ok: bool8 = (rw == 0u64 && rh == 0u64) || |display|::valid_rect(surf.width, surf.height, x, y, rw, rh);
         transition frame.bytes == 48u64 && lo == |draw|::MATRIX_DRAW && tile_index < |wire|::MATRIX_TILES && flags <= 1u64 && hi == 0u64 && pages == 1u64
                 && rect_ok && !comp.presentation.has_revision {
             true -> blocks? map_batch(gate, surf, comp, draw_buf, tile_index, flags, x, y, rw, rh, owner_scope, object),
@@ -613,10 +618,11 @@ public machine process_draw(
     ) -> |geometry|::Rect
         reaches none
     {
-        transition rw == 0u64 && rh == 0u64 {
+        let outcome: |geometry|::Rect = match rw == 0u64 && rh == 0u64 {
             true -> (|geometry|::rect_empty()),
             _ -> (|geometry|::Rect { x: x, y: y, w: rw, h: rh })
-        }
+        };
+        outcome
     }
 
     machine finalize_custody(

@@ -23,7 +23,7 @@ const RX: u64 = 15;
 public const WAKE: u64 = 16;
 
 public data Session {
-    chooser: bool;
+    chooser: bool8;
     offered_copy: |transfer|::Offer;
     browser: |browser|::Session;
     edit: |edit|::Session;
@@ -33,30 +33,30 @@ public data Session {
     object: |objects|::Object;
     step: u64;
     tick: u64;
-    closing: bool;
-    issued: bool;
+    closing: bool8;
+    issued: bool8;
     sequence: u64;
     grant: u64;
-    acquired: bool;
-    bell: bool;
-    owner_bell: bool;
-    wake: bool;
+    acquired: bool8;
+    bell: bool8;
+    owner_bell: bool8;
+    wake: bool8;
 }
 
 public machine handle(
     m: @mutable |cpu|::Cpu,
     s: @mutable Session
-) -> bool {
+) -> bool8 {
     let op: u64 = m.regs[0];
     let a: u64 = m.regs[7];
     let b: u64 = m.regs[6];
     let c: u64 = m.regs[2];
-    transition {
+    let outcome: bool8 = match {
         m.status != |cpu|::TRAP -> (false),
         op == |user|::NOTIFY_DROP && a == WAKE && s.acquired && b == 0 && c == 0 -> {
             s.closing = true;
             s.acquired = false;
-            transition {
+            match {
                 _ -> |execute|::reply(m, 0)
             }
         },
@@ -73,13 +73,13 @@ public machine handle(
         (op == |user|::MEMORY_PAGES || op == |user|::MEMORY_MAP_SHARED) && b == 0 && c == 0 -> mapping(m, s, op, a),
         op == |user|::NOTIFY_WAIT && a == |owner|::WAIT && s.owner_bell && c == 1 -> {
             s.owner_bell = false;
-            transition {
+            match {
                 _ -> |execute|::reply(m, |user|::NOTIFY_SIGNALED)
             }
         },
         op == |user|::NOTIFY_WAIT && a == WAIT && s.bell -> {
             s.bell = false;
-            transition {
+            match {
                 _ -> |execute|::reply(m, |user|::NOTIFY_SIGNALED)
             }
         },
@@ -89,7 +89,7 @@ public machine handle(
                 false -> |user|::NOTIFY_TIMED_OUT
             };
             s.wake = false;
-            transition {
+            match {
                 _ -> |execute|::reply(m, value)
             }
         },
@@ -97,7 +97,7 @@ public machine handle(
         op == |user|::NOTIFY_RECEIVE && a == RX && s.grant != 0 && s.right != WAKE -> |execute|::reply(m, |user|::TOO_SMALL),
         a == RX && s.grant != 0 && ((op == |user|::NOTIFY_RECEIVE && s.right == WAKE) || (op == |user|::IPC_RECEIVE_CAP && s.right != WAKE)) -> {
             let packet: [u64; 3] = [8, s.right, s.grant];
-            transition |gate|::output(m, b, @packet[..], 24, 8) && m.regs[0] == 8 {
+            match |gate|::output(m, b, @packet[..], 24, 8) && m.regs[0] == 8 {
                 true -> {
                     match s.right {
                         |storage|::TX -> {
@@ -116,28 +116,32 @@ public machine handle(
             }
         },
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 machine connector(
     m: @mutable |cpu|::Cpu,
     s: @mutable Session,
     a: u64
-) -> bool {
+) -> bool8 {
     let words: [u64; 8] = [1, WRITER, READER, WAIT, SIGNAL, TX, RX, 0];
-    transition |gate|::output(m, a, @words[..], 64, 0) && m.regs[0] == 0 {
+    let outcome: bool8 = match |gate|::output(m, a, @words[..], 64, 0) && m.regs[0] == 0 {
         true -> {
             s.issued = true;
             true
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 machine mapping(
     m: @mutable |cpu|::Cpu,
     s: @Session,
     op: u64,
     name: u64
-) -> bool {
+) -> bool8 {
     let slot: u64 = match {
         name == |owner|::WRITER -> 0,
         name == |owner|::READER -> 1,
@@ -147,31 +151,33 @@ machine mapping(
         s.storage.step == |storage|::READY && name == |storage|::READER -> 7,
         _ -> 4
     };
-    transition {
+    let outcome: bool8 = match {
         slot == 4 -> |execute|::reply(m, |user|::BAD_HANDLE),
         op == |user|::MEMORY_PAGES -> |execute|::reply(m, 1),
         _ -> {
             m.active = m.active | (1u64 << (slot & 7));
-            transition {
+            match {
                 _ -> |execute|::reply(m, |cpu|::page_address(slot))
             }
         }
-    }
+    };
+    outcome
 }
+
 machine wait(
     m: @mutable |cpu|::Cpu,
     s: @Session,
     a: u64,
     count: u64,
     i: u64
-) -> bool
+) -> bool8
     terminates by i -> |nat|::Nat::IncreasingTo(4u64)
 {
-    transition i < count && i < 4 {
+    let outcome: bool8 = match i < count && i < 4 {
         true -> {
             let kind: u64 = |cpu|::input(m, a, 8);
             let handle: u64 = |cpu|::input(m, a +| 8, 8);
-            let ready: bool = match kind {
+            let ready: bool8 = match kind {
                 0 ->
                     (handle == |owner|::RX && |owner|::queued(s.step)) || (handle == RX && s.grant != 0) || (handle == |storage|::RX && |storage|::queued(@s.storage)),
                 2 ->
@@ -179,19 +185,20 @@ machine wait(
                         && s.storage.bell),
                 _ -> false
             };
-            transition ready {
+            match ready {
                 true -> |execute|::reply(m, i),
                 false -> wait(m, s, a +| 16, count, i + 1)
             }
         },
         false -> |execute|::reply(m, |user|::TIMED_OUT)
-    }
+    };
+    outcome
 }
 
 public machine waiting(
     m: @|cpu|::Cpu,
     s: @Session
-) -> bool {
+) -> bool8 {
     let a: u64 = m.regs[7];
     let n: u64 = m.regs[6];
     m.status == |cpu|::TRAP && m.regs[0] == |user|::EVENT_WAIT && s.acquired && !s.wake && !s.owner_bell && !s.bell && s.grant == 0 && m.regs[2] > s.tick
@@ -199,15 +206,16 @@ public machine waiting(
         && (n == 1 || (|cpu|::input(m, a +| 16, 8) == |user|::WAIT_NOTIFICATION && |cpu|::input(m, a +| 24, 8) == |owner|::WAIT && |cpu|::input(m, a +| 32, 8) == |user|::WAIT_IPC
         && |cpu|::input(m, a +| 40, 8) == |owner|::RX))
 }
+
 machine cleanup(
     m: @mutable |cpu|::Cpu,
     op: u64,
     name: u64
-) -> bool {
-    transition {
+) -> bool8 {
+    let outcome: bool8 = match {
         op == |user|::MEMORY_RELEASE && (name == WRITER || name == READER || name == |owner|::WRITER || name == |owner|::READER) -> {
             m.active = 0;
-            transition {
+            match {
                 _ -> |execute|::reply(m, 0)
             }
         },
@@ -215,5 +223,6 @@ machine cleanup(
         op == |user|::NOTIFY_CONTROL && name == 8 -> |execute|::reply(m, 0),
         op == |user|::NOTIFY_DROP && (name == WAIT || name == SIGNAL || name == |owner|::WAIT || name == 8 || name == 9) -> |execute|::reply(m, 0),
         _ -> (false)
-    }
+    };
+    outcome
 }

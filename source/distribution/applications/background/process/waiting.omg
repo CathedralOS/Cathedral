@@ -23,6 +23,7 @@ public machine next(
         |time|::Tick::Failed { code } -> failed(code)
     }
 }
+
 machine deadline(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -33,11 +34,13 @@ machine deadline(
     blocks?
     terminates?
 {
-    transition ticks <= 0x7fffffffffffffffu64 {
+    let outcome: |model|::Event = match ticks <= 0x7fffffffffffffffu64 {
         true -> blocks? poll(gate, context, now, |time|::after(now, ticks)),
         _ -> failed(|protocol_main|::INVALID_ARGUMENT)
-    }
+    };
+    outcome
 }
+
 machine poll(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -53,6 +56,7 @@ machine poll(
         _ -> blocks? input(gate, context, now, deadline)
     }
 }
+
 machine owner(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -69,6 +73,7 @@ machine owner(
         _ -> blocks? input(gate, context, now, deadline)
     }
 }
+
 machine control(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -79,27 +84,30 @@ machine control(
 {
     |model|::Event::Control { accepted: observe(gate, context, bytes, words) }
 }
+
 // Both idle and broker-wait paths record receipt at the same boundary.
 public machine observe(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
     bytes: u64,
     words: [u64; 8]
-) -> bool
+) -> bool8
     reaches none
 {
     |diagnostic|::control(gate, context.clock, @mutable context.trace, 1u64);
     accepts(bytes, words)
 }
+
 // Background has no unsaved work. The same exact owner protocol applies while
 // idle and while presentation is pending; it cannot authorize another app's loss.
 public machine accepts(
     bytes: u64,
     words: [u64; 8]
-) -> bool {
+) -> bool8 {
     bytes == 64u64 && (words[0] == |protocol_main|::HEALTH || words[0] == |protocol_main|::LOSS) && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64
         && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64
 }
+
 machine input(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -111,13 +119,15 @@ machine input(
     terminates?
 {
     let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, context.services.wake, now, 1u64);
-    transition {
+    let outcome: |model|::Event = match {
         hint == |kernel|::NOTIFY_SIGNALED -> (|model|::Event::Wake),
         hint != |kernel|::NOTIFY_TIMED_OUT -> failed(hint),
         |time|::reached(now, deadline) -> (|model|::Event::Wake),
         _ -> blocks? park(gate, context, deadline)
-    }
+    };
+    outcome
 }
+
 machine park(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -134,6 +144,7 @@ machine park(
         true -> blocks? wait_with_owner_interests(gate, context, interests, deadline),
         _ -> blocks? wait(gate, context, interests, 1u64, deadline)
     }
+
     machine wait_with_owner_interests(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
@@ -151,6 +162,7 @@ machine park(
         blocks? wait(gate, context, combined_wait_interests, 3u64, deadline)
     }
 }
+
 machine wait(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -169,6 +181,7 @@ machine wait(
         _ -> blocks? bad_wait(gate, context, deadline, status)
     }
 }
+
 machine bad_wait(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -183,6 +196,7 @@ machine bad_wait(
         true -> blocks? retire_owner(gate, context, deadline),
         _ -> failed(code)
     }
+
     machine retire_owner(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
@@ -193,11 +207,13 @@ machine bad_wait(
         terminates?
     {
         blocks? |server_main|::close(gate, @mutable context.owner);
-        transition {
+        let outcome: |model|::Event = match {
             _ -> (blocks? recheck(gate, context, deadline))
-        }
+        };
+        outcome
     }
 }
+
 machine recheck(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -210,15 +226,17 @@ machine recheck(
     // A wake is a hint. Drain both sources again; peer death may still leave a
     // final complete message. A bad independent grant fails its own next check.
     let tick: |time|::Tick = |time|::read(gate, context.clock);
-    transition tick {
+    let outcome: |model|::Event = match tick {
         |time|::Tick::Read { value } -> (blocks? poll(gate, context, value, deadline)),
         |time|::Tick::Failed { code } -> failed(code)
-    }
+    };
+    outcome
 }
+
 public machine reply(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
-    accepted: bool
+    accepted: bool8
 ) -> |model|::Event
     reaches none
     blocks?
@@ -229,6 +247,7 @@ public machine reply(
         true -> blocks? send(gate, context, @words),
         _ -> blocks? refused(gate, context, words)
     }
+
     machine refused(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
@@ -242,6 +261,7 @@ public machine reply(
         refusal_reply_words[0] = |protocol_main|::DENIED;
         blocks? send(gate, context, @refusal_reply_words)
     }
+
     machine send(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
@@ -259,6 +279,7 @@ public machine reply(
         }
     }
 }
+
 machine reply_phase(
     status: u64
 ) -> u64 {
@@ -267,6 +288,7 @@ machine reply_phase(
         _ -> (3u64)
     }
 }
+
 machine failed(
     code: u64
 ) -> |model|::Event {

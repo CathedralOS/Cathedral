@@ -20,35 +20,37 @@ public machine hit(
     w: @|workspace|::Session,
     x: u64,
     y: u64,
-    manage: bool
+    manage: bool8
 ) -> u64 {
     let i: u64 = w.depth -| 1;
     transition w.depth > 0 && i < 3 {
         true -> button(@w.levels[i].bar, x, y, manage),
         false -> (0)
     }
+
     machine button(
         l: @|launcher|::Launcher,
         x: u64,
         y: u64,
-        manage: bool
+        manage: bool8
     ) -> u64 {
         let left: u64 = l.view.bounds.x +| l.view.bar.x;
         let top: u64 = l.view.bounds.y +| l.view.bar.y;
         let add: |place|::Rectangle = |launcher|::install_button(l);
         let pins: u64 = left +| l.app.dock.pins;
         let pitch: u64 = l.app.dock.pitch;
-        transition {
+        let outcome: u64 = match {
             !manage && x >= left && y >= top && |panes|::inside(add, x -| left, y -| top) -> (1),
             manage && !l.app.editing && y >= top && y < top +| l.view.bar.height && x >= pins && x < left +| l.view.bar.width && pitch > 0 -> {
                 let cell: u64 = (x -| pins) / pitch +| 1;
-                transition cell < 6 && cell < l.app.entries.count && l.app.entries.ids[cell] >= 5 && l.app.entries.ids[cell] <= 6 {
+                match cell < 6 && cell < l.app.entries.count && l.app.entries.ids[cell] >= 5 && l.app.entries.ids[cell] <= 6 {
                     true -> (l.app.entries.ids[cell]),
                     false -> (0)
                 }
             },
             _ -> (0)
-        }
+        };
+        outcome
     }
 }
 
@@ -59,9 +61,10 @@ public data Menu [copy] {
     user: u64;
     depth: u64;
     revision: u64;
-    assigned: bool;
+    assigned: bool8;
     bounds: |place|::Rectangle;
 }
+
 public machine menu(
     w: @|workspace|::Session,
     x: u64,
@@ -70,12 +73,12 @@ public machine menu(
     let id: u64 = hit(w, x, y, true);
     let i: u64 = w.depth -| 1;
     let blank: Menu;
-    transition id >= 5 && i < 3 && !|workspace|::modal(w) {
+    let outcome: Menu = match id >= 5 && i < 3 && !|workspace|::modal(w) {
         true -> {
             let view: |settings|::Layout = w.levels[i].bar.view;
             let a: |place|::Rectangle = |settings|::absolute(view, view.app);
             let realm: u64 = (w.user -| 1) *| 3 +| i;
-            let assigned: bool = realm < 9 && w.cabinets[realm].role == id;
+            let assigned: bool8 = realm < 9 && w.cabinets[realm].role == id;
             let wide: u64 = match a.width >= 368 {
                 true -> 368,
                 false -> 224
@@ -92,11 +95,13 @@ public machine menu(
             }
         },
         false -> (blank)
-    }
+    };
+    outcome
 }
+
 machine choice(
     m: Menu,
-    remove: bool
+    remove: bool8
 ) -> |place|::Rectangle {
     let offset: u64 = match remove {
         true -> 128,
@@ -104,11 +109,13 @@ machine choice(
     };
     |panes|::rect(m.bounds.x +| offset, m.bounds.y +| 8, 88, 36)
 }
+
 machine role_button(
     m: Menu
 ) -> |place|::Rectangle {
     |panes|::rect(m.bounds.x +| 224, m.bounds.y +| 8, 136, 36)
 }
+
 public machine draw(
     m: Menu,
     s: @mutable |screen|::Screen
@@ -145,7 +152,8 @@ public machine draw(
                 0xb5ddff
             ),
         false -> {}
-    }
+    };
+
     machine action(
         s: @mutable |screen|::Screen,
         r: |place|::Rectangle,
@@ -159,12 +167,14 @@ public machine draw(
         |ink|::text(s, r.x +| 20, r.y +| 10, label, color)
     }
 }
+
 public data Pick [copy] {
     case Update;
     case Remove;
     case Role;
     case Cancel;
 }
+
 public machine pick(
     w: @|workspace|::Session,
     m: Menu,
@@ -172,14 +182,15 @@ public machine pick(
     y: u64
 ) -> Pick {
     let i: u64 = w.depth -| 1;
-    match {
+    let outcome: Pick = match {
         m.target < 5 || m.target > 6 || m.user != w.user || m.depth != w.depth || w.depth == 0 || i >= 3 || w.levels[i].bar.catalogue_revision != m.revision ->
             Pick::Cancel,
         |panes|::inside(choice(m, false), x, y) -> Pick::Update,
         |panes|::inside(choice(m, true), x, y) -> Pick::Remove,
         m.bounds.width == 368 && |panes|::inside(role_button(m), x, y) -> Pick::Role,
         _ -> Pick::Cancel
-    }
+    };
+    outcome
 }
 
 // A replacement receives catalogue access on its separate role launch
@@ -188,13 +199,13 @@ public machine assign(
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen,
     m: Menu
-) -> bool
+) -> bool8
     terminates?
 {
     let i: u64 = w.depth -| 1;
     let realm: u64 = (w.user -| 1) *| 3 +| i;
     let k: u64 = m.target -| 5;
-    transition {
+    let outcome: bool8 = match {
         w.user == 0 || w.depth == 0 || w.depth != m.depth || w.user != m.user || i >= 3 || realm >= 9 || m.target < 5 || k >= 2 || w.io.failed || w.seat.withheld_at != 0 || |workspace|::modal(w) ->
             (false),
         w.levels[i].bar.catalogue_revision != m.revision || w.levels[i].bar.directory.read_only || w.levels[i].bar.owner.no_app_storage || w.levels[i].bar.app.expanded || w.levels[i].bar.app.editing || (w.cabinets[realm].role == m.target) != m.assigned ->
@@ -210,7 +221,8 @@ public machine assign(
             |workspace|::hotkey(w, s, 7);
             true
         }
-    }
+    };
+    outcome
 }
 
 // Check before showing the picker, then again immediately before publication.
@@ -218,7 +230,7 @@ public machine assign(
 public machine busy(
     w: @|workspace|::Session,
     target: u64
-) -> bool {
+) -> bool8 {
     let i: u64 = w.depth -| 1;
     let slot: u64 = target -| 5;
     w.depth > 0 && i < 3 && target >= 5 && slot < 2 && (|tasks|::position(@w.levels[i].bar.owner, target) != 0 || w.levels[i].guests[slot].state != |runner|::EMPTY
@@ -232,6 +244,7 @@ data Action [copy] {
     case Review;
     case Update;
 }
+
 public machine file(
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen,
@@ -243,6 +256,7 @@ public machine file(
         _ -> apply(w, s, source, 0, Action::File)
     }
 }
+
 public machine change(
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen,
@@ -259,12 +273,13 @@ public machine change(
         _ -> apply(w, s, source, remove, action)
     }
 }
+
 public machine update(
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen,
     source: @|packages|::Source,
     target: u64,
-    approved: bool
+    approved: bool8
 ) -> |packages|::Result
     terminates?
 {
@@ -276,6 +291,7 @@ public machine update(
         _ -> apply(w, s, source, target, action)
     }
 }
+
 machine apply(
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen,
@@ -288,10 +304,10 @@ machine apply(
     let i: u64 = w.depth -| 1;
     let realm: u64 = (w.user -| 1) *| 3 +| i;
     let slot: u64 = target -| 5;
-    transition w.depth > 0 && i < 3 && w.user > 0 && realm < 9 && w.read_only_at == 0 && !w.io.failed && !w.levels[i].bar.app.editing && !|workspace|::modal(w)
-            && !|workspace|::pending_close(w) {
+    let outcome: |packages|::Result = match w.depth > 0 && i < 3 && w.user > 0 && realm < 9 && w.read_only_at == 0 && !w.io.failed && !w.levels[i].bar.app.editing
+            && !|workspace|::modal(w) && !|workspace|::pending_close(w) {
         true -> {
-            let storage: bool = !w.levels[i].bar.owner.no_app_storage;
+            let storage: bool8 = !w.levels[i].bar.owner.no_app_storage;
             let changed: u64 = match action in Action::Add {
                 true ->
                     match w.shelves[realm].items[0].length == 0 {
@@ -300,7 +316,7 @@ machine apply(
                     },
                 false -> target
             };
-            let full: bool = w.shelves[realm].items[0].length != 0 && w.shelves[realm].items[1].length != 0;
+            let full: bool8 = w.shelves[realm].items[0].length != 0 && w.shelves[realm].items[1].length != 0;
             let result: |packages|::Result = match {
                 action in Action::Add && source.length > 0 && source.length <= 2097152 && storage && |objects|::find(@w.objects[realm], @source.bytes[0..source.length]) != 0 ->
                     |packages|::Result::Exists,
@@ -356,5 +372,6 @@ machine apply(
             result
         },
         false -> (|packages|::Result::Denied)
-    }
+    };
+    outcome
 }

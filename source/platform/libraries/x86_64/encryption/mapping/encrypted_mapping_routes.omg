@@ -19,8 +19,8 @@ public machine plan(
 ) -> |mapping_routes|::RoutePlan {
     let address_mask: u64 = profile.address_mask;
     let physical_mask: u64 = profile.bit_mask;
-    let valid_page: bool = |pages|::start_valid(page, size, false);
-    let valid_request: bool = request_valid(address_mask, physical_mask, request, size);
+    let valid_page: bool8 = |pages|::start_valid(page, size, false);
+    let valid_request: bool8 = request_valid(address_mask, physical_mask, request, size);
     transition valid_page && valid_request {
         true -> begin(address_mask, physical_mask, path, allocations, page, size, request),
         _ ->
@@ -37,6 +37,7 @@ public machine plan(
                 outcome: |mapping_routes|::Outcome::InvalidInput
             })
     }
+
     machine begin(
         address_mask: u64,
         physical_mask: u64,
@@ -65,32 +66,35 @@ public machine plan(
         |mapping_routes|::RoutePlan { edits: edits, outcome: outcome }
     }
 }
+
 machine request_valid(
     address_mask: u64,
     physical_mask: u64,
     request: |mapping_routes|::Request,
     size: u64
-) -> bool {
+) -> bool8 {
     transition request {
         |mapping_routes|::Request::Map { frame, flags, parent_flags } -> frame_valid(address_mask, physical_mask, frame, size),
         |mapping_routes|::Request::SetParent { level, table_flags } -> (level >= 2 && level <= 4),
         _ -> (true)
     }
+
     machine frame_valid(
         address_mask: u64,
         physical_mask: u64,
         frame: u64,
         size: u64
-    ) -> bool {
+    ) -> bool8 {
         let profile: |memory_encryption|::State = |memory_encryption|::State {
             address_mask: address_mask,
             bit_mask: physical_mask,
             reversed: false
         };
-        let valid: bool = |encrypted_mapping_plans|::frame_valid(profile, frame, size);
+        let valid: bool8 = |encrypted_mapping_plans|::frame_valid(profile, frame, size);
         valid
     }
 }
+
 machine target_index(
     size: u64,
     request: |mapping_routes|::Request
@@ -99,6 +103,7 @@ machine target_index(
         |mapping_routes|::Request::SetParent { level, table_flags } -> parent(level),
         _ -> leaf(size)
     }
+
     machine leaf(
         size: u64
     ) -> u8 {
@@ -108,6 +113,7 @@ machine target_index(
             _ -> (3)
         }
     }
+
     machine parent(
         level: u8
     ) -> u8 {
@@ -117,6 +123,7 @@ machine target_index(
         }
     }
 }
+
 machine route(
     address_mask: u64,
     physical_mask: u64,
@@ -128,12 +135,14 @@ machine route(
     target: u8
 ) -> |mapping_routes|::Outcome {
     let leaf: u8 = target_index(size, |mapping_routes|::Request::Translate);
-    transition {
+    let outcome: |mapping_routes|::Outcome = match {
         target > leaf -> (|mapping_routes|::Outcome::ParentHugePage),
         target == leaf && is_parent_request(request) -> (|mapping_routes|::Outcome::ParentHugePage),
         target == 0 -> complete(address_mask, physical_mask, edits, size, request, 0),
         _ -> first(address_mask, physical_mask, path, allocations, edits, size, request, target)
-    }
+    };
+    outcome
+
     machine first(
         address_mask: u64,
         physical_mask: u64,
@@ -150,6 +159,7 @@ machine route(
             _ -> (result)
         }
     }
+
     machine second(
         address_mask: u64,
         physical_mask: u64,
@@ -165,6 +175,7 @@ machine route(
             _ -> descend_second(address_mask, physical_mask, path, allocations, edits, size, request, target)
         }
     }
+
     machine descend_second(
         address_mask: u64,
         physical_mask: u64,
@@ -181,6 +192,7 @@ machine route(
             _ -> (result)
         }
     }
+
     machine third(
         address_mask: u64,
         physical_mask: u64,
@@ -196,6 +208,7 @@ machine route(
             _ -> descend_third(address_mask, physical_mask, path, allocations, edits, size, request)
         }
     }
+
     machine descend_third(
         address_mask: u64,
         physical_mask: u64,
@@ -211,6 +224,7 @@ machine route(
             _ -> (result)
         }
     }
+
     machine complete(
         address_mask: u64,
         physical_mask: u64,
@@ -225,14 +239,16 @@ machine route(
         result
     }
 }
+
 machine is_parent_request(
     request: |mapping_routes|::Request
-) -> bool {
+) -> bool8 {
     transition request {
         |mapping_routes|::Request::SetParent { level, table_flags } -> (true),
         _ -> (false)
     }
 }
+
 machine parent_step(
     address_mask: u64,
     physical_mask: u64,
@@ -251,6 +267,7 @@ machine parent_step(
             mapping(address_mask, physical_mask, path, allocations, edits, index, word, parent_flags),
         _ -> existing(address_mask, physical_mask, path, edits, index, word)
     }
+
     machine mapping(
         address_mask: u64,
         physical_mask: u64,
@@ -276,6 +293,7 @@ machine parent_step(
             _ -> (|mapping_routes|::Outcome::ChildFailure { child: child })
         }
     }
+
     machine existing(
         address_mask: u64,
         physical_mask: u64,
@@ -287,14 +305,15 @@ machine parent_step(
         requires index >= 0 && index <= 2
     {
         let address: u64 = word & address_mask;
-        let present: bool = (word & 1) != 0;
-        let huge: bool = (word & 128) != 0;
+        let present: bool8 = (word & 1) != 0;
+        let huge: bool8 = (word & 128) != 0;
         transition {
             !present -> (|mapping_routes|::Outcome::ParentNotMapped),
             huge -> (|mapping_routes|::Outcome::ParentHugePage),
             _ -> ready_child(address_mask, physical_mask, path, edits, index, address, false)
         }
     }
+
     machine ready_child(
         address_mask: u64,
         physical_mask: u64,
@@ -302,7 +321,7 @@ machine parent_step(
         edits: @mutable |mapping_routes|::Edits,
         index: u8,
         address: u64,
-        zero: bool
+        zero: bool8
     ) -> |mapping_routes|::Outcome
         requires index >= 0 && index <= 2
     {
@@ -310,6 +329,7 @@ machine parent_step(
         result
     }
 }
+
 machine allocation(
     allocations: @|mapping_routes|::AllocationInputs,
     edits: @mutable |mapping_routes|::Edits,
@@ -320,6 +340,7 @@ machine allocation(
         true -> consume(allocations, edits, count),
         _ -> (|mapping_plans|::FrameSupply::Unavailable)
     }
+
     machine consume(
         allocations: @|mapping_routes|::AllocationInputs,
         edits: @mutable |mapping_routes|::Edits,
@@ -332,19 +353,21 @@ machine allocation(
         supplied
     }
 }
+
 machine record_word(
     edits: @mutable |mapping_routes|::Edits,
     index: u8,
     word: u64,
-    write: bool
+    write: bool8
 )
     requires index >= 0 && index <= 3
 {
     edits.words[index] = word;
-    transition write {
+    match write {
         true -> record(edits, index),
         _ -> {}
-    }
+    };
+
     machine record(
         edits: @mutable |mapping_routes|::Edits,
         index: u8
@@ -354,12 +377,13 @@ machine record_word(
         edits.write_mask = edits.write_mask | ((1 as u8) << index);
     }
 }
+
 machine child_ready(
     path: @|mapping_routes|::CapturedPath,
     edits: @mutable |mapping_routes|::Edits,
     index: u8,
     address: u64,
-    zero: bool
+    zero: bool8
 ) -> |mapping_routes|::Outcome
     requires index >= 0 && index <= 2
 {
@@ -368,6 +392,7 @@ machine child_ready(
         true -> cleared(edits, next, address),
         _ -> capture(path, edits, next, address)
     }
+
     machine cleared(
         edits: @mutable |mapping_routes|::Edits,
         next: u8,
@@ -380,6 +405,7 @@ machine child_ready(
         edits.zero_mask = edits.zero_mask | ((1 as u8) << next);
         |mapping_routes|::Outcome::Continue
     }
+
     machine capture(
         path: @|mapping_routes|::CapturedPath,
         edits: @mutable |mapping_routes|::Edits,
@@ -395,6 +421,7 @@ machine child_ready(
         }
     }
 }
+
 machine finish(
     address_mask: u64,
     physical_mask: u64,
@@ -411,6 +438,7 @@ machine finish(
     record_word(edits, index, leaf.word, leaf.write);
     |mapping_routes|::Outcome::Leaf { leaf: leaf }
 }
+
 machine leaf_decision(
     address_mask: u64,
     physical_mask: u64,
@@ -425,6 +453,7 @@ machine leaf_decision(
         |mapping_routes|::Request::SetParent { level, table_flags } -> updating(address_mask, physical_mask, word, 4096, table_flags),
         _ -> translating(address_mask, physical_mask, word, size)
     }
+
     machine mapping(
         address_mask: u64,
         physical_mask: u64,
@@ -441,6 +470,7 @@ machine leaf_decision(
         mutable result: |mapping_plans|::LeafPlan = |encrypted_mapping_plans|::map_leaf(profile, word, frame, size, flags);
         result
     }
+
     machine unmapping(
         address_mask: u64,
         physical_mask: u64,
@@ -455,6 +485,7 @@ machine leaf_decision(
         mutable result: |mapping_plans|::LeafPlan = |encrypted_mapping_plans|::unmap_leaf(profile, word, size);
         result
     }
+
     machine updating(
         address_mask: u64,
         physical_mask: u64,
@@ -470,6 +501,7 @@ machine leaf_decision(
         mutable result: |mapping_plans|::LeafPlan = |encrypted_mapping_plans|::update_leaf_flags(profile, word, size, flags);
         result
     }
+
     machine translating(
         address_mask: u64,
         physical_mask: u64,

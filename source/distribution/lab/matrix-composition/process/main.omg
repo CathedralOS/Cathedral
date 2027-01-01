@@ -26,12 +26,12 @@ public data State {
     slots: [|admission_main|::Admitted; 3];
     world: |level|::World;
     parent: |services_main|::Services;
-    has_parent: bool;
+    has_parent: bool8;
     probe: |probe|::Probe;
     clock: u64;
     deadline: u64;
     // The channel-exhaustion probe waits until every listener holds its bell.
-    probe_rollback: bool;
+    probe_rollback: bool8;
     // Proof-only observations: the last packet presented upstream, erasures flushed.
     last_presented: [u64; 8];
     erased: u64;
@@ -46,7 +46,15 @@ public data State {
     layout_rows: [|geometry|::Rect; 5];
 }
 public ProgramProvider satisfies |entry|::Program {
-    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+    machine run(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable context: State;
         let status: u64 = blocks? |startup|::open(gate, @mutable context);
         transition status == 0u64 {
@@ -55,20 +63,47 @@ public ProgramProvider satisfies |entry|::Program {
         }
     }
 }
-machine serve(gate: @|kernel|::Gate, context: @mutable State) -> u64 reaches none blocks? terminates? {
+
+machine serve(
+    gate: @|kernel|::Gate,
+    context: @mutable State
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? turn(gate, context, value),
         _ -> blocks? cleanup(gate, context, 401u64)
     }
 }
-machine turn(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches none blocks? terminates? {
-    transition |time|::reached(now, context.deadline) {
+
+machine turn(
+    gate: @|kernel|::Gate,
+    context: @mutable State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let condition: bool8 = |time|::reached(now, context.deadline);
+    transition condition {
         true -> blocks? cleanup(gate, context, 402u64),
         _ -> blocks? served(gate, context, now)
     }
 }
-machine served(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches none blocks? terminates? {
+
+machine served(
+    gate: @|kernel|::Gate,
+    context: @mutable State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let probed: u64 = blocks? |rollback|::deferred(gate, context, now);
     let commanded: u64 = blocks? |commands|::step(gate, context, now);
     let first: u64 = blocks? |slots|::step(gate, context, 0u64, now);
@@ -81,7 +116,15 @@ machine served(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 
         _ -> blocks? cleanup(gate, context, 403u64)
     }
 }
-machine parked(gate: @|kernel|::Gate, context: @mutable State) -> u64 reaches none blocks? terminates? {
+
+machine parked(
+    gate: @|kernel|::Gate,
+    context: @mutable State
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable set: |waiting|::Set;
     |waiting|::reset(@mutable set, context.deadline);
     |main|::watch(@context.owner, @mutable set);
@@ -95,11 +138,20 @@ machine parked(gate: @|kernel|::Gate, context: @mutable State) -> u64 reaches no
         _ -> blocks? cleanup(gate, context, 404u64)
     }
 }
-machine cleanup(gate: @|kernel|::Gate, context: @mutable State, status: u64) -> u64 reaches none blocks? terminates? {
- blocks? |slots|::reclaim(gate, context, 0u64);
- blocks? |slots|::reclaim(gate, context, 1u64);
- blocks? |slots|::reclaim(gate, context, 2u64);
- blocks? |main|::close(gate, @mutable context.owner);
- blocks? |services_main|::close(gate, @mutable context.parent);
+
+machine cleanup(
+    gate: @|kernel|::Gate,
+    context: @mutable State,
+    status: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? |slots|::reclaim(gate, context, 0u64);
+    blocks? |slots|::reclaim(gate, context, 1u64);
+    blocks? |slots|::reclaim(gate, context, 2u64);
+    blocks? |main|::close(gate, @mutable context.owner);
+    blocks? |services_main|::close(gate, @mutable context.parent);
     status
 }

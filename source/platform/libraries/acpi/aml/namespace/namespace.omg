@@ -5,6 +5,7 @@
 use {omega}/language/core/math/nat.omg;
 use model.omg;
 use namespace/names.omg;
+
 machine level_entry(
     path: |model|::Path,
     kind: |model|::LevelKind
@@ -18,10 +19,11 @@ machine level_entry(
         alias: false
     }
 }
+
 machine object_entry(
     path: |model|::Path,
     object: u64,
-    alias: bool
+    alias: bool8
 ) -> |model|::Entry {
     |model|::Entry {
         path: path,
@@ -32,6 +34,7 @@ machine object_entry(
         alias: alias
     }
 }
+
 public machine empty(
 ) -> |model|::Namespace {
     mutable updated_namespace: |model|::Namespace;
@@ -40,6 +43,7 @@ public machine empty(
     updated_namespace.count = 1;
     updated_namespace
 }
+
 // A slot belongs to this snapshot only after allocation. Unused backing
 // may contain initialized data and is not an entry or an object.
 public machine entry_at(
@@ -64,6 +68,7 @@ public machine entry_at(
             })
     }
 }
+
 public machine object_at(
     space: |model|::Namespace,
     index: u64
@@ -73,6 +78,7 @@ public machine object_at(
         _ -> (|model|::Object { value: |model|::Value::Uninitialized, has_next: false, next: 0 })
     }
 }
+
 machine entry_set(
     space: |model|::Namespace,
     index: u64,
@@ -82,6 +88,7 @@ machine entry_set(
         true -> set(space, index, entry),
         _ -> (space)
     }
+
     machine set(
         space: |model|::Namespace,
         index: u64,
@@ -94,6 +101,7 @@ machine entry_set(
         updated_namespace
     }
 }
+
 public machine object_set(
     space: |model|::Namespace,
     index: u64,
@@ -103,6 +111,7 @@ public machine object_set(
         true -> set(space, index, object),
         _ -> (space)
     }
+
     machine set(
         space: |model|::Namespace,
         index: u64,
@@ -115,19 +124,22 @@ public machine object_set(
         updated_namespace
     }
 }
+
 public machine locate(
     space: |model|::Namespace,
     path: |model|::Path
 ) -> |model|::Lookup {
     locate_in(@space, path)
 }
+
 public machine locate_in(
     space: @|model|::Namespace,
     path: |model|::Path
 ) -> |model|::Lookup {
     let entries: u64 = space.count;
     let objects: u64 = space.object_count;
-    transition entries <= 32 && objects <= 64 && path.absolute && path.parents == 0 && |names|::path_valid(path) {
+    let condition: bool8 = entries <= 32 && objects <= 64 && path.absolute && path.parents == 0 && |names|::path_valid(path);
+    transition condition {
         true -> scan(space, path),
         _ ->
             (|model|::Lookup {
@@ -142,6 +154,7 @@ public machine locate_in(
                 object: 0
             })
     }
+
     machine scan(
         space: @|model|::Namespace,
         path: |model|::Path
@@ -156,6 +169,7 @@ public machine locate_in(
         result
     }
 }
+
 machine locate_loop(
     space: @|model|::Namespace,
     path: |model|::Path,
@@ -171,17 +185,20 @@ machine locate_loop(
         _ -> (result)
     }
 }
+
 machine locate_step(
     space: @|model|::Namespace,
     path: |model|::Path,
     index: u64,
     result: |model|::Lookup
 ) -> |model|::Lookup {
-    transition index < space.count && index < 32 && |names|::path_equal(space.entries[index].path, path) {
+    let condition: bool8 = index < space.count && index < 32 && |names|::path_equal(space.entries[index].path, path);
+    transition condition {
         true -> (|model|::Lookup { outcome: |model|::Outcome::Success, path: path, index: index, object: space.entries[index].object }),
         _ -> (result)
     }
 }
+
 // Resolve a retained object ID back to its surviving non-alias binding.
 public machine primary_name(
     space: @|model|::Namespace,
@@ -191,7 +208,7 @@ public machine primary_name(
     requires at <= 32
     terminates by 32 - at
 {
-    transition {
+    let dispatch_result: |model|::Lookup = match {
         space.count > 32 || space.object_count > 64 || object >= space.object_count || at >= space.count || at >= 32 ->
             |model|::Lookup {
                 outcome: |model|::Outcome::MissingObject,
@@ -211,8 +228,10 @@ public machine primary_name(
                 false -> primary_name(space, object, at + 1)
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine get_absolute(
     space: @|model|::Namespace,
     path: |model|::Path
@@ -223,6 +242,7 @@ machine get_absolute(
         _ -> (|model|::Lookup { outcome: |model|::Outcome::MissingObject, path: path, index: 0, object: 0 })
     }
 }
+
 machine level_absolute(
     space: |model|::Namespace,
     path: |model|::Path
@@ -234,6 +254,7 @@ machine level_absolute(
         _ -> (|model|::Lookup { outcome: |model|::Outcome::MissingLevel, path: path, index: 0, object: 0 })
     }
 }
+
 public machine search(
     space: |model|::Namespace,
     name: |model|::Path,
@@ -241,12 +262,13 @@ public machine search(
 ) -> |model|::Lookup {
     search_scoped(space, name, scope, false)
 }
+
 // A running method may own temporary children while retaining its object type.
 public machine search_scoped(
     space: |model|::Namespace,
     name: |model|::Path,
     scope: |model|::Path,
-    method_scope: bool
+    method_scope: bool8
 ) -> |model|::Lookup {
     let full: |model|::PathResult = |names|::resolve(name, scope);
     transition full.outcome == |model|::Outcome::Success {
@@ -264,38 +286,43 @@ public machine search_scoped(
                 object: 0
             })
     }
+
     machine choose(
         space: |model|::Namespace,
         name: |model|::Path,
         scope: |model|::Path,
         full: |model|::Path,
-        method_scope: bool
+        method_scope: bool8
     ) -> |model|::Lookup {
-        transition |names|::search_rules_apply(name) {
+        let condition: bool8 = |names|::search_rules_apply(name);
+        transition condition {
             true -> valid_start(space, name, scope, method_scope),
             _ -> exact(space, full)
         }
     }
+
     machine valid_start(
         space: |model|::Namespace,
         name: |model|::Path,
         scope: |model|::Path,
-        method_scope: bool
+        method_scope: bool8
     ) -> |model|::Lookup {
         let start: |model|::Lookup = level(space, scope);
-        transition {
+        let dispatch_result: |model|::Lookup = match {
             start.outcome == |model|::Outcome::Success -> upward(space, name, scope),
             method_scope -> {
                 let method: |model|::Lookup = get(space, scope);
                 let id: u64 = method.object;
-                transition method.outcome == |model|::Outcome::Success && id < space.object_count && id < 64 && space.objects[id].value in |model|::Value::Method {
+                match method.outcome == |model|::Outcome::Success && id < space.object_count && id < 64 && space.objects[id].value in |model|::Value::Method {
                     true -> upward(space, name, scope),
                     false -> start
                 }
             },
             _ -> (start)
-        }
+        };
+        dispatch_result
     }
+
     machine upward(
         space: |model|::Namespace,
         name: |model|::Path,
@@ -315,6 +342,7 @@ public machine search_scoped(
         let result: |model|::Lookup = search_loop(space, name, scope, initial, 0, 17);
         result
     }
+
     machine exact(
         space: |model|::Namespace,
         full: |model|::Path
@@ -323,6 +351,7 @@ public machine search_scoped(
         result
     }
 }
+
 machine search_loop(
     space: |model|::Namespace,
     name: |model|::Path,
@@ -343,6 +372,7 @@ machine search_loop(
         _ -> (result)
     }
 }
+
 machine parent_or_root(
     scope: |model|::Path,
     upper: |model|::PathResult
@@ -352,6 +382,7 @@ machine parent_or_root(
         _ -> (scope)
     }
 }
+
 machine first_lookup(
     first: |model|::Lookup,
     next: |model|::Lookup
@@ -361,6 +392,7 @@ machine first_lookup(
         _ -> (next)
     }
 }
+
 // Both namespace slots coexist at a path. Reopening a level preserves its kind.
 
 machine merge_entry(
@@ -372,6 +404,7 @@ machine merge_entry(
         true -> object(entry_with_level, candidate),
         _ -> (entry_with_level)
     }
+
     machine object(
         old: |model|::Entry,
         candidate: |model|::Entry
@@ -383,6 +416,7 @@ machine merge_entry(
         updated_entry
     }
 }
+
 machine merge_level(
     old: |model|::Entry,
     candidate: |model|::Entry
@@ -391,6 +425,7 @@ machine merge_level(
         true -> level(old, candidate),
         _ -> (old)
     }
+
     machine level(
         old: |model|::Entry,
         candidate: |model|::Entry
@@ -401,15 +436,18 @@ machine merge_level(
         updated_entry
     }
 }
+
 machine add_level_absolute(
     space: |model|::Namespace,
     path: |model|::Path,
     kind: |model|::LevelKind
 ) -> |model|::NamespaceResult {
-    transition |names|::path_valid(path) {
+    let condition: bool8 = |names|::path_valid(path);
+    transition condition {
         true -> valid(space, path, kind),
         _ -> (|model|::NamespaceResult { outcome: |model|::Outcome::InvalidName, space: space, index: 0, object: 0 })
     }
+
     machine valid(
         space: |model|::Namespace,
         path: |model|::Path,
@@ -420,6 +458,7 @@ machine add_level_absolute(
             _ -> put(space, path, kind)
         }
     }
+
     machine put(
         space: |model|::Namespace,
         path: |model|::Path,
@@ -436,6 +475,7 @@ machine add_level_absolute(
         }
     }
 }
+
 public machine allocate(
     space: |model|::Namespace,
     value: |model|::Value
@@ -449,6 +489,7 @@ public machine allocate(
         object: result.value
     }
 }
+
 machine bind_absolute(
     space: |model|::Namespace,
     path: |model|::Path,
@@ -464,6 +505,7 @@ machine bind_absolute(
         object: object
     }
 }
+
 public machine insert(
     space: |model|::Namespace,
     path: |model|::Path,
@@ -475,6 +517,7 @@ public machine insert(
         true -> put(space, updated_namespace, path, allocated),
         _ -> (|model|::NamespaceResult { outcome: allocated.outcome, space: space, index: 0, object: 0 })
     }
+
     machine put(
         original: |model|::Namespace,
         updated_namespace: |model|::Namespace,
@@ -490,6 +533,7 @@ public machine insert(
         }
     }
 }
+
 public machine alias(
     space: |model|::Namespace,
     source: |model|::Path,
@@ -518,6 +562,7 @@ machine bind_alias(
         true -> put(space, target, found.object),
         _ -> (|model|::NamespaceResult { outcome: found.outcome, space: space, index: 0, object: 0 })
     }
+
     machine put(
         space: |model|::Namespace,
         target: |model|::Path,
@@ -534,6 +579,7 @@ machine bind_alias(
         }
     }
 }
+
 public machine child(
     scope: |model|::Path,
     segment: u32
@@ -542,6 +588,7 @@ public machine child(
     let result: |model|::PathResult = |names|::resolve(name, scope);
     result
 }
+
 // Standard scopes only; OS identity, global mutex, and native methods require host policy.
 public machine predefined_scopes(
 ) -> |model|::NamespaceResult {
@@ -574,17 +621,18 @@ public machine firmware_namespace(
 ) -> |model|::NamespaceResult {
     let scopes: |model|::NamespaceResult = predefined_scopes();
     let revision: |model|::PathResult = child(|names|::root(), 0x5645525f);
-    transition scopes.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::NamespaceResult = match scopes.outcome == |model|::Outcome::Success {
         true -> {
             let version: |model|::NamespaceResult = insert(scopes.space, revision.value, |model|::Value::Integer { number: 2 });
             let lock: |model|::PathResult = child(|names|::root(), 0x5f4c475f);
-            transition version.outcome == |model|::Outcome::Success {
+            match version.outcome == |model|::Outcome::Success {
                 true -> insert(version.space, lock.value, |model|::Value::GlobalLock),
                 false -> version
             }
         },
         false -> scopes
-    }
+    };
+    dispatch_result
 }
 
 machine bump(
@@ -602,6 +650,7 @@ public machine get(
 ) -> |model|::Lookup {
     get_in(@space, path)
 }
+
 // Execution can search several enclosing scopes for one name. Borrow the
 // namespace throughout the search, including each entry comparison.
 public machine get_in(
@@ -623,6 +672,7 @@ public machine get_in(
                 object: 0
             })
     }
+
     machine checked(
         space: @|model|::Namespace,
         path: |model|::Path
@@ -651,6 +701,7 @@ public machine level(
                 object: 0
             })
     }
+
     machine checked(
         space: |model|::Namespace,
         path: |model|::Path
@@ -669,6 +720,7 @@ public machine add_level(
         true -> checked(space, path, kind),
         _ -> (|model|::NamespaceResult { outcome: |model|::Outcome::NotAbsolute, space: space, index: 0, object: 0 })
     }
+
     machine checked(
         space: |model|::Namespace,
         path: |model|::Path,
@@ -688,6 +740,7 @@ public machine bind(
         true -> checked(space, path, object),
         _ -> (|model|::NamespaceResult { outcome: |model|::Outcome::NotAbsolute, space: space, index: 0, object: 0 })
     }
+
     machine checked(
         space: |model|::Namespace,
         path: |model|::Path,
@@ -716,6 +769,7 @@ public machine allocate_mut(
         entries <= 32 && objects < 64 -> append(space, value),
         _ -> (|model|::Read { outcome: |model|::Outcome::Capacity, value: 0, next: 0, offset: 0 })
     }
+
     machine append(
         space: @mutable |model|::Namespace,
         value: |model|::Value
@@ -726,6 +780,7 @@ public machine allocate_mut(
             _ -> (|model|::Read { outcome: |model|::Outcome::Capacity, value: 0, next: 0, offset: 0 })
         }
     }
+
     machine commit(
         space: @mutable |model|::Namespace,
         value: |model|::Value,
@@ -743,6 +798,7 @@ public machine allocate_mut(
         }
     }
 }
+
 // Split an absolute object name into its containing namespace level and final
 // NameSeg. When a level is missing, return the first missing prefix.
 public data ContainingLevel [copy] {
@@ -751,13 +807,14 @@ public data ContainingLevel [copy] {
     index: u64;
     segment: u32;
 }
+
 public machine containing_level(
     space: @|model|::Namespace,
     path: |model|::Path
 ) -> ContainingLevel {
     mutable result: ContainingLevel;
     result.path = path;
-    transition {
+    let dispatch_result: ContainingLevel = match {
         !path.absolute -> {
             result.outcome = |model|::Outcome::NotAbsolute;
             result
@@ -782,8 +839,10 @@ public machine containing_level(
                 false -> missing_prefix(space, result, 0)
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine missing_prefix(
     space: @|model|::Namespace,
     result: ContainingLevel,
@@ -792,13 +851,13 @@ machine missing_prefix(
     requires count <= 16
     terminates by 16 - count
 {
-    transition count < result.path.count && count < 16 {
+    let dispatch_result: ContainingLevel = match count < result.path.count && count < 16 {
         false -> result,
         true -> {
             mutable prefix: |model|::Path = result.path;
             prefix.count = count;
             let found: |model|::Lookup = level_absolute($space, prefix);
-            transition found.outcome == |model|::Outcome::Success {
+            match found.outcome == |model|::Outcome::Success {
                 true -> missing_prefix(space, result, count + 1),
                 false -> {
                     mutable failed: ContainingLevel = result;
@@ -808,35 +867,40 @@ machine missing_prefix(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 public machine bind_mut(
     space: @mutable |model|::Namespace,
     candidate: |model|::Entry,
-    collision: bool
+    collision: bool8
 ) -> |model|::Outcome {
     transition candidate.path.absolute {
         true -> valid(space, candidate, collision),
         _ -> (|model|::Outcome::NotAbsolute)
     }
+
     machine valid(
         space: @mutable |model|::Namespace,
         candidate: |model|::Entry,
-        collision: bool
+        collision: bool8
     ) -> |model|::Outcome {
         let object: u64 = candidate.object;
         let count: u64 = space.object_count;
         let entries: u64 = space.count;
-        transition |names|::path_valid(candidate.path) && candidate.path.count > 0 && entries <= 32 && count <= 64 && (!candidate.has_object || object < count) {
+        let condition: bool8 = |names|::path_valid(candidate.path) && candidate.path.count > 0 && entries <= 32 && count <= 64 && (!candidate.has_object
+            || object < count);
+        transition condition {
             true -> parent_level(space, candidate, collision),
             _ -> (|model|::Outcome::InvalidState)
         }
     }
+
     machine parent_level(
         space: @mutable |model|::Namespace,
         candidate: |model|::Entry,
-        collision: bool
+        collision: bool8
     ) -> |model|::Outcome {
         let parent: ContainingLevel = containing_level(space, candidate.path);
         transition parent.outcome == |model|::Outcome::Success {
@@ -844,10 +908,11 @@ public machine bind_mut(
             _ -> (|model|::Outcome::MissingLevel)
         }
     }
+
     machine existing(
         space: @mutable |model|::Namespace,
         candidate: |model|::Entry,
-        collision: bool
+        collision: bool8
     ) -> |model|::Outcome {
         let found: |model|::Lookup = locate_in(space, candidate.path);
         let old: |model|::Entry = entry_at($space, found.index);
@@ -856,10 +921,11 @@ public machine bind_mut(
             _ -> room(space, candidate)
         }
     }
+
     machine replace(
         space: @mutable |model|::Namespace,
         candidate: |model|::Entry,
-        collision: bool,
+        collision: bool8,
         index: u64,
         old: |model|::Entry
     ) -> |model|::Outcome {
@@ -868,6 +934,7 @@ public machine bind_mut(
             _ -> merge(space, candidate, index, old)
         }
     }
+
     machine merge(
         space: @mutable |model|::Namespace,
         candidate: |model|::Entry,
@@ -880,6 +947,7 @@ public machine bind_mut(
             _ -> (|model|::Outcome::InvalidState)
         }
     }
+
     machine commit(
         space: @mutable |model|::Namespace,
         index: u64,
@@ -902,6 +970,7 @@ machine room(
         _ -> (|model|::Outcome::Capacity)
     }
 }
+
 machine append(
     space: @mutable |model|::Namespace,
     candidate: |model|::Entry,
@@ -925,29 +994,30 @@ public machine bind_created(
 ) -> |model|::Outcome {
     bind_method_entry(space, method, path, object, false)
 }
+
 public machine bind_method_entry(
     space: @mutable |model|::Namespace,
     method: |model|::Path,
     path: |model|::Path,
     object: u64,
-    alias: bool
+    alias: bool8
 ) -> |model|::Outcome {
     let up: |model|::PathResult = |names|::parent(path);
-    transition {
+    let dispatch_result: |model|::Outcome = match {
         space.count > 32 || space.object_count > 64 || object >= space.object_count || !path.absolute || !|names|::path_valid(path) || up.outcome != |model|::Outcome::Success ->
             |model|::Outcome::InvalidState,
         locate($space, path).outcome == |model|::Outcome::Success -> |model|::Outcome::NameCollision,
         _ -> {
             let parent: |model|::Lookup = locate($space, up.value);
-            transition parent.outcome == |model|::Outcome::Success && parent.index < space.count && parent.index < 32 {
+            match parent.outcome == |model|::Outcome::Success && parent.index < space.count && parent.index < 32 {
                 false -> |model|::Outcome::MissingLevel,
                 true -> {
                     let entry: |model|::Entry = space.entries[parent.index];
-                    let method_parent: bool = entry.has_object && entry.object < space.object_count && entry.object < 64 && |names|::path_equal(
+                    let method_parent: bool8 = entry.has_object && entry.object < space.object_count && entry.object < 64 && |names|::path_equal(
                         method,
                         up.value
                     ) && space.objects[entry.object].value in |model|::Value::Method;
-                    transition entry.has_level || method_parent {
+                    match entry.has_level || method_parent {
                         true ->
                             room(
                                 space,
@@ -965,7 +1035,8 @@ public machine bind_method_entry(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
 
 // Only entries appended by the active invocation are retired. Stable object
@@ -976,10 +1047,11 @@ public machine retire_created(
     base: u64
 ) {
     let end: u64 = space.count;
-    transition end <= 32 && base < end {
+    match end <= 32 && base < end {
         true -> clear(space, base, end),
         false -> {}
-    }
+    };
+
     machine clear(
         space: @mutable |model|::Namespace,
         base: u64,
@@ -988,7 +1060,7 @@ public machine retire_created(
         requires end <= 32
         terminates by end
     {
-        transition base < end {
+        match base < end {
             true -> {
                 let index: u64 = end - 1;
                 let entry: |model|::Entry = space.entries[index];
@@ -1004,6 +1076,6 @@ public machine retire_created(
                 clear(space, base, index)
             },
             false -> {}
-        }
+        };
     }
 }

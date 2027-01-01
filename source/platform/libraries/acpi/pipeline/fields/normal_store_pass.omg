@@ -29,15 +29,17 @@ public machine begin(
     ordinal: u64,
     correlation: u64
 ) -> Pass {
-    transition request {
+    let outcome: Pass = match request {
         |field_request|::Request::Normal { region, field, access } ->
             match !(access in |field_request|::Access::Read) && |linear|::supports(region.space) {
                 true -> admit(region, @field, access, size, ordinal, correlation),
                 false -> Pass::Unsupported
             },
         _ -> Pass::Unsupported
-    }
+    };
+    outcome
 }
+
 // A protocol register receives a native word. Its field geometry still uses
 // the table's Integer width, while the supplied word retains all 64 bits.
 public machine register_word(
@@ -46,7 +48,7 @@ public machine register_word(
     size: |integers|::IntegerSize,
     correlation: u64
 ) -> Pass {
-    transition |linear|::transfer(register.region, @register.field, size) {
+    let outcome: Pass = match |linear|::transfer(register.region, @register.field, size) {
         |linear|::Location::Located { geometry,.. } ->
             match geometry.lock in |access_model|::LockRequirement::UnmetGlobalLock {
                 true -> Pass::RequiresGlobalLock,
@@ -60,8 +62,10 @@ public machine register_word(
                     )
             },
         _ -> Pass::InvalidGeometry
-    }
+    };
+    outcome
 }
+
 machine admit(
     region: |regions|::Descriptor,
     field: @|field_model|::Field,
@@ -70,15 +74,17 @@ machine admit(
     ordinal: u64,
     correlation: u64
 ) -> Pass {
-    transition |linear|::transfer(region, field, size) {
+    let outcome: Pass = match |linear|::transfer(region, field, size) {
         |linear|::Location::Located { region as checked, first, last, geometry } ->
             match geometry.lock in |access_model|::LockRequirement::UnmetGlobalLock {
                 true -> Pass::RequiresGlobalLock,
                 false -> prepare(region, field, size, source(access, size, field.bit_length, ordinal), correlation)
             },
         _ -> Pass::InvalidGeometry
-    }
+    };
+    outcome
 }
+
 public machine source(
     access: |field_request|::Access,
     size: |integers|::IntegerSize,
@@ -102,6 +108,7 @@ public machine source(
         _ -> |sources|::PayloadResult::End { total: 0 }
     }
 }
+
 machine prepare(
     region: |regions|::Descriptor,
     field: @|field_model|::Field,
@@ -109,7 +116,7 @@ machine prepare(
     payload: |sources|::PayloadResult,
     correlation: u64
 ) -> Pass {
-    transition payload {
+    let outcome: Pass = match payload {
         |sources|::PayloadResult::Failure { reason } -> Pass::InvalidSource,
         |sources|::PayloadResult::End { total } -> Pass::End { total: total },
         |sources|::PayloadResult::Payload { total, ordinal, length, bytes } -> {
@@ -127,5 +134,6 @@ machine prepare(
                 false -> Pass::InvalidGeometry
             }
         }
-    }
+    };
+    outcome
 }

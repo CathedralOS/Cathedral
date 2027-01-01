@@ -86,22 +86,26 @@ machine lookup_sub(
     let subscription_key: [u8; 10] = |db_rec|::watch_sub_key(root, sub_id);
     mutable subscription_bytes: [u8; 88];
     let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @subscription_key[..], @mutable subscription_bytes[..]);
-    transition record_read_outcome {
+    let outcome: SubLookup = match record_read_outcome {
         |eng|::GetOutcome::NotFound -> (SubLookup::NotFound),
         |eng|::GetOutcome::Err { error } -> (SubLookup::Err { error: |db_ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> decode_subscription(@subscription_bytes, len)
-    }
+    };
+    outcome
+
     machine decode_subscription(
         subscription_bytes: @[u8; 88],
         record_byte_count: u64
     ) -> SubLookup
         reaches none
     {
-        transition record_byte_count <= 88u64 {
+        let outcome: SubLookup = match record_byte_count <= 88u64 {
             true -> wrap_subscription_decode(|db_rec|::decode_watch_sub(@subscription_bytes[0..record_byte_count])),
             _ -> (SubLookup::Err { error: |db_err|::StoreError::Corrupt })
-        }
+        };
+        outcome
     }
+
     machine wrap_subscription_decode(
         decode_outcome: |db_rec|::WatchSubDecode
     ) -> SubLookup
@@ -123,6 +127,7 @@ machine find_live_slot(
     reaches none
 {
     scan(wt, root, watch_id, 0u64)
+
     machine scan(
         wt: @|ws|::WatchTable,
         root: u8,
@@ -139,6 +144,7 @@ machine find_live_slot(
             _ -> (8u64)
         }
     }
+
     machine check(
         wt: @|ws|::WatchTable,
         root: u8,
@@ -164,6 +170,7 @@ machine find_free_live_slot(
     reaches none
 {
     scan(wt, 0u64)
+
     machine scan(
         wt: @|ws|::WatchTable,
         live_slot_index: u64
@@ -178,6 +185,7 @@ machine find_free_live_slot(
             _ -> (8u64)
         }
     }
+
     machine check(
         wt: @|ws|::WatchTable,
         live_slot_index: u64
@@ -203,6 +211,7 @@ machine copy_64_into_page(
     reaches none
 {
     loop_cp(page, off, src, 0u64)
+
     machine loop_cp(
         page: @mutable [u8; 4096],
         off: u64,
@@ -218,6 +227,7 @@ machine copy_64_into_page(
             _ -> done()
         }
     }
+
     machine step(
         page: @mutable [u8; 4096],
         off: u64,
@@ -231,6 +241,7 @@ machine copy_64_into_page(
         page[off + i] = src[i];
         loop_cp(page, off, src, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -255,11 +266,11 @@ public machine handle_watch_open(
     blocks?
     terminates?
 {
-    let bad_flags: bool = (r.argument & ~|watch_wire|::WATCH_FLAGS_KNOWN) != 0u64;
-    let is_durable: bool = (r.argument & |watch_wire|::WATCH_FLAG_DURABLE) != 0u64;
-    let new_live: bool = !is_durable && (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) == 0u64;
-    let is_audit: bool = (r.argument & |watch_wire|::WATCH_FLAG_AUDIT) != 0u64;
-    let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+    let bad_flags: bool8 = (r.argument & ~|watch_wire|::WATCH_FLAGS_KNOWN) != 0u64;
+    let is_durable: bool8 = (r.argument & |watch_wire|::WATCH_FLAG_DURABLE) != 0u64;
+    let new_live: bool8 = !is_durable && (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) == 0u64;
+    let is_audit: bool8 = (r.argument & |watch_wire|::WATCH_FLAG_AUDIT) != 0u64;
+    let unscoped: bool8 = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
     transition {
         bad_flags -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         (r.object == 0u64 || is_audit) && !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
@@ -334,7 +345,7 @@ public machine handle_watch_open(
         blocks?
         terminates?
     {
-        let is_resync: bool = (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) != 0u64;
+        let is_resync: bool8 = (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) != 0u64;
         transition is_resync {
             true -> blocks? resync_live(gate, wt, root, r, out_pkt),
             _ -> blocks? create_live_check_target(engine, gate, clock, vol, root, wt, r, out_pkt)
@@ -369,7 +380,7 @@ public machine handle_watch_open(
         reaches none
         blocks?
     {
-        let same_scope: bool = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
+        let same_scope: bool8 = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
         transition same_scope {
             true -> blocks? finish_resync(gate, wt, live_slot_index, out_pkt),
             _ -> set_err(out_pkt, |abi_user|::DENIED)
@@ -582,8 +593,8 @@ public machine handle_watch_open(
         blocks?
         terminates?
     {
-        let same_scope: bool = rec.scope0 == r.scopes[0u64] && rec.scope1 == r.scopes[1u64];
-        let is_resync: bool = (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) != 0u64;
+        let same_scope: bool8 = rec.scope0 == r.scopes[0u64] && rec.scope1 == r.scopes[1u64];
+        let is_resync: bool8 = (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) != 0u64;
         transition {
             !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
             is_resync -> blocks? resync_dur_tx(engine, gate, clock, vol, root, rec, out_pkt),
@@ -605,10 +616,11 @@ public machine handle_watch_open(
         terminates?
     {
         let begin_write_outcome: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition begin_write_outcome {
+        let outcome: WatchReply = match begin_write_outcome {
             |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
             |eng|::TxOutcome::Ok -> blocks? do_resync_dur(engine, gate, clock, vol, root, rec_in, out_pkt)
-        }
+        };
+        outcome
     }
 
     machine do_resync_dur(
@@ -778,10 +790,11 @@ public machine handle_watch_open(
         terminates?
     {
         let begin_write_outcome: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition begin_write_outcome {
+        let outcome: WatchReply = match begin_write_outcome {
             |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
             |eng|::TxOutcome::Ok -> blocks? create_dur_quota(engine, gate, clock, vol, root, wt, r, sid, max_ret, out_pkt)
-        }
+        };
+        outcome
     }
 
     machine create_dur_quota(
@@ -927,8 +940,8 @@ public machine handle_watch_poll(
     blocks?
     terminates?
 {
-    let bad_flags: bool = (r.argument & ~(|watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_AUDIT)) != 0u64;
-    let is_durable: bool = (r.argument & |watch_wire|::WATCH_FLAG_DURABLE) != 0u64;
+    let bad_flags: bool8 = (r.argument & ~(|watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_AUDIT)) != 0u64;
+    let is_durable: bool8 = (r.argument & |watch_wire|::WATCH_FLAG_DURABLE) != 0u64;
     let max_rec: u64 = pick_poll_max(r.len);
     transition {
         obj_handle != 0u64 || bad_flags || r.object == 0u64 || r.len > |watch_wire|::MAX_POLL_RECORDS -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
@@ -1069,9 +1082,9 @@ public machine handle_watch_poll(
         blocks?
         terminates?
     {
-        let same_scope: bool = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
+        let same_scope: bool8 = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
         // Hostile counter check: consumer_head cannot overshoot producer_seq or roll back below previous head.
-        let bad_head: bool = r.expected > wt.slots[live_slot_index].producer_seq || r.expected < wt.slots[live_slot_index].consumer_head;
+        let bad_head: bool8 = r.expected > wt.slots[live_slot_index].producer_seq || r.expected < wt.slots[live_slot_index].consumer_head;
         transition {
             !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
             bad_head -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
@@ -1097,7 +1110,7 @@ public machine handle_watch_poll(
             true -> avail,
             _ -> max_rec
         };
-        let more: bool = avail > to_send;
+        let more: bool8 = avail > to_send;
         let st_flags: u64 = live_status_flags(slot.overflow, more);
         let status: u64 = blocks? |live|::publish(gate, slot);
         |reply|::write_reply_words(out_pkt, status, slot.watch_id, st_flags, slot.producer_seq, slot.consumer_head, 0u64, to_send, slot.overflow_at_seq);
@@ -1105,8 +1118,8 @@ public machine handle_watch_poll(
     }
 
     machine live_status_flags(
-        ovf: bool,
-        more: bool
+        ovf: bool8,
+        more: bool8
     ) -> u64
         reaches none
     {
@@ -1160,12 +1173,12 @@ public machine handle_watch_poll(
         blocks?
         terminates?
     {
-        let is_audit: bool = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
-        let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
-        let same_scope: bool = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
-        let inspect_ret: bool = (r.argument & |watch_wire|::WATCH_FLAG_AUDIT) != 0u64;
+        let is_audit: bool8 = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
+        let unscoped: bool8 = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+        let same_scope: bool8 = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
+        let inspect_ret: bool8 = (r.argument & |watch_wire|::WATCH_FLAG_AUDIT) != 0u64;
         // Hostile counter check: consumer_head cannot overshoot next_seq or roll back below acked_seq (unless inspecting retained audit).
-        let bad_head: bool = r.expected > sub.next_seq || (r.expected != 0u64 && !inspect_ret && r.expected < sub.acked_seq);
+        let bad_head: bool8 = r.expected > sub.next_seq || (r.expected != 0u64 && !inspect_ret && r.expected < sub.acked_seq);
         transition {
             is_audit && !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
             !is_audit && !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
@@ -1182,7 +1195,7 @@ public machine handle_watch_poll(
         vol: @mutable |volume|::DiskVolume,
         root: u8,
         req_head: u64,
-        inspect_ret: bool,
+        inspect_ret: bool8,
         sub: @|db_rec|::WatchSubRecord,
         max_rec: u64,
         out_pkt: @mutable [u8; 64]
@@ -1220,7 +1233,7 @@ public machine handle_watch_poll(
     machine compute_start_seq(
         sub: @|db_rec|::WatchSubRecord,
         req_head: u64,
-        inspect_ret: bool
+        inspect_ret: bool8
     ) -> u64
         reaches none
     {
@@ -1313,12 +1326,13 @@ public machine handle_watch_poll(
         let ek: [u8; 18] = |db_rec|::watch_event_key(root, sub_id, cur_seq);
         mutable ebuf: [u8; 64];
         let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ek[..], @mutable ebuf[..]);
-        transition g {
+        let outcome: |db_ops|::U64Outcome = match g {
             |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
             |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt }),
             |eng|::GetOutcome::Found { len } ->
                 blocks? check_and_copy(engine, gate, clock, vol, root, sub_id, cur_seq, end_seq, max_rec, page, written, @ebuf, len)
-        }
+        };
+        outcome
     }
 
     machine check_and_copy(
@@ -1383,9 +1397,9 @@ public machine handle_watch_poll(
         blocks?
         terminates?
     {
-        let ovf: bool = (sub.flags & |db_rec|::SUB_FLAG_OVERFLOW) != 0u64;
-        let is_audit: bool = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
-        let more: bool = written > 0u64 && (start_seq +% written <= sub.next_seq);
+        let ovf: bool8 = (sub.flags & |db_rec|::SUB_FLAG_OVERFLOW) != 0u64;
+        let is_audit: bool8 = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
+        let more: bool8 = written > 0u64 && (start_seq +% written <= sub.next_seq);
         let st_flags: u64 = dur_status_flags(ovf, is_audit, more);
         let hdr: |watch_wire|::WatchBatchHeader = |watch_wire|::WatchBatchHeader {
             magic: |watch_wire|::WATCH_BATCH_MAGIC,
@@ -1403,9 +1417,9 @@ public machine handle_watch_poll(
     }
 
     machine dur_status_flags(
-        ovf: bool,
-        is_audit: bool,
-        more: bool
+        ovf: bool8,
+        is_audit: bool8,
+        more: bool8
     ) -> u64
         reaches none
     {
@@ -1480,7 +1494,7 @@ public machine handle_watch_ack(
         reaches none
         blocks?
     {
-        let same_scope: bool = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
+        let same_scope: bool8 = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
         transition same_scope {
             true -> blocks? clear_live(gate, wt, live_slot_index, out_pkt),
             _ -> set_err(out_pkt, |abi_user|::DENIED)
@@ -1539,9 +1553,9 @@ public machine handle_watch_ack(
         blocks?
         terminates?
     {
-        let is_audit: bool = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
-        let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
-        let same_scope: bool = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
+        let is_audit: bool8 = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
+        let unscoped: bool8 = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+        let same_scope: bool8 = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
         transition {
             is_audit && !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
             !is_audit && !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
@@ -1559,7 +1573,7 @@ public machine handle_watch_ack(
         wt: @|ws|::WatchTable,
         ack_seq: u64,
         sub: |db_rec|::WatchSubRecord,
-        is_audit: bool,
+        is_audit: bool8,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
         reaches none
@@ -1567,10 +1581,11 @@ public machine handle_watch_ack(
         terminates?
     {
         let begin_write_outcome: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition begin_write_outcome {
+        let outcome: WatchReply = match begin_write_outcome {
             |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
             |eng|::TxOutcome::Ok -> blocks? ack_quota(engine, gate, clock, vol, root, wt, ack_seq, sub, is_audit, out_pkt)
-        }
+        };
+        outcome
     }
 
     machine ack_quota(
@@ -1582,7 +1597,7 @@ public machine handle_watch_ack(
         wt: @|ws|::WatchTable,
         ack_seq: u64,
         sub: |db_rec|::WatchSubRecord,
-        is_audit: bool,
+        is_audit: bool8,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
         reaches none
@@ -1599,7 +1614,7 @@ public machine handle_watch_ack(
     machine compute_reclaim_up_to(
         wt: @|ws|::WatchTable,
         root: u8,
-        is_audit: bool,
+        is_audit: bool8,
         ack_seq: u64,
         next_seq: u64
     ) -> u64
@@ -1638,7 +1653,7 @@ public machine handle_watch_ack(
         wt: @|ws|::WatchTable,
         ack_seq: u64,
         sub_in: |db_rec|::WatchSubRecord,
-        is_audit: bool,
+        is_audit: bool8,
         q: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
@@ -1858,7 +1873,7 @@ public machine handle_watch_ack(
         blocks?
         terminates?
     {
-        let same_scope: bool = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
+        let same_scope: bool8 = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
         transition same_scope {
             true -> blocks? cancel_dur_tx(engine, gate, clock, vol, root, wt, sub, out_pkt),
             _ -> set_err(out_pkt, |abi_user|::DENIED)
@@ -1880,10 +1895,11 @@ public machine handle_watch_ack(
         terminates?
     {
         let begin_write_outcome: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition begin_write_outcome {
+        let outcome: WatchReply = match begin_write_outcome {
             |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
             |eng|::TxOutcome::Ok -> blocks? cancel_dur_quota(engine, gate, clock, vol, root, wt, sub, out_pkt)
-        }
+        };
+        outcome
     }
 
     machine cancel_dur_quota(
@@ -2043,7 +2059,7 @@ public machine handle_watch_policy(
     blocks?
     terminates?
 {
-    let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+    let unscoped: bool8 = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
     transition {
         obj_handle != 0u64 -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
@@ -2131,7 +2147,7 @@ public machine handle_watch_policy(
     {
         let max_ret: u64 = r.len & 0xffffffffu64;
         let min_keep: u64 = r.len >> 32u64;
-        let bad_flags: bool = (r.argument & ~|watch_wire|::AUDIT_POLICY_FLAGS_KNOWN) != 0u64;
+        let bad_flags: bool8 = (r.argument & ~|watch_wire|::AUDIT_POLICY_FLAGS_KNOWN) != 0u64;
         transition bad_flags || max_ret == 0u64 || max_ret > |watch_wire|::MAX_DURABLE_RETAINED || min_keep > max_ret {
             true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
             _ -> blocks? check_pol_target(engine, gate, clock, vol, root, wt, r, max_ret, min_keep, out_pkt)
@@ -2200,10 +2216,11 @@ public machine handle_watch_policy(
         terminates?
     {
         let begin_write_outcome: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition begin_write_outcome {
+        let outcome: WatchReply = match begin_write_outcome {
             |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
             |eng|::TxOutcome::Ok -> blocks? set_pol_quota(engine, gate, clock, vol, root, wt, r, max_ret, min_keep, out_pkt)
-        }
+        };
+        outcome
     }
 
     machine set_pol_quota(
@@ -2356,7 +2373,7 @@ public machine handle_watch_policy(
         wt: @mutable |ws|::WatchTable,
         pol: @|db_rec|::AuditPolicyRecord,
         sub: @mutable |db_rec|::WatchSubRecord,
-        emit_edit_ev: bool,
+        emit_edit_ev: bool8,
         charged: @mutable |db_ops|::Charged,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
@@ -2563,10 +2580,11 @@ public machine handle_reparent(
         terminates?
     {
         let begin_write_outcome: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition begin_write_outcome {
+        let outcome: WatchReply = match begin_write_outcome {
             |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
             |eng|::TxOutcome::Ok -> blocks? load_target(engine, gate, clock, vol, root, wt, r, out_pkt)
-        }
+        };
+        outcome
     }
 
     machine load_target(
@@ -2687,7 +2705,7 @@ public machine handle_reparent(
         wt: @mutable |ws|::WatchTable,
         r: @|wire|::Request,
         head: @|db_rec|::Head,
-        is_cycle: bool,
+        is_cycle: bool8,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
         reaches none

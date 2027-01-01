@@ -58,10 +58,11 @@ public machine run(
         terminates?
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> blocks? open_control_channel(gate, env, clock, |time|::after(value, |wire|::READY_TICKS)),
             |time|::Tick::Failed { code } -> (3u64)
-        }
+        };
+        outcome
     }
 
     machine open_control_channel(
@@ -173,7 +174,7 @@ machine serve(
         terminates?
     {
         let op: u64 = frame.payload[0];
-        transition {
+        let outcome: u64 = match {
             frame.bytes != 64u64 -> blocks? reply_next(gate, st, err_words(|kernel|::DENIED)),
             op == |wire|::OP_EXIT -> blocks? do_exit(gate, st),
             op == |wire|::OP_PAINT -> blocks? do_paint(gate, st),
@@ -182,7 +183,8 @@ machine serve(
             op == |wire|::OP_SET_ASSET -> blocks? do_set_asset(gate, st, frame.payload),
             op == |wire|::OP_SET_MODE -> blocks? do_set_mode(gate, st, frame.payload),
             _ -> blocks? reply_next(gate, st, err_words(|kernel|::DENIED))
-        }
+        };
+        outcome
     }
 
     machine do_exit(
@@ -246,10 +248,11 @@ machine exchange_parent(
     terminates?
 {
     let parent_reply: |services|::Reply = blocks? |services|::exchange(gate, @mutable leaf_state.parent, leaf_state.clock, @request_words);
-    transition parent_reply {
+    let outcome: [u64; 8] = match parent_reply {
         |services|::Reply::Received { words } -> (words),
         |services|::Reply::Failed { code } -> (err_words(code))
-    }
+    };
+    outcome
 }
 
 machine do_paint(
@@ -354,10 +357,11 @@ machine do_poll_pointer(
     blocks?
     terminates?
 {
-    transition tries < 120u64 {
+    let outcome: u64 = match tries < 120u64 {
         true -> blocks? step_poll(gate, st, tries),
         _ -> blocks? reply_out(gate, st, err_words(|kernel|::TIMED_OUT))
-    }
+    };
+    outcome
 
     machine step_poll(
         gate: @|kernel|::Gate,
@@ -521,10 +525,11 @@ machine do_set_asset(
     let style_id: u64 = words[7];
     let pages: u64 = pages_for(style_id);
     let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, pages);
-    transition handle > 0u64 && handle < |kernel|::ERROR_BASE {
+    let outcome: u64 = match handle > 0u64 && handle < |kernel|::ERROR_BASE {
         true -> blocks? fill_and_send(gate, st, epoch, channel, w, h, hx, hy, style_id, handle),
         _ -> blocks? reply_out(gate, st, err_words(handle))
-    }
+    };
+    outcome
 
     machine pages_for(
         style_id: u64
@@ -558,10 +563,11 @@ machine do_set_asset(
         fill_pattern(@mutable pattern_buffer, w, h, hx, hy, style_id);
         let wst: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, 0u64, @pattern_buffer, 4096u64);
         let fst: u64 = blocks? |kernel|::Kernel::object_freeze(gate, handle);
-        transition wst == 0u64 && fst == 0u64 {
+        let outcome: u64 = match wst == 0u64 && fst == 0u64 {
             true -> blocks? send_asset(gate, st, epoch, channel, w, h, hx, hy, handle),
             _ -> blocks? release_and_reply(gate, st, handle, err_words(|kernel|::IO_ERROR))
-        }
+        };
+        outcome
     }
 
     machine send_asset(
@@ -591,12 +597,13 @@ machine do_set_asset(
         ];
         let rep: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable st.parent.broker, st.clock, @req, handle);
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
-        transition rep {
+        let outcome: u64 = match rep {
             |call|::CallReply::Received { frame, notification } -> blocks? accept_reply(gate, st, frame, notification),
             |call|::CallReply::Object { frame, object } -> blocks? drop_reply_obj(gate, st, object),
             |call|::CallReply::Endpoint { frame, endpoint } -> blocks? drop_reply_ep(gate, st, endpoint),
             |call|::CallReply::Failed { code } -> blocks? reply_out(gate, st, err_words(code))
-        }
+        };
+        outcome
     }
 
     machine accept_reply(
@@ -812,8 +819,8 @@ machine fill_pattern(
     ) -> u32
         reaches none
     {
-        let near_x: bool = (column_index >= hx && column_index - hx <= 1u64) || (hx >= column_index && hx - column_index <= 1u64);
-        let near_y: bool = (row_index >= hy && row_index - hy <= 1u64) || (hy >= row_index && hy - row_index <= 1u64);
+        let near_x: bool8 = (column_index >= hx && column_index - hx <= 1u64) || (hx >= column_index && hx - column_index <= 1u64);
+        let near_y: bool8 = (row_index >= hy && row_index - hy <= 1u64) || (hy >= row_index && hy - row_index <= 1u64);
         transition {
             column_index == hx && row_index == hy -> (0xffffff00u32),
             near_x && near_y -> (0xffff8800u32),
@@ -832,6 +839,7 @@ machine fill_pattern(
             true -> do_write(pattern_buffer, pixel_byte_offset, pixel),
             _ -> done()
         }
+
         machine do_write(
             pattern_buffer: @mutable [u8; 4096],
             pixel_byte_offset: u64,

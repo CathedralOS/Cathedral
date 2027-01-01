@@ -10,18 +10,18 @@ use {ipc_lab}/common.omg as log;
 
 machine check(
     g: @|kernel|::Gate
-) -> bool
+) -> bool8
     blocks?
 {
     mutable a: [u64; 8];
     mutable b: [u64; 8];
-    transition |kernel|::Kernel::channel(g, @mutable a) == 0 {
+    let outcome: bool8 = match |kernel|::Kernel::channel(g, @mutable a) == 0 {
         false -> false,
         true -> {
-            let ok: bool = match |kernel|::Kernel::channel(g, @mutable b) == 0 {
+            let ok: bool8 = match |kernel|::Kernel::channel(g, @mutable b) == 0 {
                 false -> false,
                 true -> {
-                    let passed: bool = blocks? cases(g, @a, @b);
+                    let passed: bool8 = blocks? cases(g, @a, @b);
                     _ = |kernel|::Kernel::close(g, b[0]);
                     _ = |kernel|::Kernel::close(g, b[1]);
                     passed
@@ -31,27 +31,28 @@ machine check(
             _ = |kernel|::Kernel::close(g, a[1]);
             ok
         }
-    }
+    };
+    outcome
 }
 
 machine cases(
     g: @|kernel|::Gate,
     caller: @[u64; 8],
     upstream: @[u64; 8]
-) -> bool
+) -> bool8
     blocks?
 {
     mutable m: |channel|::Message;
     m.size = 1;
     m.bytes[0] = 42;
     let first: u64 = |log|::deadline_in(g, 2);
-    let silent: bool = !(blocks? |page|::take_until(g, upstream[1], 0, first, @mutable m)) && |time|::reached(|log|::now_ticks(g), first) && m.size == 0
+    let silent: bool8 = !(blocks? |page|::take_until(g, upstream[1], 0, first, @mutable m)) && |time|::reached(|log|::now_ticks(g), first) && m.size == 0
         && m.bytes[0] == 0;
     m.size = 1;
     m.bytes[0] = 43;
     // Both the cancellation and a page are ready. Leave the page queued
     // and clear the destination. Only the fixture drains these channels.
-    let stop: bool = (blocks? |log|::send_cmd(g, caller[0], 1, 0, 0, 0)) && (blocks? |page|::publish(g, upstream[0], 0, @m)) && !(blocks? |page|::upstream(
+    let stop: bool8 = (blocks? |log|::send_cmd(g, caller[0], 1, 0, 0, 0)) && (blocks? |page|::publish(g, upstream[0], 0, @m)) && !(blocks? |page|::upstream(
         g,
         caller[1],
         upstream[1],
@@ -59,7 +60,7 @@ machine cases(
         @mutable m
     )) && m.size == 0 && m.bytes[0] == 0;
     mutable request: [u64; 8];
-    let drained: bool = (blocks? |kernel|::Kernel::ipc_receive_until(g, caller[1], @mutable request, |log|::now_ticks(g))) == 64 && request[0] == 1
+    let drained: bool8 = (blocks? |kernel|::Kernel::ipc_receive_until(g, caller[1], @mutable request, |log|::now_ticks(g))) == 64 && request[0] == 1
         && (blocks? |page|::take_until(g, upstream[1], 0, |log|::now_ticks(g), @mutable m)) && m.size == 1 && m.bytes[0] == 43;
     let end: u64 = |log|::deadline_in(g, 2);
     silent && stop && drained && (blocks? |rpc|::call_until(g, upstream[1], caller[0], |control|::OPEN, 0, end)) in |control|::Result::Invalid

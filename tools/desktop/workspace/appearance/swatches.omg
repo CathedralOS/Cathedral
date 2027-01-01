@@ -17,7 +17,7 @@ use {colors_process}/replies.omg;
 public data Task {
     rights: |acquisition|::Rights;
     scope: |storage|::Scope;
-    read_only: bool;
+    read_only: bool8;
     app: |local_state|::State;
     bytes: [u8; 6];
     revision: u64;
@@ -29,7 +29,7 @@ public data Task {
     close_width: u64;
     checker_x: u64;
     checker_y: u64;
-    waiting: bool;
+    waiting: bool8;
 }
 
 public machine run(
@@ -37,8 +37,8 @@ public machine run(
     t: @mutable Task,
     s: @mutable |screen|::Screen,
     e: |screen|::Event,
-    focus: bool
-) -> bool
+    focus: bool8
+) -> bool8
     terminates?
 {
     match focus {
@@ -64,12 +64,12 @@ machine drive(
     reply: |op|::Reply,
     status: u64,
     remaining: u64
-) -> bool
+) -> bool8
     terminates?
 {
     let done: |op|::Completion = |op|::Completion { transport_status: status, reply: reply };
     let cmd: |op|::Command = |app|::advance(@mutable t.app, @done);
-    transition {
+    let outcome: bool8 = match {
         remaining == 0 || cmd in |op|::Command::Exit -> retire(t),
         cmd in |op|::Command::Wait -> {
             t.waiting = true;
@@ -77,7 +77,7 @@ machine drive(
         },
         cmd in |op|::Command::AcquireInteraction || cmd in |op|::Command::AcquireStorage -> {
             let result: u64 = |acquisition|::acquire(b, @mutable t.rights, cmd in |op|::Command::AcquireStorage, true, 1, 1);
-            transition {
+            match {
                 _ -> drive(b, t, s, e, |op|::Reply::Complete, result, remaining -| 1)
             }
         },
@@ -88,14 +88,16 @@ machine drive(
                 true -> |screen|::Event { kind: 0, a: 0, b: 0 },
                 false -> e
             };
-            transition {
+            match {
                 _ -> drive(b, t, s, next, result, 0, remaining -| 1)
             }
         }
-    }
+    };
+    outcome
+
     machine retire(
         t: @mutable Task
-    ) -> bool {
+    ) -> bool8 {
         mutable empty: |acquisition|::Rights;
         t.rights = empty;
         mutable fresh: |local_state|::State;
@@ -114,7 +116,7 @@ machine execute(
 ) -> |op|::Reply
     terminates?
 {
-    transition cmd {
+    let outcome: |op|::Reply = match cmd {
         |op|::Command::Poll -> decode(cmd, |presentation|::view(b, s, t.epoch, e, true)),
         |op|::Command::View -> decode(cmd, |presentation|::view(b, s, t.epoch, e, false)),
         |op|::Command::BindStorage -> {
@@ -149,7 +151,8 @@ machine execute(
             |op|::Reply::Presented { status: 0 }
         },
         _ -> (|op|::Reply::Complete)
-    }
+    };
+    outcome
 }
 
 machine stored(
@@ -171,17 +174,19 @@ machine stored(
         },
         _ -> {}
     };
-    transition |binding|::receive(b, @t.scope, @mutable request, @mutable payload) {
+    let outcome: |op|::Reply = match |binding|::receive(b, @t.scope, @mutable request, @mutable payload) {
         true -> {
             mutable response: [u64; 8] = serve(t, @request, @payload);
-            transition |bus|::reply(b, @mutable response) {
+            match |bus|::reply(b, @mutable response) {
                 true -> decode(cmd, response),
                 false -> decode(cmd, |binding|::failed())
             }
         },
         false -> decode(cmd, |binding|::failed())
-    }
+    };
+    outcome
 }
+
 machine serve(
     t: @mutable Task,
     frame: @[u64; 8],
@@ -192,7 +197,7 @@ machine serve(
         true -> 1,
         false -> 0
     };
-    transition {
+    let outcome: [u64; 8] = match {
         frame[0] == |code|::LIST && id == 1 -> ([0, count, count, 0, 0, 0, 0, 0]),
         frame[0] == |code|::READ && id == 1 && count == 1 && frame[4] == 6 -> ([0, id, t.revision, 6, packed(t.bytes), 0, 0, 0]),
         frame[0] != |code|::PUBLISH || t.read_only || payload.length != 6 || frame[4] != 6 || frame[3] != 1 -| count -> |binding|::denied(),
@@ -209,13 +214,16 @@ machine serve(
             t.revision = t.revision +| 1;
             [0, 1, t.revision, 6, 0, 0, 0, 0]
         }
-    }
+    };
+    outcome
 }
+
 machine packed(
     bytes: [u8; 6]
 ) -> u64 {
     (bytes[0] as u64) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16) | ((bytes[3] as u64) << 24) | ((bytes[4] as u64) << 32) | ((bytes[5] as u64) << 40)
 }
+
 machine rectangle(
     s: @mutable |screen|::Screen,
     r: |op|::Rectangle
@@ -224,28 +232,30 @@ machine rectangle(
 {
     |screen|::fill(s, r.x, r.y, r.width, r.height, r.color)
 }
+
 machine asset_at(
     s: @mutable |screen|::Screen,
     x: u64,
     y: u64,
     w: u64,
     end: u64,
-    checker: bool,
+    checker: bool8,
     i: u64
 )
     terminates?
 {
-    transition i < end && w > 0 {
+    match i < end && w > 0 {
         true -> paint(s, x, y, w, end, checker, i),
         false -> {}
-    }
+    };
+
     machine paint(
         s: @mutable |screen|::Screen,
         x: u64,
         y: u64,
         w: u64,
         end: u64,
-        checker: bool,
+        checker: bool8,
         i: u64
     )
         requires w > 0

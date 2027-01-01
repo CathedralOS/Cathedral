@@ -20,17 +20,17 @@ public machine retire(
     operand: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
     let source: |execution|::ValueResult = |generic_values|::read_value(store, operand);
-    transition source.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match source.outcome == |execution|::ExecutionOutcome::Success {
         false -> source.outcome,
         true ->
             match source.value {
                 |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
                 |model|::Value::String { string_storage } -> {
                     let parsed: |string_lookup|::ParsedName = |string_lookup|::read_name(input, frame.source_length, frame.body.unit, store, source.object);
-                    transition parsed {
+                    match parsed {
                         |string_lookup|::ParsedName::Parsed { path } -> {
                             let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, path, frame.scope);
-                            transition found.outcome == |model|::Outcome::Success {
+                            match found.outcome == |model|::Outcome::Success {
                                 true -> read(input, store, frame, found.object, false),
                                 false -> |generic_values|::object_outcome(found.outcome)
                             }
@@ -46,8 +46,10 @@ public machine retire(
                     },
                 _ -> |execution|::ExecutionOutcome::UnsupportedValue
             }
-    }
+    };
+    dispatch_result
 }
+
 // A NameString package member retains its declaration scope, even when a
 // method in another scope dereferences the Index result after table loading.
 machine indexed(
@@ -56,44 +58,46 @@ machine indexed(
     frame: @mutable |execution|::Frame,
     id: u64
 ) -> |execution|::ExecutionOutcome {
-    transition id < store.space.object_count && id < 64 {
+    let dispatch_result: |execution|::ExecutionOutcome = match id < store.space.object_count && id < 64 {
         false -> |execution|::ExecutionOutcome::InvalidState,
         true ->
             match store.space.objects[id].value {
                 |model|::Value::NameReference { name, scope } -> {
                     let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, name, scope);
-                    transition found.outcome == |model|::Outcome::Success {
+                    match found.outcome == |model|::Outcome::Success {
                         true -> read(input, store, frame, found.object, false),
                         false -> |execution_names|::decode_outcome(found.outcome)
                     }
                 },
                 _ -> read(input, store, frame, id, false)
             }
-    }
+    };
+    dispatch_result
 }
+
 machine read(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
     id: u64,
-    preserve_field: bool
+    preserve_field: bool8
 ) -> |execution|::ExecutionOutcome {
     let resolved: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, id, 64);
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         resolved.outcome == |model|::Outcome::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
         resolved.outcome != |model|::Outcome::Success -> |generic_values|::object_outcome(resolved.outcome),
         resolved.object >= 64 -> |execution|::ExecutionOutcome::InvalidState,
         _ -> {
             let value: |execution|::Operand = |execution|::Operand::Object { object_id: resolved.object };
             let parent: |execution|::Operation = |operands|::current_operation(frame);
-            transition {
+            match {
                 |operator_specs|::computed_destination(@parent, 0x83) -> store_location(store, frame, resolved.object),
                 preserve_field && |field_operands|::identity(store, value) -> |field_operands|::contribute(input, store, frame, value),
                 |named_field_store|::is_field(store, resolved.object) -> |field_operands|::read(input, store, frame, resolved.object),
                 |field_operands|::region_field(store, resolved.object) -> |field_operands|::pending_read(frame, resolved.object),
                 _ -> {
                     let status: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, value);
-                    transition status == |execution|::ExecutionOutcome::Success {
+                    match status == |execution|::ExecutionOutcome::Success {
                         true -> {
                             let result: |execution|::Operand = |generic_values|::normalized_operand(store, frame.size, value);
                             |operands|::contribute_operand(frame, result)
@@ -103,8 +107,10 @@ machine read(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 // A single DerefOf in a destination position must itself yield a
 // reference. Do not promote a scalar object ID into a writable location.
 machine store_location(
@@ -114,13 +120,13 @@ machine store_location(
 ) -> |execution|::ExecutionOutcome
     requires reference < 64
 {
-    transition store.space.objects[reference].value {
+    let dispatch_result: |execution|::ExecutionOutcome = match store.space.objects[reference].value {
         |model|::Value::Reference { kind, object_id } -> {
-            transition {
+            match {
                 store.space.object_count > 64 || store.space.count > 32 || object_id >= store.space.object_count || object_id >= 64 ->
                     |execution|::ExecutionOutcome::InvalidState,
                 kind == |model|::ReferenceKind::Index -> {
-                    let byte: bool = store.space.objects[object_id].value in |model|::Value::BufferField;
+                    let byte: bool8 = store.space.objects[object_id].value in |model|::Value::BufferField;
                     |operands|::contribute_target(frame, |execution|::Target::Indexed { reference: reference, byte_field: byte })
                 },
                 kind == |model|::ReferenceKind::RefOf -> {
@@ -135,7 +141,8 @@ machine store_location(
             }
         },
         _ -> |execution|::ExecutionOutcome::InvalidTarget
-    }
+    };
+    dispatch_result
 }
 
 machine failed_lookup(

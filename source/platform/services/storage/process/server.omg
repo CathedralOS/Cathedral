@@ -39,7 +39,7 @@ data ServiceState {
     fault_gate: |fgate|::FaultGate;
     flags: |dispatch|::TraceFlags;
     cursor: u64;
-    closing: bool;
+    closing: bool8;
 }
 
 machine release_slot_object(
@@ -79,6 +79,7 @@ machine try_connect_link(
         true -> call_link(gate, slot),
         _ -> done()
     }
+
     machine call_link(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot
@@ -91,6 +92,7 @@ machine try_connect_link(
             _ -> done()
         }
     }
+
     machine bind_handles(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
@@ -107,6 +109,7 @@ machine try_connect_link(
             _ -> done()
         }
     }
+
     machine mark_armed(
         slot: @mutable PeerSlot,
         receive_handle: u64,
@@ -118,6 +121,7 @@ machine try_connect_link(
         slot.send = send_handle;
         slot.state = SLOT_ARMED;
     }
+
     machine done()
         reaches none
     {
@@ -128,7 +132,7 @@ machine check_armed(
     gate: @|kernel|::Gate,
     slot: @mutable PeerSlot,
     now: u64,
-    objects: bool
+    objects: bool8
 )
     reaches none
     blocks?
@@ -137,11 +141,12 @@ machine check_armed(
         true -> blocks? probe_recv(gate, slot, now, objects),
         _ -> done()
     }
+
     machine probe_recv(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
         now: u64,
-        objects: bool
+        objects: bool8
     )
         reaches none
         blocks?
@@ -154,11 +159,12 @@ machine check_armed(
             _ -> done()
         }
     }
+
     machine start_shared(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
         now: u64,
-        objects: bool
+        objects: bool8
     )
         reaches none
     {
@@ -172,6 +178,7 @@ machine check_armed(
             _ -> close_failed(gate, slot, receive_handle, send_handle)
         }
     }
+
     machine set_active(
         slot: @mutable PeerSlot
     )
@@ -179,6 +186,7 @@ machine check_armed(
     {
         slot.state = SLOT_ACTIVE;
     }
+
     machine close_failed(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
@@ -191,6 +199,7 @@ machine check_armed(
         let send_close_status: u64 = |kernel|::Kernel::close(gate, send_handle);
         slot.state = SLOT_DISCONNECTED;
     }
+
     machine done()
         reaches none
     {
@@ -208,6 +217,7 @@ machine watch_slot(
         slot.state == SLOT_ACTIVE -> |srv|::watch(@slot.listener, set),
         _ -> done()
     }
+
     machine done()
         reaches none
     {
@@ -219,7 +229,7 @@ machine handle_ctrl_event(
     clock: u64,
     service_state: @mutable ServiceState,
     now: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -229,12 +239,13 @@ machine handle_ctrl_event(
         true -> blocks? poll_ctrl(gate, clock, service_state, now),
         _ -> (false)
     }
+
     machine poll_ctrl(
         gate: @|kernel|::Gate,
         clock: u64,
         service_state: @mutable ServiceState,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -246,10 +257,11 @@ machine handle_ctrl_event(
             |srv|::Event::Request { frame } -> blocks? on_ctrl_req(gate, clock, service_state, frame.payload, frame.bytes)
         }
     }
+
     machine ctrl_failed(
         gate: @|kernel|::Gate,
         service_state: @mutable ServiceState
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -258,33 +270,36 @@ machine handle_ctrl_event(
         service_state.ctrl.state = SLOT_DISCONNECTED;
         true
     }
+
     machine on_ctrl_req(
         gate: @|kernel|::Gate,
         clock: u64,
         service_state: @mutable ServiceState,
         payload: [u64; 8],
         len: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
-        let has_att: bool = service_state.ctrl.listener.object != 0u64;
+        let has_att: bool8 = service_state.ctrl.listener.object != 0u64;
         let ignored_rel: u64 = blocks? release_slot_object(gate, @mutable service_state.ctrl.listener);
         let bytes: [u8; 64] = |wire|::pack(payload);
-        transition len <= 64u64 {
+        let outcome: bool8 = match len <= 64u64 {
             true -> blocks? check_ctrl_body(gate, clock, service_state, @bytes, len, has_att),
             _ -> blocks? send_ctrl_err(gate, service_state, |wire|::error(|abi_user|::INVALID_ARGUMENT))
-        }
+        };
+        outcome
     }
+
     machine check_ctrl_body(
         gate: @|kernel|::Gate,
         clock: u64,
         service_state: @mutable ServiceState,
         bytes: @[u8; 64],
         len: u64,
-        has_att: bool
-    ) -> bool
+        has_att: bool8
+    ) -> bool8
         requires len <= 64u64
         reaches none
         blocks?
@@ -297,10 +312,11 @@ machine handle_ctrl_event(
             |dispatch|::ControlReply::Error { packet } -> blocks? try_gate_or_err(gate, clock, service_state, bytes, len, has_att, packet)
         }
     }
+
     machine send_ready(
         gate: @|kernel|::Gate,
         service_state: @mutable ServiceState
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -311,10 +327,11 @@ machine handle_ctrl_event(
         let ignored: u64 = blocks? |srv|::reply_bytes(gate, @mutable service_state.ctrl.listener, @words, 5u64);
         true
     }
+
     machine send_close(
         gate: @|kernel|::Gate,
         service_state: @mutable ServiceState
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -324,15 +341,16 @@ machine handle_ctrl_event(
         service_state.closing = true;
         true
     }
+
     machine try_gate_or_err(
         gate: @|kernel|::Gate,
         clock: u64,
         service_state: @mutable ServiceState,
         bytes: @[u8; 64],
         len: u64,
-        has_att: bool,
+        has_att: bool8,
         err_pkt: [u8; 64]
-    ) -> bool
+    ) -> bool8
         requires len <= 64u64
         reaches none
         blocks?
@@ -343,6 +361,7 @@ machine handle_ctrl_event(
             _ -> blocks? send_ctrl_err(gate, service_state, err_pkt)
         }
     }
+
     machine run_gate(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -350,13 +369,13 @@ machine handle_ctrl_event(
         bytes: @[u8; 64],
         len: u64,
         err_pkt: [u8; 64]
-    ) -> bool
+    ) -> bool8
         requires len <= 64u64
         reaches none
         blocks?
         terminates?
     {
-        let handled: bool = blocks? |fgate|::gate_control(
+        let handled: bool8 = blocks? |fgate|::gate_control(
             @mutable service_state.fault_gate,
             @service_state.engine,
             gate,
@@ -371,11 +390,12 @@ machine handle_ctrl_event(
             _ -> blocks? send_ctrl_err(gate, service_state, err_pkt)
         }
     }
+
     machine send_ctrl_err(
         gate: @|kernel|::Gate,
         service_state: @mutable ServiceState,
         pkt: [u8; 64]
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -410,6 +430,7 @@ machine process_root_slot(
         true -> blocks? poll_root(gate, clock, root, slot, engine, vol, wt, fg, ctrl, now, flags),
         _ -> (0u64)
     }
+
     machine poll_root(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -434,6 +455,7 @@ machine process_root_slot(
             |srv|::Event::Request { frame } -> blocks? on_root_req(gate, clock, root, slot, engine, vol, wt, fg, ctrl, now, frame.payload, frame.bytes, flags)
         }
     }
+
     machine disconnect_root(
         gate: @|kernel|::Gate,
         root: u8,
@@ -449,6 +471,7 @@ machine process_root_slot(
         slot.state = SLOT_DISCONNECTED;
         1u64
     }
+
     machine on_root_req(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -474,6 +497,7 @@ machine process_root_slot(
             _ -> blocks? decode_req(gate, clock, root, slot, engine, vol, wt, fg, ctrl, now, @bytes, flags)
         }
     }
+
     machine invalid_req(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot
@@ -488,6 +512,7 @@ machine process_root_slot(
         let ignored: u64 = blocks? |srv|::reply(gate, @mutable slot.listener, @words);
         1u64
     }
+
     machine decode_req(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -512,10 +537,11 @@ machine process_root_slot(
             |wire|::RequestResult::Valid { request } -> blocks? exec_req(gate, clock, root, slot, engine, vol, wt, fg, ctrl, now, @request, flags)
         }
     }
+
     machine maybe_begin_trace(
         gate: @|kernel|::Gate,
         clock: u64,
-        trace: bool,
+        trace: bool8,
         root: u8,
         op: u64
     )
@@ -525,6 +551,7 @@ machine process_root_slot(
             true -> emit_begin(gate, clock, root, op),
             _ -> done()
         }
+
         machine emit_begin(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -536,15 +563,17 @@ machine process_root_slot(
             let begin_trace_label: [u8; 14] = "provider-begin";
             |log|::storage_trace(gate, clock, @begin_trace_label[..], root as u64, op);
         }
+
         machine done()
             reaches none
         {
         }
     }
+
     machine maybe_end_trace(
         gate: @|kernel|::Gate,
         clock: u64,
-        trace: bool,
+        trace: bool8,
         root: u8,
         op: u64,
         before: @[u64; 5],
@@ -556,6 +585,7 @@ machine process_root_slot(
             true -> emit_end(gate, clock, root, op, before, vol),
             _ -> done()
         }
+
         machine emit_end(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -580,11 +610,13 @@ machine process_root_slot(
             let end_trace_label: [u8; 12] = "provider-end";
             |log|::storage_trace(gate, clock, @end_trace_label[..], root as u64, op);
         }
+
         machine done()
             reaches none
         {
         }
     }
+
     machine exec_req(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -624,7 +656,7 @@ machine process_root_slot(
         );
         // Live registration keeps the transferred writer. All other
         // commands release their attachment before the caller sees completion.
-        let kept: bool = match dispatch_reply {
+        let kept: bool8 = match dispatch_reply {
             |dispatch|::DispatchReply::LiveOpened { slot as idx } -> true,
             _ -> false
         };
@@ -634,10 +666,11 @@ machine process_root_slot(
         maybe_end_trace(gate, clock, flags.trace_storage, root, request.op, @io_before, vol);
         reply_status
     }
+
     machine settle_attachment(
         gate: @|kernel|::Gate,
         listener: @mutable |srv|::Server,
-        kept: bool
+        kept: bool8
     )
         reaches none
         blocks?
@@ -646,6 +679,7 @@ machine process_root_slot(
             true -> detach(listener),
             _ -> blocks? release(gate, listener)
         }
+
         machine detach(
             listener: @mutable |srv|::Server
         )
@@ -653,6 +687,7 @@ machine process_root_slot(
         {
             listener.object = 0u64;
         }
+
         machine release(
             gate: @|kernel|::Gate,
             listener: @mutable |srv|::Server
@@ -683,6 +718,7 @@ machine process_root_slot(
             |dispatch|::DispatchReply::ObjectReply { object } -> blocks? send_obj(gate, slot, reply_packet, object)
         }
     }
+
     machine open_ring(
         gate: @|kernel|::Gate,
         peer: @mutable PeerSlot,
@@ -700,6 +736,7 @@ machine process_root_slot(
             _ -> (2u64)
         }
     }
+
     machine bind_ring(
         gate: @|kernel|::Gate,
         peer: @mutable PeerSlot,
@@ -719,6 +756,7 @@ machine process_root_slot(
             _ -> blocks? rollback_ring(gate, peer, wt, idx, status)
         }
     }
+
     machine send_reader(
         gate: @|kernel|::Gate,
         peer: @mutable PeerSlot,
@@ -740,6 +778,7 @@ machine process_root_slot(
             _ -> blocks? rollback_ring(gate, peer, wt, idx, sent)
         }
     }
+
     machine rollback_ring(
         gate: @|kernel|::Gate,
         peer: @mutable PeerSlot,
@@ -767,6 +806,7 @@ machine process_root_slot(
             |time|::Tick::Failed { code } -> (fallback)
         }
     }
+
     machine send_pkt(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
@@ -780,6 +820,7 @@ machine process_root_slot(
         let ignored: u64 = blocks? |srv|::reply(gate, @mutable slot.listener, @words);
         1u64
     }
+
     machine send_obj(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
@@ -800,6 +841,7 @@ machine process_root_slot(
             _ -> blocks? send_obj_err(gate, slot, reply_status)
         }
     }
+
     machine send_obj_err(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
@@ -819,7 +861,7 @@ machine process_root_slot(
 public machine serve(
     gate: @|kernel|::Gate,
     argument: u64,
-    probes: bool
+    probes: bool8
 ) -> u64
     reaches none
     blocks?
@@ -831,9 +873,9 @@ public machine serve(
 public machine serve_configured(
     gate: @|kernel|::Gate,
     argument: u64,
-    probes: bool,
-    trace_storage: bool,
-    collection_pressure: bool
+    probes: bool8,
+    trace_storage: bool8,
+    collection_pressure: bool8
 ) -> u64
     reaches none
     blocks?
@@ -853,7 +895,7 @@ public machine serve_configured(
         gate: @|kernel|::Gate,
         clock: u64,
         argument: u64,
-        probes: bool,
+        probes: bool8,
         flags: |dispatch|::TraceFlags
     ) -> u64
         reaches none
@@ -886,7 +928,7 @@ public machine serve_configured(
     machine open_storage(
         gate: @|kernel|::Gate,
         clock: u64,
-        probes: bool,
+        probes: bool8,
         flags: |dispatch|::TraceFlags
     ) -> u64
         reaches none
@@ -1028,7 +1070,7 @@ public machine serve_configured(
         blocks?
         terminates?
     {
-        let c_did: bool = blocks? handle_ctrl_event(gate, clock, service_state, now);
+        let c_did: bool8 = blocks? handle_ctrl_event(gate, clock, service_state, now);
         transition service_state.closing {
             true -> blocks? shutdown(gate, clock, service_state),
             _ -> blocks? poll_r0(gate, clock, service_state, now, c_did)
@@ -1040,7 +1082,7 @@ public machine serve_configured(
         clock: u64,
         service_state: @mutable ServiceState,
         now: u64,
-        any_did: bool
+        any_did: bool8
     ) -> u64
         reaches none
         blocks?
@@ -1070,7 +1112,7 @@ public machine serve_configured(
         clock: u64,
         service_state: @mutable ServiceState,
         now: u64,
-        any_did: bool
+        any_did: bool8
     ) -> u64
         reaches none
         blocks?
@@ -1109,7 +1151,7 @@ public machine serve_configured(
         mutable set: |waiting|::Set;
         // Shorter maintenance wake (10 ticks) when an optional root link is waiting for a client;
         // quiet connected clients wait up to 100 ticks.
-        let waiting_link: bool = (service_state.root0.link != 0u64 && service_state.root0.state == SLOT_DISCONNECTED) || (service_state.root1.link != 0u64
+        let waiting_link: bool8 = (service_state.root0.link != 0u64 && service_state.root0.state == SLOT_DISCONNECTED) || (service_state.root1.link != 0u64
             && service_state.root1.state == SLOT_DISCONNECTED);
         let timeout: u64 = pick_timeout(waiting_link);
         |waiting|::reset(@mutable set, |time|::after(now, timeout));
@@ -1121,7 +1163,7 @@ public machine serve_configured(
     }
 
     machine pick_timeout(
-        waiting_link: bool
+        waiting_link: bool8
     ) -> u64
         ensures result <= 100u64
         reaches none
@@ -1163,6 +1205,7 @@ public machine serve_configured(
             slot.state == SLOT_ARMED -> close_armed(gate, slot),
             _ -> done()
         }
+
         machine close_active(
             gate: @|kernel|::Gate,
             slot: @mutable PeerSlot
@@ -1174,6 +1217,7 @@ public machine serve_configured(
             blocks? |srv|::close(gate, @mutable slot.listener);
             slot.state = SLOT_DISCONNECTED;
         }
+
         machine close_armed(
             gate: @|kernel|::Gate,
             slot: @mutable PeerSlot
@@ -1186,6 +1230,7 @@ public machine serve_configured(
             slot.send = 0u64;
             slot.state = SLOT_DISCONNECTED;
         }
+
         machine done()
             reaches none
         {

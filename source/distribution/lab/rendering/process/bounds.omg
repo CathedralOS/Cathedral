@@ -10,7 +10,7 @@ machine read_page_4096(
     gate: @|kernel|::Gate,
     handle: u64,
     out: @mutable [u8; 4096]
-) -> bool
+) -> bool8
     reaches none
 {
     mutable half: [u8; 2048];
@@ -25,7 +25,7 @@ machine read_page_4096(
         handle: u64,
         half: @[u8; 2048],
         out: @mutable [u8; 4096]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         copy_2048(half, out, 0u64, 0u64);
@@ -40,7 +40,7 @@ machine read_page_4096(
     machine copy_second(
         half2: @[u8; 2048],
         out: @mutable [u8; 4096]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         copy_2048(half2, out, 2048u64, 0u64);
@@ -57,11 +57,11 @@ machine read_page_4096(
         terminates by 2048u64 - i -> |nat|::Nat::Descending
         reaches none
     {
-        transition i < 2048u64 {
+        match i < 2048u64 {
             true -> step(src, dst, base, i),
-            _ -> {
-            }
-        }
+            _ -> {}
+        };
+
         machine step(
             src: @[u8; 2048],
             dst: @mutable [u8; 4096],
@@ -80,7 +80,7 @@ machine read_page_4096(
 
 public machine rows(
     gate: @|kernel|::Gate
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -93,7 +93,7 @@ public machine rows(
     machine exercise(
         gate: @|kernel|::Gate,
         page: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -103,34 +103,34 @@ public machine rows(
 
         // Checked software row span over bytes [0..128] rejects pixel 32.
         mutable local_span: [u8; 128];
-        let span_rejected: bool = check_row_bounds(@mutable local_span);
+        let span_rejected: bool8 = check_row_bounds(@mutable local_span);
 
         // Neighbor byte 128 in the mapped page is still 0xaa.
         mutable rb: [u8; 2048];
         let r0: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, page, 128u64, @mutable rb, 1u64);
-        let still_aa: bool = r0 == 0u64 && rb[0u64] == 0xaau8;
+        let still_aa: bool8 = r0 == 0u64 && rb[0u64] == 0xaau8;
 
         // Raw native store to byte 128 of the same writable page bypasses the
         // advertised 128-byte software span: hardware only isolates pages.
         sentinel[0u64] = 0xbbu8;
         let w1: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, page, 128u64, @sentinel, 1u64);
         let r1: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, page, 128u64, @mutable rb, 1u64);
-        let escaped_bb: bool = w1 == 0u64 && r1 == 0u64 && rb[0u64] == 0xbbu8;
+        let escaped_bb: bool8 = w1 == 0u64 && r1 == 0u64 && rb[0u64] == 0xbbu8;
 
         // Direct row delegation aborts cleanly on row 8, then succeeds on redraw.
         mutable frame_buf: [u8; 4096];
-        let aborted: bool = match |pixels|::direct(@mutable frame_buf[..], 64u64, 16u64, 4u64, true, 8u64) {
+        let aborted: bool8 = match |pixels|::direct(@mutable frame_buf[..], 64u64, 16u64, 4u64, true, 8u64) {
             |err|::U64Result::Err { error } -> |err|::error_eq(error, |err|::Error::Incomplete),
             _ -> false
         };
-        let completed: bool = match |pixels|::direct(@mutable frame_buf[..], 64u64, 16u64, 4u64, false, 0u64) {
+        let completed: bool8 = match |pixels|::direct(@mutable frame_buf[..], 64u64, 16u64, 4u64, false, 0u64) {
             |err|::U64Result::Ok { value } -> value == 4096u64,
             _ -> false
         };
         let w2: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, page, 0u64, @frame_buf, 4096u64);
         mutable verification_buffer: [u8; 4096];
-        let read_ok: bool = read_page_4096(gate, page, @mutable verification_buffer);
-        let verified: bool = read_ok && |pixels|::verify(@verification_buffer[..], 64u64, 16u64);
+        let read_ok: bool8 = read_page_4096(gate, page, @mutable verification_buffer);
+        let verified: bool8 = read_ok && |pixels|::verify(@verification_buffer[..], 64u64, 16u64);
 
         let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, page);
         w0 == 0u64 && span_rejected && still_aa && escaped_bb && aborted && completed && w2 == 0u64 && verified && rel < |kernel|::ERROR_BASE
@@ -138,18 +138,19 @@ public machine rows(
 
     machine check_row_bounds(
         row_buffer: @mutable [u8; 128]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition |rows|::new(@row_buffer[..]) {
+        let outcome: bool8 = match |rows|::new(@row_buffer[..]) {
             |rows|::RowResult::Ok { row as lease } -> test_put(move lease, row_buffer),
             |rows|::RowResult::Err { error } -> err_false(error)
-        }
+        };
+        outcome
     }
 
     machine err_false(
         error: |err|::Error
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let _e: |err|::Error = error;
@@ -159,10 +160,10 @@ public machine rows(
     machine test_put(
         lease: |rows|::Row,
         row_buffer: @mutable [u8; 128]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        let rejected: bool = match |rows|::put(@lease, @mutable row_buffer[..], 32u64, 0u32) {
+        let rejected: bool8 = match |rows|::put(@lease, @mutable row_buffer[..], 32u64, 0u32) {
             |err|::UnitResult::Err { error } -> |err|::error_eq(error, |err|::Error::Bounds),
             _ -> false
         };

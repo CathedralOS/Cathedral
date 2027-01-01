@@ -14,7 +14,7 @@ use storage/debug_store.omg;
 // allocation, target conversion and parent contribution have succeeded.
 public data Prepared [copy] {
     outcome: |execution_model|::ExecutionOutcome;
-    string: bool;
+    string: bool8;
     length: u64;
     bytes: [u8; 256];
 }
@@ -22,34 +22,37 @@ data Stage [copy] {
     store: |model|::ObjectStore;
     frame: |execution_model|::Frame;
 }
+
 public machine commit(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution_model|::Frame,
     prepared: Prepared,
     target: |execution_model|::Target,
-    replace_type: bool
+    replace_type: bool8
 ) -> |execution_model|::ExecutionOutcome {
     let admitted: |execution_model|::ExecutionOutcome = |generic_target_bridge|::original_target(store, frame, target, replace_type);
-    transition {
+    let outcome: |execution_model|::ExecutionOutcome = match {
         admitted == |execution_model|::ExecutionOutcome::Success || |named_field_store|::destination(store, target) ->
             stage(input, store, frame, prepared, target, replace_type),
         admitted == |execution_model|::ExecutionOutcome::UnresolvedService && target in |execution_model|::Target::Debug && prepared.length <= 256 ->
             |debug_store|::detached(frame, prepared.string, prepared.length, prepared.bytes),
         _ -> (admitted)
-    }
+    };
+    outcome
 }
+
 machine stage(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution_model|::Frame,
     prepared: Prepared,
     target: |execution_model|::Target,
-    replace_type: bool
+    replace_type: bool8
 ) -> |execution_model|::ExecutionOutcome {
     mutable staged: Stage = Stage { store: store, frame: frame };
     let result: |execution_model|::ExecutionOutcome = apply(input, @mutable staged, prepared, target, replace_type);
-    transition {
+    let outcome: |execution_model|::ExecutionOutcome = match {
         result == |execution_model|::ExecutionOutcome::Success -> publish(store, frame, staged),
         result == |execution_model|::ExecutionOutcome::UnresolvedRegion && |named_field_store|::destination(store, target) -> {
             // Keep only the detached bytes while the service is pending. The
@@ -64,8 +67,10 @@ machine stage(
             result
         },
         _ -> (result)
-    }
+    };
+    outcome
 }
+
 machine publish(
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution_model|::Frame,
@@ -81,19 +86,20 @@ machine apply(
     staged: @mutable Stage,
     prepared: Prepared,
     target: |execution_model|::Target,
-    replace_type: bool
+    replace_type: bool8
 ) -> |execution_model|::ExecutionOutcome {
     let id: u64 = staged.store.space.object_count;
     transition id < 64 && staged.store.space.count <= 32 && prepared.length <= 256 {
         true -> allocate(input, staged, prepared, target, replace_type, id),
         _ -> (|execution_model|::ExecutionOutcome::Capacity)
     }
+
     machine allocate(
         input: @[u8; 1024],
         staged: @mutable Stage,
         prepared: Prepared,
         target: |execution_model|::Target,
-        replace_type: bool,
+        replace_type: bool8,
         id: u64
     ) -> |execution_model|::ExecutionOutcome
         requires id < 64
@@ -106,18 +112,20 @@ machine apply(
             bytes: prepared.bytes
         };
         staged.store.space.object_count = id + 1;
-        transition |named_field_store|::destination(@staged.store, target) {
+        let condition: bool8 = |named_field_store|::destination(@staged.store, target);
+        transition condition {
             true -> field(input, staged, target, id),
             false -> ordinary(input, staged, target, replace_type, id)
         }
     }
+
     machine field(
         input: @[u8; 1024],
         staged: @mutable Stage,
         target: |execution_model|::Target,
         id: u64
     ) -> |execution_model|::ExecutionOutcome {
-        transition target {
+        let outcome: |execution_model|::ExecutionOutcome = match target {
             |execution_model|::Target::Named { object_id } ->
                 match |named_field_store|::is_field(@staged.store, object_id) {
                     true ->
@@ -141,13 +149,15 @@ machine apply(
                     }
                 },
             _ -> |execution_model|::ExecutionOutcome::InvalidTarget
-        }
+        };
+        outcome
     }
+
     machine ordinary(
         input: @[u8; 1024],
         staged: @mutable Stage,
         target: |execution_model|::Target,
-        replace_type: bool,
+        replace_type: bool8,
         id: u64
     ) -> |execution_model|::ExecutionOutcome {
         let written: |execution_model|::ExecutionOutcome = |generic_target_bridge|::write_generic_target(
@@ -163,6 +173,7 @@ machine apply(
             _ -> (written)
         }
     }
+
     machine contribute(
         staged: @mutable Stage,
         id: u64
@@ -174,8 +185,9 @@ machine apply(
         result
     }
 }
+
 machine byte_value(
-    string: bool,
+    string: bool8,
     id: u64
 ) -> |model|::Value {
     transition string {
@@ -189,7 +201,7 @@ public machine explicit(
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution_model|::Frame,
     target: |execution_model|::Target,
-    string: bool,
+    string: bool8,
     length: u64,
     bytes: [u8; 256]
 ) -> |execution_model|::ExecutionOutcome {
@@ -201,7 +213,7 @@ public machine explicit(
     };
     // Explicit conversions accept Null and defer Debug to its service. Only a
     // named destination needs different write semantics from an ordinary target.
-    let replace_named_type: bool = match target {
+    let replace_named_type: bool8 = match target {
         |execution_model|::Target::Named { object_id } -> true,
         _ -> false
     };

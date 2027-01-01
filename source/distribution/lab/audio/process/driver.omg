@@ -53,7 +53,7 @@ data ChanPool {
 
 machine is_err(
     v: u64
-) -> bool
+) -> bool8
     reaches none
 {
     v >= |kernel|::ERROR_BASE
@@ -84,6 +84,7 @@ machine log_str(
             _ -> (i)
         }
     }
+
     machine step_c(
         dst: @mutable [u8; 256],
         src: @[u8],
@@ -127,6 +128,7 @@ machine log_kv_u64(
             _ -> (i)
         }
     }
+
     machine step_p(
         dst: @mutable [u8; 256],
         src: @[u8],
@@ -140,6 +142,7 @@ machine log_kv_u64(
         dst[i] = src[i];
         copy_p(dst, src, i + 1u64)
     }
+
     machine append_u64(
         dst: @mutable [u8; 256],
         output_byte_offset: u64,
@@ -154,6 +157,7 @@ machine log_kv_u64(
             _ -> put_digits(dst, output_byte_offset, value)
         }
     }
+
     machine put_zero(
         dst: @mutable [u8; 256],
         output_byte_offset: u64
@@ -165,6 +169,7 @@ machine log_kv_u64(
         dst[output_byte_offset] = 48u8;
         output_byte_offset + 1u64
     }
+
     machine put_digits(
         dst: @mutable [u8; 256],
         output_byte_offset: u64,
@@ -178,6 +183,7 @@ machine log_kv_u64(
         let digit_count: u64 = extract(@mutable reversed_digits, value, 0u64);
         rev_copy(dst, output_byte_offset, @reversed_digits, digit_count, 0u64)
     }
+
     machine extract(
         reversed_digits: @mutable [u8; 20],
         v: u64,
@@ -193,6 +199,7 @@ machine log_kv_u64(
             _ -> (i)
         }
     }
+
     machine ex_one(
         reversed_digits: @mutable [u8; 20],
         v: u64,
@@ -206,6 +213,7 @@ machine log_kv_u64(
         reversed_digits[i] = (48u64 + (v % 10u64)) as u8;
         extract(reversed_digits, v / 10u64, i + 1u64)
     }
+
     machine rev_copy(
         dst: @mutable [u8; 256],
         output_byte_offset: u64,
@@ -223,6 +231,7 @@ machine log_kv_u64(
             _ -> (output_byte_offset + digit_count)
         }
     }
+
     machine rev_one(
         dst: @mutable [u8; 256],
         output_byte_offset: u64,
@@ -238,6 +247,7 @@ machine log_kv_u64(
         dst[output_byte_offset + i] = reversed_digits[digit_count - 1u64 - i];
         rev_copy(dst, output_byte_offset, reversed_digits, digit_count, i + 1u64)
     }
+
     machine append_nl(
         dst: @mutable [u8; 256],
         output_byte_offset: u64
@@ -256,20 +266,22 @@ machine rpc(
     ch: @|ipc|::Channel,
     req: @[u64; 8],
     rep: @mutable [u64; 8]
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
     let s: u64 = |kernel|::Kernel::send(gate, ch.sender, req, 64u64);
-    transition is_err(s) {
+    let condition: bool8 = is_err(s);
+    transition condition {
         true -> (false),
         _ -> blocks? recv(gate, ch.receiver, rep)
     }
+
     machine recv(
         gate: @|kernel|::Gate,
         rx: u64,
         rep: @mutable [u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -282,7 +294,7 @@ machine send_ep(
     gate: @|kernel|::Gate,
     tx: u64,
     ep: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -296,7 +308,7 @@ machine send_ep(
         tx: u64,
         pkt: @[u64; 10],
         tries: u64
-    ) -> bool
+    ) -> bool8
         requires tries <= 512u64
         reaches none
         blocks?
@@ -313,18 +325,19 @@ machine send_ep(
         tx: u64,
         pkt: @[u64; 10],
         tries: u64
-    ) -> bool
+    ) -> bool8
         requires tries < 512u64
         reaches none
         blocks?
         terminates by tries -> |nat|::Nat::IncreasingTo(512u64)
     {
         let rc: u64 = |kernel|::Kernel::endpoint_send(gate, tx, pkt);
-        transition {
+        let outcome: bool8 = match {
             !is_err(rc) -> (true),
             rc == |kernel|::WOULD_BLOCK -> blocks? yield_and_retry(gate, tx, pkt, tries),
             _ -> (false)
-        }
+        };
+        outcome
     }
 
     machine yield_and_retry(
@@ -332,7 +345,7 @@ machine send_ep(
         tx: u64,
         pkt: @[u64; 10],
         tries: u64
-    ) -> bool
+    ) -> bool8
         requires tries < 512u64
         reaches none
         blocks?
@@ -360,11 +373,13 @@ machine sleep_ticks(
     ) -> u64
         reaches none
     {
-        transition |time|::read(gate, clk) {
+        let outcome: u64 = match |time|::read(gate, clk) {
             |time|::Tick::Read { value } -> (value),
             |time|::Tick::Failed { code } -> (0u64)
-        }
+        };
+        outcome
     }
+
     machine wait_loop(
         gate: @|kernel|::Gate,
         clk: u64,
@@ -376,11 +391,13 @@ machine sleep_ticks(
         blocks?
         terminates by iters -> |nat|::Nat::IncreasingTo(4096u64)
     {
-        transition iters < 4096u64 && read_t(gate, clk) < target {
+        let condition: bool8 = iters < 4096u64 && read_t(gate, clk) < target;
+        transition condition {
             true -> blocks? step_y(gate, clk, target, iters),
             _ -> done()
         }
     }
+
     machine step_y(
         gate: @|kernel|::Gate,
         clk: u64,
@@ -395,6 +412,7 @@ machine sleep_ticks(
         _ = blocks? |kernel|::Kernel::yield_now(gate);
         blocks? wait_loop(gate, clk, target, iters + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -404,15 +422,16 @@ machine sleep_ticks(
 machine open_pool(
     gate: @|kernel|::Gate,
     pool: @mutable ChanPool
-) -> bool
+) -> bool8
     reaches none
 {
     step(gate, pool, 0u64)
+
     machine step(
         gate: @|kernel|::Gate,
         pool: @mutable ChanPool,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires i <= 15u64
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(15u64)
@@ -422,23 +441,25 @@ machine open_pool(
             _ -> (true)
         }
     }
+
     machine one(
         gate: @|kernel|::Gate,
         pool: @mutable ChanPool,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires i < 15u64
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(15u64)
     {
-        transition |ipc|::open(gate) {
+        let outcome: bool8 = match |ipc|::open(gate) {
             |ipc|::Opened::Ready { channel } -> {
                 pool.s[i] = channel.sender;
                 pool.r[i] = channel.receiver;
                 step(gate, pool, i + 1u64)
             },
             |ipc|::Opened::Failed { code } -> (false)
-        }
+        };
+        outcome
     }
 }
 
@@ -450,14 +471,15 @@ machine spawn_one(
     ep_cnt: u64,
     out_child: @mutable u64,
     out_ctrl: @mutable |ipc|::Channel,
-    want_ctrl: bool
-) -> bool
+    want_ctrl: bool8
+) -> bool8
     requires ep_cnt <= 5u64
     reaches none
     blocks?
 {
     let lh: u64 = |task|::launch(gate, launch_idx);
-    transition is_err(lh) {
+    let condition: bool8 = is_err(lh);
+    transition condition {
         true -> (false),
         _ -> blocks? do_sp(gate, lh, arg, eps, ep_cnt, out_child, out_ctrl, want_ctrl)
     }
@@ -470,30 +492,18 @@ machine spawn_one(
         ep_cnt: u64,
         out_child: @mutable u64,
         out_ctrl: @mutable |ipc|::Channel,
-        want_ctrl: bool
-    ) -> bool
+        want_ctrl: bool8
+    ) -> bool8
         requires ep_cnt <= 5u64
         reaches none
         blocks?
     {
         let loans: [u64; 14] = [
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64
+            0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64
         ];
         let ch: u64 = blocks? |task|::spawn(gate, lh, arg, eps, ep_cnt, @loans, 0u64);
-        transition is_err(ch) {
+        let condition: bool8 = is_err(ch);
+        transition condition {
             true -> (false),
             _ -> open_ctrl(gate, lh, ch, out_child, out_ctrl, want_ctrl)
         }
@@ -505,8 +515,8 @@ machine spawn_one(
         ch: u64,
         out_child: @mutable u64,
         out_ctrl: @mutable |ipc|::Channel,
-        want_ctrl: bool
-    ) -> bool
+        want_ctrl: bool8
+    ) -> bool8
         reaches none
     {
         $out_child = ch;
@@ -520,16 +530,17 @@ machine spawn_one(
         gate: @|kernel|::Gate,
         lh: u64,
         out_ctrl: @mutable |ipc|::Channel
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition |task|::control(gate, lh) {
+        let outcome: bool8 = match |task|::control(gate, lh) {
             |task|::Control::Ready { channel } -> {
                 $out_ctrl = channel;
                 true
             },
             |task|::Control::Failed { code } -> (false)
-        }
+        };
+        outcome
     }
 }
 
@@ -565,6 +576,7 @@ machine write_sys_periods(
             _ -> done()
         }
     }
+
     machine one(
         gate: @|kernel|::Gate,
         h: @mutable LabHandles,
@@ -581,6 +593,7 @@ machine write_sys_periods(
         h.sys_wpos = h.sys_wpos +% |afmt|::PERIOD_FRAMES;
         blocks? step(gate, h, i + 1u64, n, amp)
     }
+
     machine done()
         reaches none
     {
@@ -622,7 +635,8 @@ public machine run_driver(
         terminates?
     {
         let clk: u64 = |kernel|::Kernel::clock(gate);
-        transition is_err(clk) {
+        let condition: bool8 = is_err(clk);
+        transition condition {
             true -> fail_msg(gate, "FAIL: clock handle\n", 11u64),
             _ -> blocks? alloc_sys(gate, clk)
         }
@@ -636,10 +650,11 @@ public machine run_driver(
         blocks?
         terminates?
     {
-        transition blocks? |rmem|::allocate(gate, |aring|::DEFAULT_RING_PAGES) {
+        let outcome: u64 = match blocks? |rmem|::allocate(gate, |aring|::DEFAULT_RING_PAGES) {
             |rmem|::Allocation::Failed { code } -> fail_msg(gate, "FAIL: allocating system audio ring\n", 12u64),
             |rmem|::Allocation::Ready { writer } -> blocks? wire_stack(gate, clk, writer)
-        }
+        };
+        outcome
     }
 
     machine wire_stack(
@@ -659,7 +674,7 @@ public machine run_driver(
         //  9: cli_b -> root ctrl   10: root -> cli_b rep   11: cli_b -> root sh
         // 12: cli_a -> nested ctrl 13: nested -> cli_a rep 14: cli_a -> nested sh
         mutable pool: ChanPool;
-        let ok_p: bool = open_pool(gate, @mutable pool);
+        let ok_p: bool8 = open_pool(gate, @mutable pool);
         transition !ok_p {
             true -> fail_msg(gate, "FAIL: opening IPC channels\n", 13u64),
             _ -> blocks? spawn_all(gate, clk, sys_writer, @pool)
@@ -687,8 +702,8 @@ public machine run_driver(
         h.sid_b = 0u64;
 
         mutable dummy_c: |ipc|::Channel = |ipc|::Channel { sender: 0u64, receiver: 0u64 };
-        let ok0: bool = blocks? spawn_one(gate, 0u64, 0u64, @[p.r[0], p.s[1], 0u64, 0u64, 0u64], 2u64, @mutable h.children[0], @mutable dummy_c, false);
-        let ok1: bool = ok0 && (blocks? spawn_one(
+        let ok0: bool8 = blocks? spawn_one(gate, 0u64, 0u64, @[p.r[0], p.s[1], 0u64, 0u64, 0u64], 2u64, @mutable h.children[0], @mutable dummy_c, false);
+        let ok1: bool8 = ok0 && (blocks? spawn_one(
             gate,
             1u64,
             0u64,
@@ -698,7 +713,7 @@ public machine run_driver(
             @mutable h.ctrl,
             true
         ));
-        let ok2: bool = ok1 && (blocks? spawn_one(
+        let ok2: bool8 = ok1 && (blocks? spawn_one(
             gate,
             2u64,
             1u64,
@@ -708,7 +723,7 @@ public machine run_driver(
             @mutable h.root_m,
             true
         ));
-        let ok3: bool = ok2 && (blocks? spawn_one(
+        let ok3: bool8 = ok2 && (blocks? spawn_one(
             gate,
             3u64,
             2u64,
@@ -718,7 +733,7 @@ public machine run_driver(
             @mutable h.nested_m,
             true
         ));
-        let ok4: bool = ok3 && (blocks? spawn_one(
+        let ok4: bool8 = ok3 && (blocks? spawn_one(
             gate,
             4u64,
             3u64,
@@ -728,7 +743,7 @@ public machine run_driver(
             @mutable h.cli_a,
             true
         ));
-        let ok5: bool = ok4 && (blocks? spawn_one(
+        let ok5: bool8 = ok4 && (blocks? spawn_one(
             gate,
             5u64,
             4u64,
@@ -740,7 +755,7 @@ public machine run_driver(
         ));
 
         // Send extra receiver/sender endpoints over owner control channels.
-        let ok6: bool = ok5 && (blocks? send_ep(gate, h.ctrl.sender, p.r[5])) && (blocks? send_ep(gate, h.root_m.sender, p.r[8])) && (blocks? send_ep(
+        let ok6: bool8 = ok5 && (blocks? send_ep(gate, h.ctrl.sender, p.r[5])) && (blocks? send_ep(gate, h.root_m.sender, p.r[8])) && (blocks? send_ep(
             gate,
             h.root_m.sender,
             p.r[9]
@@ -826,13 +841,14 @@ public machine run_driver(
         terminates?
     {
         let teardown_check_status: u64 = blocks? phase5_stale_dma_and_teardown(gate, h);
-        transition teardown_check_status != 0u64 {
+        let outcome: u64 = match teardown_check_status != 0u64 {
             true -> (teardown_check_status),
             _ -> {
                 log_str(gate, "Cathedral audio: verified\n");
                 0u64
             }
-        }
+        };
+        outcome
     }
 
     // -------------------------------------------------------------------------
@@ -858,7 +874,8 @@ public machine run_driver(
         let s0: u64 = |kernel|::Kernel::shared_send(gate, h.ctrl_sh_tx, @spkt);
         mutable ack_s: [u64; 8];
         let r0: u64 = blocks? |kernel|::Kernel::receive(gate, h.ctrl.receiver, @mutable ack_s);
-        transition is_err(s0) || is_err(r0) || ack_s[0] != 0u64 {
+        let condition: bool8 = is_err(s0) || is_err(r0) || ack_s[0] != 0u64;
+        transition condition {
             true -> fail_msg(gate, "FAIL: phase1 system open\n", 20u64),
             _ -> blocks? open_clients(gate, h, ack_s[1])
         }
@@ -874,9 +891,9 @@ public machine run_driver(
     {
         h.sys_sid = sys_sid;
         mutable rep_a: [u64; 8];
-        let oka: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_OPEN, |afmt|::GAIN_UNITY, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep_a);
+        let oka: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_OPEN, |afmt|::GAIN_UNITY, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep_a);
         mutable rep_b: [u64; 8];
-        let okb: bool = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_OPEN, |afmt|::GAIN_UNITY, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep_b);
+        let okb: bool8 = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_OPEN, |afmt|::GAIN_UNITY, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep_b);
         transition !oka || rep_a[0] != 0u64 || rep_a[2] != 1u64 || !okb || rep_b[0] != 0u64 || rep_b[2] != 1u64 {
             true -> fail_msg(gate, "FAIL: phase1 client opens or device denial\n", 21u64),
             _ -> blocks? play_dual(gate, h, rep_a[1], rep_b[1])
@@ -899,37 +916,38 @@ public machine run_driver(
         //   client-b: 1000 Hz Right channel (half_period=24 frames, L=0, R=10000)
         //   system:   250 Hz stereo (L=4000, R=4000)
         mutable ra: [u64; 8];
-        let wa: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_WRITE_TONE, 4u64, 48u64, 12000u64, 0u64, 0u64, 0u64, 0u64], @mutable ra);
+        let wa: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_WRITE_TONE, 4u64, 48u64, 12000u64, 0u64, 0u64, 0u64, 0u64], @mutable ra);
         mutable rb: [u64; 8];
-        let wb: bool = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_WRITE_TONE, 4u64, 24u64, 0u64, 10000u64, 0u64, 0u64, 0u64], @mutable rb);
+        let wb: bool8 = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_WRITE_TONE, 4u64, 24u64, 0u64, 10000u64, 0u64, 0u64, 0u64], @mutable rb);
         blocks? write_sys_periods(gate, h, 4u64, 4000i32);
         // Step mixer 4 periods into real AC'97 hardware DMA ring and wait 12 ticks (120 ms)
         // so QEMU AC'97 DMA actually plays all 4 periods out to audio.wav!
         mutable sm: [u64; 8];
-        let okm: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm);
+        let okm: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm);
         blocks? sleep_ticks(gate, h.clk, 12u64);
         // Query metrics from Audio Service + both Matrices.
         mutable met: [u64; 8];
-        let okq: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DRIVER_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable met);
+        let okq: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DRIVER_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable met);
         mutable mr: [u64; 8];
-        let okr: bool = blocks? rpc(gate, @h.root_m, @[|aproto|::MATRIX_AUDIO_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable mr);
+        let okr: bool8 = blocks? rpc(gate, @h.root_m, @[|aproto|::MATRIX_AUDIO_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable mr);
         mutable mn: [u64; 8];
-        let okn: bool = blocks? rpc(gate, @h.nested_m, @[|aproto|::MATRIX_AUDIO_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable mn);
+        let okn: bool8 = blocks? rpc(gate, @h.nested_m, @[|aproto|::MATRIX_AUDIO_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable mn);
         let packed: u64 = met[7];
         let hw_pinned: u64 = (packed >> 8u64) & 0xFFu64;
         let active_cnt: u64 = (packed >> 24u64) & 0xFFu64;
         let svc_dev_denied: u64 = (packed >> 32u64) & 1u64;
-        let ok: bool = wa && wb && okm && sm[0] == 0u64 && okq && met[0] == 0u64 && okr && mr[0] == 0u64 && mr[3] == 0u64 && mr[1] == 2u64 && okn
+        let ok: bool8 = wa && wb && okm && sm[0] == 0u64 && okq && met[0] == 0u64 && okr && mr[0] == 0u64 && mr[3] == 0u64 && mr[1] == 2u64 && okn
             && mn[0] == 0u64 && mn[3] == 0u64 && mn[1] == 1u64 && met[1] >= 4u64 && met[2] >= 1u64 && hw_pinned == 4u64 && active_cnt == 3u64
             && svc_dev_denied == 1u64;
-        transition !ok {
+        let outcome: u64 = match !ok {
             true -> fail_msg(gate, "FAIL: phase1 dual-stream mix or hardware progress\n", 22u64),
             _ -> {
                 log_str(gate, "phase1 dual+system nested zero-copy playback ok\n");
                 log_kv_u64(gate, "  phase1 hw_periods_played=", met[2]);
                 0u64
             }
-        }
+        };
+        outcome
     }
 
     // -------------------------------------------------------------------------
@@ -945,15 +963,15 @@ public machine run_driver(
     {
         // 2a. Root Matrix attenuates Nested Matrix subtree (scope=0x01, mask=0x0F) to 50% (32768).
         mutable rp: [u64; 8];
-        let ok1: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x01u64, 0x0Fu64, 32768u64, 0u64, 0u64, 0u64, 0u64], @mutable rp);
+        let ok1: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x01u64, 0x0Fu64, 32768u64, 0u64, 0u64, 0u64, 0u64], @mutable rp);
         // Check client-a sees eff_gain = 32768, eff_muted = 0; client-b still sees eff_gain = 65536!
         mutable sta: [u64; 8];
-        let oka: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta);
+        let oka: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta);
         mutable stb: [u64; 8];
-        let okb: bool = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable stb);
+        let okb: bool8 = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable stb);
         // Check reserved OS system stream is IMMUNE to ordinary ancestor mute/attenuation!
         mutable sts: [u64; 8];
-        let oks: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STREAM_STATUS, h.sys_sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sts);
+        let oks: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STREAM_STATUS, h.sys_sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sts);
         transition !ok1 || rp[0] != 0u64 || !oka || sta[4] != 32768u64 || sta[5] != 0u64 || !okb || stb[4] != 65536u64 || stb[5] != 0u64 || !oks
                 || sts[4] != 65536u64 || sts[5] != 0u64 || sta[7] != 1 || stb[7] != 1 || sts[7] != 0 {
             true -> fail_msg(gate, "FAIL: phase2 ancestor attenuation or isolation\n", 30u64),
@@ -969,19 +987,20 @@ public machine run_driver(
         blocks?
     {
         mutable reply: [u64; 8];
-        let ok: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_WITHDRAW, 0x11, 0xFF, 0, 0, 0, 0, 0], @mutable reply);
+        let ok: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_WITHDRAW, 0x11, 0xFF, 0, 0, 0, 0, 0], @mutable reply);
         mutable a: [u64; 8];
         mutable b: [u64; 8];
         let status: [u64; 8] = [|cli|::CLI_STATUS, 0, 0, 0, 0, 0, 0, 0];
-        let oka: bool = blocks? rpc(gate, @h.cli_a, @status, @mutable a);
-        let okb: bool = blocks? rpc(gate, @h.cli_b, @status, @mutable b);
-        transition ok && reply[0] == 0 && oka && a[0] == 0 && a[7] == 0 && a[4] == 32768 && okb && b[0] == 0 && b[7] == 1 {
+        let oka: bool8 = blocks? rpc(gate, @h.cli_a, @status, @mutable a);
+        let okb: bool8 = blocks? rpc(gate, @h.cli_b, @status, @mutable b);
+        let outcome: u64 = match ok && reply[0] == 0 && oka && a[0] == 0 && a[7] == 0 && a[4] == 32768 && okb && b[0] == 0 && b[7] == 1 {
             true -> {
                 log_str(gate, "phase2 scoped exclusive request and withdrawal ok\n");
                 blocks? p2_mute_and_attacks(gate, h)
             },
             _ -> fail_msg(gate, "FAIL: scoped exclusive withdrawal\n", 32)
-        }
+        };
+        outcome
     }
 
     machine p2_mute_and_attacks(
@@ -993,29 +1012,30 @@ public machine run_driver(
     {
         // 2b. Nested Matrix mutes client-a (scope=0x11, mask=0xFF, muted=1).
         mutable rm: [u64; 8];
-        let okm: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x11u64, 0xFFu64, 65536u64, 1u64, 0u64, 0u64, 0u64], @mutable rm);
+        let okm: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x11u64, 0xFFu64, 65536u64, 1u64, 0u64, 0u64, 0u64], @mutable rm);
         mutable sta: [u64; 8];
-        let oka: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta);
+        let oka: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta);
         // Independent client-a self-control (unpausing / changing gain) CANNOT bypass ancestor mute!
         mutable rga: [u64; 8];
-        let okg: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_SET_GAIN, 65536u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rga);
+        let okg: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_SET_GAIN, 65536u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rga);
         mutable sta2: [u64; 8];
-        let oka2: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta2);
+        let oka2: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta2);
         // 2c. Client-a runs all 6 unauthorized cross-stream / system / control attacks -> ALL DENIED!
         mutable atk: [u64; 8];
-        let okatk: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_ATTACK_DENIED, h.sid_b, h.sys_sid, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable atk);
+        let okatk: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_ATTACK_DENIED, h.sid_b, h.sys_sid, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable atk);
         // Unmute & restore unity gain on subtree for Phase 4 DSP comparison later.
         mutable ru: [u64; 8];
         _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x11u64, 0xFFu64, 65536u64, 0u64, 0u64, 0u64, 0u64], @mutable ru);
         _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x01u64, 0x0Fu64, 65536u64, 0u64, 0u64, 0u64, 0u64], @mutable ru);
-        transition !okm || rm[0] != 0u64 || !oka || sta[5] != 1u64 || !okg || rga[0] != 0u64 || !oka2 || sta2[5] != 1u64 || !okatk || atk[0] != 0u64
-                || atk[1] != 6u64 {
+        let outcome: u64 = match !okm || rm[0] != 0u64 || !oka || sta[5] != 1u64 || !okg || rga[0] != 0u64 || !oka2 || sta2[5] != 1u64 || !okatk
+                || atk[0] != 0u64 || atk[1] != 6u64 {
             true -> fail_msg(gate, "FAIL: phase2 mute enforcement or 6/6 unauthorized attack refusal\n", 31u64),
             _ -> {
                 log_str(gate, "phase2 policy-only mute+attenuation+6/6-denied ok\n");
                 0u64
             }
-        }
+        };
+        outcome
     }
 
     // -------------------------------------------------------------------------
@@ -1034,7 +1054,7 @@ public machine run_driver(
         _ = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta0);
         // 3a. Client-a supplies 4 fresh periods so it stays healthy throughout.
         mutable ra: [u64; 8];
-        let wa: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_WRITE_TONE, 4u64, 48u64, 12000u64, 0u64, 0u64, 0u64, 0u64], @mutable ra);
+        let wa: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_WRITE_TONE, 4u64, 48u64, 12000u64, 0u64, 0u64, 0u64, 0u64], @mutable ra);
 
         // 3b. Client-b injects hostile rollback (write_pos = 0 < read_pos) -> step 1 period!
         mutable r1: [u64; 8];
@@ -1054,10 +1074,10 @@ public machine run_driver(
         // Verify client-a advanced by ALL 4 periods (4096 frames) without stalling,
         // while client-b recorded >= 2 malformed events AND >= 2 underruns!
         mutable sta1: [u64; 8];
-        let oka1: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta1);
+        let oka1: bool8 = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta1);
         mutable stb1: [u64; 8];
-        let okb1: bool = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable stb1);
-        let ok: bool = wa && oka1 && okb1 && sta1[1] >= sta0[1] +% 4096u64 && stb1[6] >= 2u64 && stb1[2] >= 2u64;
+        let okb1: bool8 = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable stb1);
+        let ok: bool8 = wa && oka1 && okb1 && sta1[1] >= sta0[1] +% 4096u64 && stb1[6] >= 2u64 && stb1[2] >= 2u64;
         transition !ok {
             true -> fail_msg(gate, "FAIL: phase3 hostile/stalled isolation\n", 40u64),
             _ -> blocks? p3_abrupt_death_and_revoke(gate, h)
@@ -1081,21 +1101,22 @@ public machine run_driver(
         // Mix 2 periods AFTER producer death — proves kernel retained backing custody
         // for the mixer's read handle without faulting or prematurely reusing pages!
         mutable sm: [u64; 8];
-        let okm: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm);
+        let okm: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm);
         // Now revoke client-b's scope (0x02, mask 0x0F) — drops its read handle cleanly
         // without disturbing client-a (0x11) or reserved system stream!
         mutable rev: [u64; 8];
-        let okr: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_REVOKE, 0x02u64, 0x0Fu64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rev);
+        let okr: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_REVOKE, 0x02u64, 0x0Fu64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rev);
         mutable met: [u64; 8];
         _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DRIVER_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable met);
         let active_after: u64 = (met[7] >> 24u64) & 0xFFu64;
-        transition !okm || sm[0] != 0u64 || !okr || rev[0] != 0u64 || rev[1] != 1u64 || active_after != 2u64 {
+        let outcome: u64 = match !okm || sm[0] != 0u64 || !okr || rev[0] != 0u64 || rev[1] != 1u64 || active_after != 2u64 {
             true -> fail_msg(gate, "FAIL: phase3 dead producer custody or subtree revoke\n", 41u64),
             _ -> {
                 log_str(gate, "phase3 hostile+stalled+dead-producer+revoke ok\n");
                 0u64
             }
-        }
+        };
+        outcome
     }
 
     // -------------------------------------------------------------------------
@@ -1125,7 +1146,7 @@ public machine run_driver(
         // 4b. Attach genuine combined-bus non-linear DSP (softclip + LPF) to scope 0x01/0x0F,
         //     run 4 periods, and compare mix work & materialized bus copies!
         mutable rdsp: [u64; 8];
-        let okd: bool = blocks? rpc(
+        let okd: bool8 = blocks? rpc(
             gate,
             @h.ctrl,
             @[
@@ -1152,7 +1173,7 @@ public machine run_driver(
         // Detach DSP.
         _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DSP_SET, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rdsp);
 
-        transition !okd || rdsp[0] != 0u64 || dsp_copies_before != 0u64 || dsp_copies_after < 4u64 {
+        let outcome: u64 = match !okd || rdsp[0] != 0u64 || dsp_copies_before != 0u64 || dsp_copies_after < 4u64 {
             true -> fail_msg(gate, "FAIL: phase4 DSP comparison\n", 50u64),
             _ -> {
                 log_str(gate, "phase4 policy-only vs genuine-dsp comparison ok\n");
@@ -1166,7 +1187,8 @@ public machine run_driver(
                 log_kv_u64(gate, "  total_malformed_events=", m2[4]);
                 0u64
             }
-        }
+        };
+        outcome
     }
 
     // -------------------------------------------------------------------------
@@ -1192,7 +1214,7 @@ public machine run_driver(
 
         // Run halt-before-unpin stale-DMA proof inside the AC'97 driver!
         mutable rsd: [u64; 8];
-        let oksd: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_TEST_STALE_DMA, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rsd);
+        let oksd: bool8 = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_TEST_STALE_DMA, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rsd);
         transition !oksd || rsd[0] != 0u64 {
             true -> fail_msg(gate, "FAIL: phase5 stale-DMA custody proof\n", 60u64),
             _ -> blocks? shutdown_tree(gate, h)

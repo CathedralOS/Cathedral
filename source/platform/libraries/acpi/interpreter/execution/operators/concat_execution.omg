@@ -17,18 +17,20 @@ public machine retire(
     operation: |execution|::Operation
 ) -> |execution|::ExecutionOutcome {
     let first: |execution|::OperandResult = resolve(store, operation.operands[0]);
-    transition first.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match first.outcome == |execution|::ExecutionOutcome::Success {
         true -> {
             let kind: |convert|::ConversionTarget = target_kind(store, first.operand);
             let left: |convert|::ImplicitResult = convert_value(input, store, frame, first.operand, kind);
-            transition left {
+            match left {
                 |convert|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
                 _ -> finish(input, store, frame, operation, left, kind)
             }
         },
         false -> first.outcome
-    }
+    };
+    dispatch_result
 }
+
 machine finish(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -38,14 +40,14 @@ machine finish(
     kind: |convert|::ConversionTarget
 ) -> |execution|::ExecutionOutcome {
     let second: |execution|::OperandResult = resolve(store, operation.operands[1]);
-    transition second.outcome == |execution|::ExecutionOutcome::Success {
+    let dispatch_result: |execution|::ExecutionOutcome = match second.outcome == |execution|::ExecutionOutcome::Success {
         true -> {
             let right: |convert|::ImplicitResult = convert_value(input, store, frame, second.operand, kind);
-            transition right {
+            match right {
                 |convert|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
                 _ -> {
                     let value: |concat|::Concatenated = |concat|::append_converted_operands(left, right, frame.size);
-                    transition value {
+                    match value {
                         |concat|::Concatenated::String { length, bytes } -> commit(input, store, frame, operation.first_target, true, length, bytes),
                         |concat|::Concatenated::Buffer { length, bytes } -> commit(input, store, frame, operation.first_target, false, length, bytes),
                         |concat|::Concatenated::Failure { reason } -> |named_store|::conversion_outcome(reason)
@@ -54,14 +56,16 @@ machine finish(
             }
         },
         false -> second.outcome
-    }
+    };
+    dispatch_result
 }
+
 machine commit(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
     target: |execution|::Target,
-    string: bool,
+    string: bool8,
     length: u64,
     bytes: [u8; 256]
 ) -> |execution|::ExecutionOutcome {
@@ -73,19 +77,22 @@ machine commit(
     };
     |byte_result|::commit(input, store, frame, prepared, target, false)
 }
+
 machine target_kind(
     store: @|model|::ObjectStore,
     operand: |execution|::Operand
 ) -> |convert|::ConversionTarget {
-    transition operand {
+    let outcome: |convert|::ConversionTarget = match operand {
         |execution|::Operand::Object { object_id } ->
             match object_id < 64 {
                 true -> |described|::target_kind(store.space.objects[object_id].value),
                 false -> |convert|::ConversionTarget::Integer
             },
         _ -> |convert|::ConversionTarget::Integer
-    }
+    };
+    outcome
 }
+
 machine convert_value(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
@@ -102,11 +109,12 @@ machine convert_value(
             }
     }
 }
+
 machine resolve(
     store: @|model|::ObjectStore,
     operand: |execution|::Operand
 ) -> |execution|::OperandResult {
-    transition operand {
+    let dispatch_result: |execution|::OperandResult = match operand {
         |execution|::Operand::Integer { number } -> |execution|::OperandResult {
                 outcome: |execution|::ExecutionOutcome::Success,
                 operand: operand
@@ -128,5 +136,6 @@ machine resolve(
                 operand: |execution|::Operand::Object { object_id: ref_state.object }
             }
         }
-    }
+    };
+    dispatch_result
 }

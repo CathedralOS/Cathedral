@@ -69,6 +69,7 @@ public machine pack(
     transition {
         _ -> records(index, a, 0)
     }
+
     machine records(
         index: @mutable Index,
         a: @|objects|::Arena,
@@ -76,19 +77,19 @@ public machine pack(
     )
         terminates?
     {
-        transition i < 32 {
+        match i < 32 {
             true -> {
                 let page: u64 = i / 8;
                 let pos: u64 = 32 + (i % 8) * 2144;
                 |snapshot|::put(@mutable index.pages[page], pos, a.items[i].offset, 0);
                 |snapshot|::put(@mutable index.pages[page], pos + 8, a.items[i].length, 0);
                 |archive|::pack_volume(@mutable index.pages[page], @a.items[i].files, pos + 16);
-                transition {
+                match {
                     _ -> records(index, a, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -101,6 +102,7 @@ machine digest(
     transition {
         _ -> pages(index, a, 0, |snapshot|::FNV_OFFSET_BASIS)
     }
+
     machine pages(
         index: @Index,
         a: @|objects|::Arena,
@@ -109,11 +111,13 @@ machine digest(
     ) -> u64
         terminates?
     {
-        transition i < 4 {
+        let outcome: u64 = match i < 4 {
             true -> pages(index, a, i + 1, |snapshot|::checksum(@index.pages[i], 0, h)),
             false -> bytes(a, 0, h)
-        }
+        };
+        outcome
     }
+
     machine bytes(
         a: @|objects|::Arena,
         i: u64,
@@ -136,19 +140,19 @@ public machine restore(
     index: @Index,
     root: @|snapshot|::Image,
     realm: u64
-) -> bool
+) -> bool8
     terminates?
 {
     let at: u64 = base(realm);
     let n: u64 = |snapshot|::word(root, at);
     let expected: u64 = |snapshot|::word(root, at +| 8);
     reset(a);
-    transition {
+    let outcome: bool8 = match {
         realm >= 9 || n > 4194304 -> (false),
         n == 0 -> (expected == 0 && |objects|::valid(c, a)),
         _ -> {
             a.used = n;
-            let valid: bool = |snapshot|::word(@index.pages[0], 0) == MAGIC && |snapshot|::word(@index.pages[0], 8) == realm && |snapshot|::word(
+            let valid: bool8 = |snapshot|::word(@index.pages[0], 0) == MAGIC && |snapshot|::word(@index.pages[0], 8) == realm && |snapshot|::word(
                 @index.pages[0],
                 16
             ) == |snapshot|::word(root, 16) && |snapshot|::word(@index.pages[0], 24) == n && digest(index, a) == expected && decode(a, index, 0)
@@ -159,50 +163,56 @@ public machine restore(
             };
             valid
         }
-    }
+    };
+    outcome
+
     machine decode(
         a: @mutable |objects|::Arena,
         index: @Index,
         i: u64
-    ) -> bool
+    ) -> bool8
         terminates?
     {
-        transition i < 32 {
+        let outcome: bool8 = match i < 32 {
             true -> {
                 let page: u64 = i / 8;
                 let pos: u64 = 32 + (i % 8) * 2144;
                 a.items[i].offset = |snapshot|::word(@index.pages[page], pos);
                 a.items[i].length = |snapshot|::word(@index.pages[page], pos + 8);
-                transition |archive|::unpack_volume(@index.pages[page], @mutable a.items[i].files, pos + 16) && (a.items[i].length != 0 || (a.items[i].offset == 0
+                match |archive|::unpack_volume(@index.pages[page], @mutable a.items[i].files, pos + 16) && (a.items[i].length != 0 || (a.items[i].offset == 0
                         && a.items[i].files.writes == 0)) {
                     true -> decode(a, index, i + 1),
                     false -> (false)
                 }
             },
             false -> (true)
-        }
+        };
+        outcome
     }
+
     machine images(
         a: @|objects|::Arena,
         i: u64
-    ) -> bool
+    ) -> bool8
         terminates?
     {
-        transition i < 32 {
+        let outcome: bool8 = match i < 32 {
             true -> {
                 let start: u64 = a.items[i].offset;
                 let end: u64 = start +| a.items[i].length;
-                transition a.items[i].length == 0 || (start < end && end <= 4194304 && valid_image(@a.bytes[start..end])) {
+                match a.items[i].length == 0 || (start < end && end <= 4194304 && valid_image(@a.bytes[start..end])) {
                     true -> images(a, i + 1),
                     false -> (false)
                 }
             },
             false -> (true)
-        }
+        };
+        outcome
     }
+
     machine valid_image(
         bytes: @[u8]
-    ) -> bool
+    ) -> bool8
         terminates?
     {
         mutable program: |image|::Program;

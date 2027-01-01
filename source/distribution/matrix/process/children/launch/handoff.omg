@@ -22,41 +22,46 @@ public machine begin(
     context.entered = true;
     |child_retirement|::request_retirement(context, 0u64);
 }
+
 public machine advance(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
-) -> bool
+) -> bool8
     reaches none
 {
-    transition {
+    let outcome: bool8 = match {
         context.retirement_failure != 0u64 -> (false),
         !|authority|::handoff_current(context) -> cancelled(context),
         context.retire_after_present[0] || context.presentation_work.active -> (false),
         context.slots[0].live || context.slots[0].pending != 0u64 -> cancelled(context),
         _ -> inspected(gate, context)
-    }
+    };
+    outcome
+
     machine cancelled(
         context: @mutable |shared_state|::State
-    ) -> bool {
+    ) -> bool8 {
         |completion|::retire(context, |kernel|::DENIED, true);
         false
     }
+
     machine inspected(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        let held: bool = observed(gate, context);
+        let held: bool8 = observed(gate, context);
         transition held {
             true -> (false),
             _ -> ready(gate, context)
         }
     }
+
     machine ready(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         context.policies[1].surfaces = context.world.allowance;
@@ -64,32 +69,36 @@ public machine advance(
         true
     }
 }
+
 // The explicit lab wrapper can delay observation after picker collection. The
 // ordinary entry selects zero. Cancellation remains ahead of this test window.
 machine observed(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
-) -> bool
+) -> bool8
     reaches none
 {
-    transition |bounds|::window_ticks(context.handoff_window) == 0u64 {
+    let condition: bool8 = |bounds|::window_ticks(context.handoff_window) == 0u64;
+    transition condition {
         true -> (false),
         _ -> reading(gate, context)
     }
+
     machine reading(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let tick: |time|::Tick = |time|::read(gate, context.clock);
         timed(gate, context, tick)
     }
+
     machine timed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         tick: |time|::Tick
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition tick {
@@ -97,25 +106,28 @@ machine observed(
             _ -> (false)
         }
     }
+
     machine checked(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition {
+        let outcome: bool8 = match {
             !context.launch.probe_started -> started(gate, context, now),
             context.launch.probe_until == 0u64 -> (false),
             |time|::reached(now, context.launch.probe_until) -> released(gate, context),
             _ -> (true)
-        }
+        };
+        outcome
     }
+
     machine started(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         context.launch.probe_started = true;
@@ -123,10 +135,11 @@ machine observed(
         |report|::handoff_held(gate);
         true
     }
+
     machine released(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         context.launch.probe_until = 0u64;

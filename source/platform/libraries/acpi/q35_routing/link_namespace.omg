@@ -20,9 +20,9 @@ public machine load(
     input: @[u8],
     pci: |model|::Path,
     space: @mutable |model|::Namespace
-) -> bool {
+) -> bool8 {
     let root: |model|::Envelope = |declarations|::declaration(input, 36, input.length, pci, |declarations|::DeclarationKind::Device, 512);
-    transition root.outcome == |model|::Outcome::Success && pci.count == 2 {
+    let dispatch_result: bool8 = match root.outcome == |model|::Outcome::Success && pci.count == 2 {
         true -> {
             mutable bus: |model|::Path = pci;
             bus.count = 1;
@@ -36,7 +36,8 @@ public machine load(
             links(input, pci, bus, space, 0)
         },
         false -> false
-    }
+    };
+    dispatch_result
 }
 
 machine links(
@@ -45,11 +46,11 @@ machine links(
     bus: |model|::Path,
     space: @mutable |model|::Namespace,
     index: u64
-) -> bool
+) -> bool8
     requires index <= 8
     terminates by 8 - index
 {
-    transition index < 8 {
+    let dispatch_result: bool8 = match index < 8 {
         true -> {
             let segment: u32 = 0x00495347 | (((65 + index) as u32) << 24);
             mutable local: |model|::Path = pci;
@@ -59,7 +60,7 @@ machine links(
             mutable outer: |model|::Path = bus;
             outer.count = 2;
             outer.segments[1] = segment;
-            let ok: bool = match near.outcome {
+            let ok: bool8 = match near.outcome {
                 |model|::Outcome::Success -> install(input, near, local, space, index),
                 |model|::Outcome::MissingObject -> {
                     let far: |model|::Envelope = |declarations|::binding(input, 36, input.length, outer, 512);
@@ -67,13 +68,14 @@ machine links(
                 },
                 _ -> false
             };
-            transition ok {
+            match ok {
                 true -> links(input, pci, bus, space, index + 1),
                 false -> false
             }
         },
         false -> true
-    }
+    };
+    dispatch_result
 }
 
 machine install(
@@ -82,7 +84,7 @@ machine install(
     path: |model|::Path,
     space: @mutable |model|::Namespace,
     index: u64
-) -> bool
+) -> bool8
     requires index < 8
 {
     let supplied: |model|::Read = |bytes|::opcode_slice(input, span.end, span.body);
@@ -94,7 +96,7 @@ machine install(
         false -> span
     };
     let tag: |model|::Read = |bytes|::opcode_slice(input, actual.end, actual.body);
-    transition actual.outcome == |model|::Outcome::Success && tag.outcome == |model|::Outcome::Success && tag.value == |opcodes|::OP_Device as u64 {
+    let dispatch_result: bool8 = match actual.outcome == |model|::Outcome::Success && tag.outcome == |model|::Outcome::Success && tag.value == |opcodes|::OP_Device as u64 {
         true -> {
             space.entries[3 + index].path = path;
             space.entries[3 + index].has_level = true;
@@ -103,5 +105,6 @@ machine install(
             true
         },
         false -> false
-    }
+    };
+    dispatch_result
 }

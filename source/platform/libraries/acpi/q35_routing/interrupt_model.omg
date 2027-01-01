@@ -28,21 +28,19 @@ public machine evaluate(
     let variable: |model|::Envelope = |declarations|::find_name(input, 36, input.length, flag, 512);
     let entry: |model|::Envelope = |declarations|::find_method(input, 36, input.length, method, 512);
     let routing: |model|::Envelope = |declarations|::find_method(input, 36, input.length, prt, 512);
-    transition valid(input, variable) && valid(input, entry) && valid(input, routing) {
+    let dispatch_result: Packages = match valid(input, variable) && valid(input, entry) && valid(input, routing) {
         true -> {
             let initial: |model|::Read = |static_data|::integer_sized(input, variable.end, variable.body, size);
             mutable state: RoutingUnit;
-            transition initial.outcome == |model|::Outcome::Success && initial.next == variable.end && initial.value == 0 && initialize(
-                    @mutable state,
-                    flag,
-                    prt
-                ) && install(@mutable state, input, entry, method, 1) && install(@mutable state, input, routing, prt, 0) {
+            match initial.outcome == |model|::Outcome::Success && initial.next == variable.end && initial.value == 0 && initialize(@mutable state, flag, prt)
+                    && install(@mutable state, input, entry, method, 1) && install(@mutable state, input, routing, prt, 0) {
                 true -> exercise(input, @mutable state, method, flag, prt, size),
                 false -> Packages::Unavailable
             }
         },
         false -> Packages::Unavailable
-    }
+    };
+    dispatch_result
 }
 
 // The scanner already resolved these three declarations. Preserve the
@@ -52,10 +50,10 @@ machine initialize(
     state: @mutable RoutingUnit,
     flag: |model|::Path,
     prt: |model|::Path
-) -> bool {
+) -> bool8 {
     let pci: |model|::PathResult = |names|::parent(prt);
     let bus: |model|::PathResult = |names|::parent(pci.value);
-    transition pci.outcome == |model|::Outcome::Success && bus.outcome == |model|::Outcome::Success && bus.value.count == 1 {
+    let dispatch_result: bool8 = match pci.outcome == |model|::Outcome::Success && bus.outcome == |model|::Outcome::Success && bus.value.count == 1 {
         true -> {
             state.store.space = |namespace|::empty();
             state.store.space.entries[1].path = bus.value;
@@ -69,7 +67,8 @@ machine initialize(
             created.outcome == |model|::Outcome::Success
         },
         false -> false
-    }
+    };
+    dispatch_result
 }
 
 machine bind(
@@ -79,7 +78,7 @@ machine bind(
 ) -> |model|::Read {
     let index: u64 = space.count;
     let created: |model|::Read = |namespace|::allocate_mut(space, value);
-    transition index < 32 && created.outcome == |model|::Outcome::Success {
+    let dispatch_result: |model|::Read = match index < 32 && created.outcome == |model|::Outcome::Success {
         true -> {
             space.entries[index].path = path;
             space.entries[index].has_object = true;
@@ -93,7 +92,8 @@ machine bind(
                 next: 0,
                 offset: 0
             }
-    }
+    };
+    dispatch_result
 }
 
 machine install(
@@ -102,15 +102,15 @@ machine install(
     method: |model|::Envelope,
     path: |model|::Path,
     arity: u8
-) -> bool {
+) -> bool8 {
     let start: u64 = state.length;
-    transition method.body < method.end && method.end <= input.length && start <= 1024 && method.end - method.body > 1 && method.end - method.body - 1 <= 1024 - start
-            && input[method.body] == arity {
+    let dispatch_result: bool8 = match method.body < method.end && method.end <= input.length && start <= 1024 && method.end - method.body > 1
+            && method.end - method.body - 1 <= 1024 - start && input[method.body] == arity {
         true -> {
             let end: u64 = copy(@mutable state.source, start, input, method.body + 1, method.end);
             let span: |model|::Span = |model|::Span { unit: 1, start: start, end: end };
             let created: |model|::Read = bind(@mutable state.store.space, path, |model|::Value::Method { flags: arity, body: span });
-            transition created.outcome == |model|::Outcome::Success && created.value < 64 && end <= 1024 {
+            match created.outcome == |model|::Outcome::Success && created.value < 64 && end <= 1024 {
                 true -> {
                     state.definitions.entries[created.value] = |model|::MethodDefinition {
                         present: true,
@@ -126,15 +126,17 @@ machine install(
             }
         },
         false -> false
-    }
+    };
+    dispatch_result
 }
 
 machine valid(
     input: @[u8],
     span: |model|::Envelope
-) -> bool {
+) -> bool8 {
     span.outcome == |model|::Outcome::Success && span.body < span.end && span.end <= input.length
 }
+
 machine copy(
     dst: @mutable [u8; 1024],
     at: u64,
@@ -145,15 +147,17 @@ machine copy(
     requires i <= end && end <= input.length && at <= 1024
     terminates by end - i
 {
-    transition {
+    let outcome: u64 = match {
         i == end -> at,
         at >= 1024 -> 1025u64,
         _ -> {
             dst[at] = input[i];
             copy(dst, at + 1, input, i + 1, end)
         }
-    }
+    };
+    outcome
 }
+
 // This private unit contains just PICF and two methods. A multi-table
 // catalog, secondary load service and persistent device initializer would
 // retain large unused stores on the driver's bounded stack.
@@ -172,11 +176,12 @@ machine exercise(
     prt: |model|::Path,
     size: |integers|::IntegerSize
 ) -> Packages {
-    let first: bool = set_and_check(state, method, flag, 1, size);
+    let first: bool8 = set_and_check(state, method, flag, 1, size);
     let apic: |model|::Envelope = returned_package(input, state, prt, size);
-    let second: bool = set_and_check(state, method, flag, 0, size);
+    let second: bool8 = set_and_check(state, method, flag, 0, size);
     let pic: |model|::Envelope = returned_package(input, state, prt, size);
-    transition first && second && valid(input, apic) && valid(input, pic) {
+    let condition: bool8 = first && second && valid(input, apic) && valid(input, pic);
+    transition condition {
         true -> Packages::Selected {
                 apic_start: apic.body,
                 apic_end: apic.end,
@@ -186,6 +191,7 @@ machine exercise(
         false -> Packages::Unavailable
     }
 }
+
 machine returned_package(
     input: @[u8],
     state: @mutable RoutingUnit,
@@ -203,17 +209,21 @@ machine returned_package(
         64
     );
     let parent: |model|::PathResult = |names|::parent(method);
-    transition selected.outcome == |execution_model|::ExecutionOutcome::Success && |names|::path_equal(selected.scope, method) && parent.outcome == |model|::Outcome::Success
-            && !selected.name.absolute && selected.name.parents == 0 && selected.name.count == 1 {
+    let dispatch_result: |model|::Envelope = match selected.outcome == |execution_model|::ExecutionOutcome::Success && |names|::path_equal(
+            selected.scope,
+            method
+        ) && parent.outcome == |model|::Outcome::Success && !selected.name.absolute && selected.name.parents == 0 && selected.name.count == 1 {
         true -> {
             let resolved: |model|::PathResult = |names|::resolve(selected.name, parent.value);
-            transition resolved.outcome == |model|::Outcome::Success {
+            match resolved.outcome == |model|::Outcome::Success {
                 true -> |declarations|::find_name(input, 36, input.length, resolved.value, 512),
                 false -> unavailable()
             }
         },
         false -> unavailable()
-    }
+    };
+    dispatch_result
+
     machine unavailable(
     ) -> |model|::Envelope {
         |model|::Envelope {
@@ -224,13 +234,14 @@ machine returned_package(
         }
     }
 }
+
 machine set_and_check(
     state: @mutable RoutingUnit,
     method: |model|::Path,
     flag: |model|::Path,
     number: u64,
     size: |integers|::IntegerSize
-) -> bool {
+) -> bool8 {
     mutable args: [|execution_model|::Operand; 7];
     args[0] = |execution_model|::Operand::Integer { number: number };
     let result: |engine|::ExecutionResult = |engine|::run_operands(
@@ -247,18 +258,20 @@ machine set_and_check(
     );
     result.outcome == |execution_model|::ExecutionOutcome::Success && equals(state, flag, number)
 }
+
 machine equals(
     state: @RoutingUnit,
     flag: |model|::Path,
     expected: u64
-) -> bool {
+) -> bool8 {
     let entry: |model|::Lookup = |execution_names|::execution_lookup(@state.store.space, flag, |names|::root());
-    transition entry.outcome == |model|::Outcome::Success && entry.object < state.store.space.object_count && entry.object < 64 {
+    let dispatch_result: bool8 = match entry.outcome == |model|::Outcome::Success && entry.object < state.store.space.object_count && entry.object < 64 {
         true ->
             match state.store.space.objects[entry.object].value {
                 |model|::Value::Integer { number } -> number == expected,
                 _ -> false
             },
         false -> false
-    }
+    };
+    dispatch_result
 }

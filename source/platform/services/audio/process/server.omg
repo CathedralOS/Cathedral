@@ -51,7 +51,7 @@ data Routes [copy] {
     commands: PeerPorts;
     rings: PeerPorts;
     system_ring_rx: u64;
-    desktop: bool;
+    desktop: bool8;
     route: u64;
     setup: u64;
 }
@@ -65,7 +65,7 @@ machine receive_routes(
     clock: u64,
     setup: u64,
     handles: @mutable [u64; 6]
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -80,7 +80,7 @@ machine receive_routes(
         handles: @mutable [u64; 6],
         index: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         requires index < 6u64
         reaches none
         blocks?
@@ -102,7 +102,7 @@ machine receive_routes(
         handles: @mutable [u64; 6],
         index: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         requires index < 6u64
         reaches none
         blocks?
@@ -110,12 +110,12 @@ machine receive_routes(
     {
         mutable packet: [u64; 10];
         let length: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, setup, @mutable packet);
-        transition is_err(length) {
+        let outcome: bool8 = match is_err(length) {
             true -> false,
             false -> {
                 handles[index] = packet[1];
-                let valid: bool = length == 8u64 && packet[0] == 8u64 && packet[1] != 0u64 && packet[2] == index;
-                transition {
+                let valid: bool8 = length == 8u64 && packet[0] == 8u64 && packet[1] != 0u64 && packet[2] == index;
+                match {
                     !valid -> false,
                     index == 5u64 -> true,
                     _ -> {
@@ -127,7 +127,8 @@ machine receive_routes(
                     }
                 }
             }
-        }
+        };
+        outcome
     }
 }
 
@@ -140,7 +141,7 @@ machine close_routes(
     reaches none
     terminates by index -> |nat|::Nat::IncreasingTo(6u64)
 {
-    transition index < 6u64 {
+    match index < 6u64 {
         true -> {
             match handles[index] != 0u64 {
                 true -> {
@@ -151,7 +152,7 @@ machine close_routes(
             close_routes(gate, handles, index + 1u64)
         },
         false -> {}
-    }
+    };
 }
 
 data ServiceRuntime {
@@ -173,12 +174,12 @@ data ServiceRuntime {
     hw_status: u64;
     hw_pinned: u64;
     hw_underruns: u64;
-    dev_denied_ok: bool;
+    dev_denied_ok: bool8;
 }
 
 machine is_err(
     v: u64
-) -> bool
+) -> bool8
     reaches none
 {
     v >= |kernel|::ERROR_BASE
@@ -211,10 +212,11 @@ machine read_tick(
 ) -> u64
     reaches none
 {
-    transition |time|::read(gate, clk) {
+    let outcome: u64 = match |time|::read(gate, clk) {
         |time|::Tick::Read { value } -> (value),
         |time|::Tick::Failed { code } -> (0u64)
-    }
+    };
+    outcome
 }
 
 machine read_cpu_us(
@@ -225,7 +227,8 @@ machine read_cpu_us(
 {
     mutable cpu_record_words: [u64; 8];
     let cpu_read_status: u64 = |kernel|::Kernel::cpu_read(gate, clock_handle, @mutable cpu_record_words);
-    transition is_err(cpu_read_status) {
+    let condition: bool8 = is_err(cpu_read_status);
+    transition condition {
         true -> (0u64),
         _ -> (cpu_record_words[0])
     }
@@ -237,6 +240,7 @@ machine zero_accum(
     reaches none
 {
     step(buf, 0u64);
+
     machine step(
         buf: @mutable [i32; 2048],
         i: u64
@@ -250,6 +254,7 @@ machine zero_accum(
             _ -> done()
         }
     }
+
     machine clear_one(
         buf: @mutable [i32; 2048],
         i: u64
@@ -261,6 +266,7 @@ machine zero_accum(
         buf[i] = 0i32;
         step(buf, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -531,6 +537,7 @@ machine mix_stream_frames(
             true -> put4(mix_samples, mix_word_index, s0, s1, s2, s3),
             _ -> done()
         }
+
         machine put4(
             mix_samples: @mutable [i32; 2048],
             mix_word_index: u64,
@@ -563,6 +570,7 @@ machine pack_mix_to_words(
     reaches none
 {
     step(mix, out, 0u64);
+
     machine step(
         mix: @[i32; 2048],
         out: @mutable [u64; 512],
@@ -577,6 +585,7 @@ machine pack_mix_to_words(
             _ -> done()
         }
     }
+
     machine pack_one(
         mix: @[i32; 2048],
         out: @mutable [u64; 512],
@@ -594,6 +603,7 @@ machine pack_mix_to_words(
         out[w] = |afmt|::pack_two_frames(l0, r0, l1, r1);
         step(mix, out, w + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -791,11 +801,11 @@ machine mix_and_submit_period(
         blocks?
         terminates by stream_index -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
-        transition |aring|::validate_ring_header(hdr, stream_slot.pages, stream_slot.read_pos) {
+        match |aring|::validate_ring_header(hdr, stream_slot.pages, stream_slot.read_pos) {
             |aring|::RingHeaderCheck::Malformed { reason } -> blocks? mark_malformed(gate, rt, stream_index),
             |aring|::RingHeaderCheck::Valid { avail_frames, write_pos, flags, gain_q16 } ->
                 blocks? consume_stream(gate, rt, stream_index, stream_slot, avail_frames, flags)
-        }
+        };
     }
 
     machine consume_stream(
@@ -815,11 +825,11 @@ machine mix_and_submit_period(
             true -> (avail_frames),
             _ -> (|afmt|::PERIOD_FRAMES)
         };
-        let is_eos: bool = (flags & |aring|::RING_FLAG_EOS) != 0u64;
-        let is_ring_paused: bool = (flags & |aring|::RING_FLAG_PAUSED) != 0u64;
+        let is_eos: bool8 = (flags & |aring|::RING_FLAG_EOS) != 0u64;
+        let is_ring_paused: bool8 = (flags & |aring|::RING_FLAG_PAUSED) != 0u64;
         maybe_underrun(rt, stream_index, take < |afmt|::PERIOD_FRAMES && !is_eos && !stream_slot.paused && !is_ring_paused);
         let effective_policy: |amix|::EffectivePolicy = |amix|::mixer_effective_policy(@rt.mixer, stream_index);
-        let audible: bool = take > 0u64 && !effective_policy.muted && !is_ring_paused && effective_policy.gain_q16 > 0u64 && stream_slot.capacity_frames >= 2048u64
+        let audible: bool8 = take > 0u64 && !effective_policy.muted && !is_ring_paused && effective_policy.gain_q16 > 0u64 && stream_slot.capacity_frames >= 2048u64
             && stream_slot.capacity_frames <= 8192u64;
         blocks? maybe_mix_samples(gate, rt, stream_slot, take, effective_policy.gain_q16, audible);
         rt.mixer.streams[stream_index].read_pos = stream_slot.read_pos +% take;
@@ -830,7 +840,7 @@ machine mix_and_submit_period(
     machine maybe_underrun(
         rt: @mutable ServiceRuntime,
         i: u64,
-        ur: bool
+        ur: bool8
     )
         requires i < |amix|::MAX_STREAMS
         reaches none
@@ -839,6 +849,7 @@ machine mix_and_submit_period(
             true -> inc_ur(rt, i),
             _ -> done()
         }
+
         machine inc_ur(
             rt: @mutable ServiceRuntime,
             i: u64
@@ -857,7 +868,7 @@ machine mix_and_submit_period(
         stream_slot: |amix|::StreamSlot,
         take: u64,
         gain_q16: u64,
-        audible: bool
+        audible: bool8
     )
         requires take <= |afmt|::PERIOD_FRAMES
         reaches none
@@ -880,7 +891,7 @@ machine mix_and_submit_period(
         reaches none
         blocks?
     {
-        let to_dsp: bool = rt.mixer.dsp.enabled && !stream_slot.is_system && |aproto|::scope_matches(
+        let to_dsp: bool8 = rt.mixer.dsp.enabled && !stream_slot.is_system && |aproto|::scope_matches(
             stream_slot.owner_scope,
             rt.mixer.dsp.target_scope,
             rt.mixer.dsp.scope_mask
@@ -910,7 +921,8 @@ machine mix_and_submit_period(
             0u64
         ];
         let s1: u64 = send_words(gate, rt.drv_tx, @req);
-        transition is_err(s1) {
+        let condition: bool8 = is_err(s1);
+        transition condition {
             true -> (s1),
             _ -> blocks? wait_ack(gate, rt)
         }
@@ -925,7 +937,7 @@ machine mix_and_submit_period(
     {
         mutable rep: [u64; 8];
         let r1: u64 = blocks? |kernel|::Kernel::receive(gate, rt.drv_rx, @mutable rep);
-        transition is_err(r1) || rep[0] != 0u64 {
+        let outcome: u64 = match is_err(r1) || rep[0] != 0u64 {
             true -> (|uabi|::IO_ERROR),
             _ -> {
                 rt.hw_submitted = rep[1];
@@ -935,7 +947,8 @@ machine mix_and_submit_period(
                 rt.hw_underruns = rep[5];
                 0u64
             }
-        }
+        };
+        outcome
     }
 
     machine done()
@@ -954,6 +967,7 @@ machine release_handle_list(
     blocks?
 {
     blocks? step(gate, list, count, 0u64);
+
     machine step(
         gate: @|kernel|::Gate,
         list: @[u64; 8],
@@ -970,6 +984,7 @@ machine release_handle_list(
             _ -> done()
         }
     }
+
     machine rel_one(
         gate: @|kernel|::Gate,
         list: @[u64; 8],
@@ -987,6 +1002,7 @@ machine release_handle_list(
             _ -> blocks? step(gate, list, count, i + 1u64)
         }
     }
+
     machine do_r(
         gate: @|kernel|::Gate,
         list: @[u64; 8],
@@ -1002,6 +1018,7 @@ machine release_handle_list(
         _ = blocks? |kernel|::Kernel::memory_release(gate, h);
         blocks? step(gate, list, count, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -1013,14 +1030,14 @@ machine handle_shared_open(
     rt: @mutable ServiceRuntime,
     sh_rx: u64,
     rep_tx: u64,
-    is_ctrl: bool
-) -> bool
+    is_ctrl: bool8
+) -> bool8
     reaches none
     blocks?
 {
     mutable pkt: [u64; 10];
     let rc: u64 = blocks? |kernel|::Kernel::shared_receive(gate, sh_rx, @mutable pkt);
-    transition {
+    let outcome: bool8 = match {
         is_err(rc) -> (rt.routes.desktop),
         pkt[0] != 64u64 -> {
             blocks? reject_open(gate, rep_tx, pkt[1], |uabi|::INVALID_ARGUMENT);
@@ -1030,13 +1047,14 @@ machine handle_shared_open(
             blocks? process_open(gate, rt, rep_tx, is_ctrl, @pkt);
             false
         }
-    }
+    };
+    outcome
 
     machine process_open(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         pkt: @[u64; 10]
     )
         reaches none
@@ -1047,8 +1065,8 @@ machine handle_shared_open(
         let pages: u64 = pkt[3];
         let client_gain: u64 = pkt[4];
         let owner_scope: u64 = pkt[5];
-        let is_sys_op: bool = op == |aproto|::AUDIO_SYSTEM_OPEN;
-        let is_cli_op: bool = op == |aproto|::AUDIO_OPEN_STREAM;
+        let is_sys_op: bool8 = op == |aproto|::AUDIO_SYSTEM_OPEN;
+        let is_cli_op: bool8 = op == |aproto|::AUDIO_OPEN_STREAM;
         transition {
             is_sys_op && !is_ctrl -> blocks? reject_open(gate, ep, mem_h, |uabi|::DENIED),
             !is_sys_op && !is_cli_op -> blocks? reject_open(gate, ep, mem_h, |uabi|::INVALID_ARGUMENT),
@@ -1061,7 +1079,7 @@ machine handle_shared_open(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_sys: bool,
+        is_sys: bool8,
         mem_h: u64,
         pages: u64,
         client_gain: u64,
@@ -1081,7 +1099,7 @@ machine handle_shared_open(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_sys: bool,
+        is_sys: bool8,
         mem_h: u64,
         pages: u64,
         client_gain: u64,
@@ -1090,10 +1108,10 @@ machine handle_shared_open(
         reaches none
         blocks?
     {
-        transition |amix|::mixer_open(@mutable rt.mixer, owner_scope, is_sys, mem_h, pages, client_gain) {
+        match |amix|::mixer_open(@mutable rt.mixer, owner_scope, is_sys, mem_h, pages, client_gain) {
             |amix|::OpenOutcome::Err { code } -> blocks? reject_open(gate, ep, mem_h, code),
             |amix|::OpenOutcome::Ok { stream_id, slot_idx } -> reply_open(gate, ep, stream_id, pages)
-        }
+        };
     }
 
     machine reply_open(
@@ -1130,6 +1148,7 @@ machine handle_shared_open(
             true -> blocks? rel_and_rep(gate, ep, mem_h, code),
             _ -> only_rep(gate, ep, code)
         }
+
         machine rel_and_rep(
             gate: @|kernel|::Gate,
             ep: u64,
@@ -1142,6 +1161,7 @@ machine handle_shared_open(
             _ = blocks? |kernel|::Kernel::memory_release(gate, mem_h);
             _ = reply_err(gate, ep, code);
         }
+
         machine only_rep(
             gate: @|kernel|::Gate,
             ep: u64,
@@ -1160,27 +1180,28 @@ machine handle_ipc_req(
     rt: @mutable ServiceRuntime,
     req_rx: u64,
     rep_tx: u64,
-    is_ctrl: bool
-) -> bool
+    is_ctrl: bool8
+) -> bool8
     reaches none
     blocks?
 {
     mutable words: [u64; 8];
     let rc: u64 = blocks? |kernel|::Kernel::receive(gate, req_rx, @mutable words);
-    transition {
+    let outcome: bool8 = match {
         is_err(rc) -> (rt.routes.desktop),
         rc != 64u64 -> send_err_false(gate, rep_tx, |uabi|::INVALID_ARGUMENT),
         rt.routes.desktop && is_ctrl && !|aproto|::is_policy(words[0]) -> send_err_false(gate, rep_tx, |uabi|::DENIED),
         _ -> blocks? dispatch(gate, rt, rep_tx, is_ctrl, @words)
-    }
+    };
+    outcome
 
     machine dispatch(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -1207,9 +1228,9 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let rc: u64 = match {
@@ -1220,16 +1241,17 @@ machine handle_ipc_req(
         _ = send_words(gate, ep, @[rc, 0, 0, 0, 0, 0, 0, 0]);
         false
     }
+
     machine withdraw(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition {
+        let outcome: bool8 = match {
             !is_ctrl -> send_err_false(gate, ep, |uabi|::DENIED),
             w[2] == 0 || (w[1] & ~w[2]) != 0 || (w[3] | w[4] | w[5] | w[6] | w[7]) != 0 -> send_err_false(gate, ep, |uabi|::INVALID_ARGUMENT),
             _ -> {
@@ -1237,15 +1259,17 @@ machine handle_ipc_req(
                 _ = send_words(gate, ep, @[0, 0, 0, 0, 0, 0, 0, 0]);
                 false
             }
-        }
+        };
+        outcome
     }
+
     machine do_stream_ctrl(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let rc: u64 = |amix|::mixer_control(@mutable rt.mixer, w[1], w[4], is_ctrl, w[2], w[3] != 0u64);
@@ -1258,16 +1282,18 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         rt: @ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition |amix|::mixer_status(@rt.mixer, w[1], w[2], is_ctrl) {
+        let outcome: bool8 = match |amix|::mixer_status(@rt.mixer, w[1], w[2], is_ctrl) {
             |amix|::StatusOutcome::Err { code } -> send_err_false(gate, ep, code),
             |amix|::StatusOutcome::Ok { consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted, requested } ->
                 send_stream_status_reply(gate, ep, consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted, requested)
-        }
+        };
+        outcome
+
         machine send_stream_status_reply(
             gate: @|kernel|::Gate,
             reply_endpoint: u64,
@@ -1278,7 +1304,7 @@ machine handle_ipc_req(
             effective_gain_q16: u64,
             effective_muted: u64,
             requested: u64
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             let reply_words: [u64; 8] = [
@@ -1300,21 +1326,23 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
-        transition |amix|::mixer_close(@mutable rt.mixer, w[1], w[2], is_ctrl) {
+        let outcome: bool8 = match |amix|::mixer_close(@mutable rt.mixer, w[1], w[2], is_ctrl) {
             |amix|::CloseOutcome::Err { code } -> send_err_false(gate, ep, code),
             |amix|::CloseOutcome::Ok { handle } -> blocks? rel_and_ok(gate, ep, handle)
-        }
+        };
+        outcome
+
         machine rel_and_ok(
             gate: @|kernel|::Gate,
             ep: u64,
             h: u64
-        ) -> bool
+        ) -> bool8
             reaches none
             blocks?
         {
@@ -1328,7 +1356,7 @@ machine handle_ipc_req(
     machine do_notify(
         gate: @|kernel|::Gate,
         ep: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
@@ -1340,21 +1368,22 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition !is_ctrl {
             true -> send_err_false(gate, ep, |uabi|::DENIED),
             _ -> apply_pol(gate, rt, ep, w)
         }
+
         machine apply_pol(
             gate: @|kernel|::Gate,
             rt: @mutable ServiceRuntime,
             ep: u64,
             w: @[u64; 8]
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             let rc: u64 = |amix|::mixer_policy_set(@mutable rt.mixer, w[1], w[2], w[3], w[4] != 0u64);
@@ -1368,9 +1397,9 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -1378,12 +1407,13 @@ machine handle_ipc_req(
             true -> send_err_false(gate, ep, |uabi|::DENIED),
             _ -> blocks? apply_rev(gate, rt, ep, w)
         }
+
         machine apply_rev(
             gate: @|kernel|::Gate,
             rt: @mutable ServiceRuntime,
             ep: u64,
             w: @[u64; 8]
-        ) -> bool
+        ) -> bool8
             reaches none
             blocks?
         {
@@ -1400,8 +1430,8 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool
-    ) -> bool
+        is_ctrl: bool8
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -1409,11 +1439,12 @@ machine handle_ipc_req(
             true -> send_err_false(gate, ep, |uabi|::DENIED),
             _ -> blocks? query_and_reply(gate, rt, ep)
         }
+
         machine query_and_reply(
             gate: @|kernel|::Gate,
             rt: @mutable ServiceRuntime,
             ep: u64
-        ) -> bool
+        ) -> bool8
             reaches none
             blocks?
         {
@@ -1453,9 +1484,10 @@ machine handle_ipc_req(
             _ = send_words(gate, ep, @metrics_reply);
             false
         }
+
         machine maybe_update_hw(
             rt: @mutable ServiceRuntime,
-            ok: bool,
+            ok: bool8,
             dr: @[u64; 8]
         )
             reaches none
@@ -1465,6 +1497,7 @@ machine handle_ipc_req(
                 _ -> done_m()
             }
         }
+
         machine update_hw(
             rt: @mutable ServiceRuntime,
             dr: @[u64; 8]
@@ -1479,6 +1512,7 @@ machine handle_ipc_req(
             rt.hw_pinned = dr[6];
             rt.hw_underruns = dr[7];
         }
+
         machine done_m()
             reaches none
         {
@@ -1489,12 +1523,12 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         w: @[u64; 8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        transition !is_ctrl {
+        let outcome: bool8 = match !is_ctrl {
             true -> send_err_false(gate, ep, |uabi|::DENIED),
             _ -> {
                 |amix|::mixer_dsp_set(@mutable rt.mixer, w[1] != 0u64, w[2], w[3], w[4]);
@@ -1511,15 +1545,16 @@ machine handle_ipc_req(
                 _ = send_words(gate, ep, @rep);
                 false
             }
-        }
+        };
+        outcome
     }
 
     machine do_test_stale_dma(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool
-    ) -> bool
+        is_ctrl: bool8
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -1527,11 +1562,12 @@ machine handle_ipc_req(
             true -> send_err_false(gate, ep, |uabi|::DENIED),
             _ -> blocks? forward_stale(gate, rt, ep)
         }
+
         machine forward_stale(
             gate: @|kernel|::Gate,
             rt: @mutable ServiceRuntime,
             ep: u64
-        ) -> bool
+        ) -> bool8
             reaches none
             blocks?
         {
@@ -1562,16 +1598,18 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         ep: u64,
-        is_ctrl: bool,
+        is_ctrl: bool8,
         count: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
-        transition !is_ctrl {
+        let outcome: bool8 = match !is_ctrl {
             true -> send_err_false(gate, ep, |uabi|::DENIED),
             _ -> blocks? run_steps(gate, rt, ep, clamp_16(count))
-        }
+        };
+        outcome
+
         machine clamp_16(
             v: u64
         ) -> u64
@@ -1583,12 +1621,13 @@ machine handle_ipc_req(
                 _ -> (16u64)
             }
         }
+
         machine run_steps(
             gate: @|kernel|::Gate,
             rt: @mutable ServiceRuntime,
             ep: u64,
             n: u64
-        ) -> bool
+        ) -> bool8
             requires n <= 16u64
             reaches none
             blocks?
@@ -1607,6 +1646,7 @@ machine handle_ipc_req(
             _ = send_words(gate, ep, @rep);
             false
         }
+
         machine loop_s(
             gate: @|kernel|::Gate,
             rt: @mutable ServiceRuntime,
@@ -1623,6 +1663,7 @@ machine handle_ipc_req(
                 _ -> (0u64)
             }
         }
+
         machine one_s(
             gate: @|kernel|::Gate,
             rt: @mutable ServiceRuntime,
@@ -1645,24 +1686,25 @@ machine handle_ipc_req(
     machine do_shutdown(
         gate: @|kernel|::Gate,
         ep: u64,
-        is_ctrl: bool
-    ) -> bool
+        is_ctrl: bool8
+    ) -> bool8
         reaches none
     {
-        transition !is_ctrl {
+        let outcome: bool8 = match !is_ctrl {
             true -> send_err_false(gate, ep, |uabi|::DENIED),
             _ -> {
                 let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
                 _ = send_words(gate, ep, @rep);
                 true
             }
-        }
+        };
+        outcome
     }
 
     machine do_unknown(
         gate: @|kernel|::Gate,
         ep: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         send_err_false(gate, ep, |uabi|::INVALID_ARGUMENT)
@@ -1672,7 +1714,7 @@ machine handle_ipc_req(
         gate: @|kernel|::Gate,
         ep: u64,
         code: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         _ = reply_err(gate, ep, code);
@@ -1689,26 +1731,27 @@ public machine run_service(
 {
     // Verify least privilege: Audio Service must NOT hold AC'97 hardware lease.
     let probe_dev: u64 = blocks? |kernel|::Kernel::device_op(gate, 0u64, 0u64, 0u64, 0u64);
-    let dev_denied_ok: bool = probe_dev == |uabi|::BAD_HANDLE;
+    let dev_denied_ok: bool8 = probe_dev == |uabi|::BAD_HANDLE;
 
     let clk: u64 = |kernel|::Kernel::clock(gate);
-    transition |rtm|::start(gate) {
+    let outcome: u64 = match |rtm|::start(gate) {
         |rtm|::Startup::Ready { environment } -> blocks? connect(gate, clk, @environment, dev_denied_ok),
         _ -> (|uabi|::BAD_HANDLE)
-    }
+    };
+    outcome
 
     machine connect(
         gate: @|kernel|::Gate,
         clk: u64,
         env: @|rtm|::Environment,
-        dev_denied_ok: bool
+        dev_denied_ok: bool8
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
         mutable routes: Routes;
-        transition {
+        let outcome: u64 = match {
             env.count == 3u64 || env.count == 4u64 -> {
                 routes.desktop = true;
                 routes.route = match env.count == 4u64 {
@@ -1720,7 +1763,8 @@ public machine run_service(
             },
             env.count == 5u64 -> blocks? connect_lab(gate, clk, env, @mutable routes, dev_denied_ok),
             _ -> (|uabi|::BAD_HANDLE)
-        }
+        };
+        outcome
     }
 
     machine connect_lab(
@@ -1728,7 +1772,7 @@ public machine run_service(
         clk: u64,
         env: @|rtm|::Environment,
         routes: @mutable Routes,
-        dev_denied_ok: bool
+        dev_denied_ok: bool8
     ) -> u64
         reaches none
         blocks?
@@ -1741,14 +1785,15 @@ public machine run_service(
         routes.commands.reply = env.endpoints[4];
         mutable pkt: [u64; 10];
         let rc: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, routes.policy.receive, @mutable pkt);
-        transition is_err(rc) || pkt[1] == 0u64 {
+        let outcome: u64 = match is_err(rc) || pkt[1] == 0u64 {
             true -> (|uabi|::IO_ERROR),
             _ -> {
                 routes.rings.receive = pkt[1];
                 routes.rings.reply = routes.commands.reply;
                 blocks? allocate_ring(gate, clk, env.endpoints[0], env.endpoints[1], routes, dev_denied_ok)
             }
-        }
+        };
+        outcome
     }
 
     machine allocate_ring(
@@ -1757,16 +1802,17 @@ public machine run_service(
         drv_tx: u64,
         drv_rx: u64,
         routes: @Routes,
-        dev_denied_ok: bool
+        dev_denied_ok: bool8
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        transition blocks? |rmem|::allocate(gate, OUTPUT_RING_PAGES) {
+        let outcome: u64 = match blocks? |rmem|::allocate(gate, OUTPUT_RING_PAGES) {
             |rmem|::Allocation::Failed { code } -> (code),
             |rmem|::Allocation::Ready { writer } -> blocks? handshake_driver(gate, clk, drv_tx, drv_rx, routes, writer, dev_denied_ok)
-        }
+        };
+        outcome
     }
 
     machine handshake_driver(
@@ -1776,7 +1822,7 @@ public machine run_service(
         drv_rx: u64,
         routes: @Routes,
         writer: |rmem|::Writer,
-        dev_denied_ok: bool
+        dev_denied_ok: bool8
     ) -> u64
         reaches none
         blocks?
@@ -1793,7 +1839,7 @@ public machine run_service(
             true -> blocks? |kernel|::Kernel::receive(gate, drv_rx, @mutable ack),
             false -> sent
         };
-        transition received != 64u64 || ack[0] != 0u64 {
+        let outcome: u64 = match received != 64u64 || ack[0] != 0u64 {
             true -> {
                 mutable output: |rmem|::Writer = writer;
                 _ = blocks? |rmem|::release_writer(gate, @mutable output);
@@ -1816,7 +1862,8 @@ public machine run_service(
                 blocks? shutdown_all(gate, @mutable rt);
                 0u64
             }
-        }
+        };
+        outcome
     }
 
     // The output ring belongs to the driver connection. Only the six
@@ -1830,7 +1877,7 @@ public machine run_service(
         terminates?
     {
         mutable handles: [u64; 6];
-        let ok: bool = blocks? receive_routes(gate, rt.clock_h, rt.routes.setup, @mutable handles);
+        let ok: bool8 = blocks? receive_routes(gate, rt.clock_h, rt.routes.setup, @mutable handles);
         _ = |kernel|::Kernel::close(gate, rt.routes.setup);
         match ok {
             true -> {
@@ -1849,13 +1896,13 @@ public machine run_service(
             true -> blocks? |handoff|::take(gate, rt.routes.route, 0u64),
             _ -> (0u64)
         };
-        transition setup != 0u64 {
+        match setup != 0u64 {
             true -> {
                 rt.routes.setup = setup;
                 blocks? serve_clients(gate, rt)
             },
             false -> done_ev()
-        }
+        };
     }
 
     machine event_loop(
@@ -1886,7 +1933,7 @@ public machine run_service(
             _ -> now +% 1u64
         };
         let wres: u64 = blocks? |kernel|::Kernel::wait_many(gate, @recs, count, dl);
-        let quit: bool = blocks? handle_wake(gate, rt, wres);
+        let quit: bool8 = blocks? handle_wake(gate, rt, wres);
         transition quit {
             true -> done_ev(),
             _ -> blocks? check_timer_and_continue(gate, rt)
@@ -1897,19 +1944,20 @@ public machine run_service(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         wres: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
         let routes: Routes = rt.routes;
-        transition {
+        let outcome: bool8 = match {
             routes.desktop && is_err(wres) && wres != |uabi|::TIMED_OUT -> (true),
             wres == 0u64 -> blocks? handle_ipc_req(gate, rt, routes.policy.receive, routes.policy.reply, true),
             wres == 1u64 -> blocks? handle_ipc_req(gate, rt, routes.commands.receive, routes.commands.reply, false),
             wres == 2u64 -> blocks? handle_shared_open(gate, rt, routes.rings.receive, routes.rings.reply, false),
             wres == 3u64 && !routes.desktop -> blocks? handle_shared_open(gate, rt, routes.system_ring_rx, routes.policy.reply, true),
             _ -> (false)
-        }
+        };
+        outcome
     }
 
     machine check_timer_and_continue(
@@ -1921,8 +1969,9 @@ public machine run_service(
         terminates?
     {
         let now: u64 = read_tick(gate, rt.clock_h);
-        let has_streams: bool = |amix|::mixer_active_count(@rt.mixer) > 0u64;
-        transition has_streams && |time|::reached(now, rt.next_mix_tick) {
+        let has_streams: bool8 = |amix|::mixer_active_count(@rt.mixer) > 0u64;
+        let condition: bool8 = has_streams && |time|::reached(now, rt.next_mix_tick);
+        transition condition {
             true -> blocks? do_periodic_mix(gate, rt, now),
             _ -> blocks? event_loop(gate, rt)
         }

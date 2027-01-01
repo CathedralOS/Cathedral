@@ -51,7 +51,8 @@ machine hardware_probes(
 {
     mutable info: [u64; 6];
     let display_info_status: u64 = |kernel|::Kernel::display_info(gate, @mutable info);
-    transition |common|::is_ok(display_info_status) {
+    let condition: bool8 = |common|::is_ok(display_info_status);
+    transition condition {
         true -> dispatch_probe(gate, mode, info[1u64]),
         _ -> (201u64)
     }
@@ -99,7 +100,8 @@ machine serve_direct(
         terminates?
     {
         let clock: u64 = |kernel|::Kernel::clock(gate);
-        transition |common|::is_ok(clock) {
+        let condition: bool8 = |common|::is_ok(clock);
+        transition condition {
             true -> blocks? bind_control(gate, clock, surface, fault_after, generation),
             _ -> (3u64)
         }
@@ -117,7 +119,7 @@ machine serve_direct(
         terminates?
     {
         mutable srv: |server|::Server;
-        let ok: bool = |common|::open_control_server(gate, clock, @mutable srv);
+        let ok: bool8 = |common|::open_control_server(gate, clock, @mutable srv);
         transition ok {
             true -> blocks? serve_loop(gate, clock, @surface, @mutable srv, fault_after, generation, 0u64),
             _ -> (4u64)
@@ -262,7 +264,8 @@ machine open_surface(
 {
     mutable info: [u64; 6];
     let display_info_status: u64 = |kernel|::Kernel::display_info(gate, @mutable info);
-    transition |common|::is_ok(display_info_status) {
+    let condition: bool8 = |common|::is_ok(display_info_status);
+    transition condition {
         true -> validate(info),
         _ -> (OpenSurface::Failed)
     }
@@ -280,8 +283,9 @@ machine open_surface(
             stride: info[4u64],
             format: info[5u64]
         };
-        transition info[0u64] == |fb_abi|::USER_ADDRESS && |fb_abi|::is_valid(@desc) && info[2u64] >= 1u64 && info[2u64] <= MAX_DIM && info[3u64] >= 1u64
-                && info[3u64] <= MAX_DIM && info[4u64] >= info[2u64] && info[4u64] <= MAX_DIM {
+        let condition: bool8 = info[0u64] == |fb_abi|::USER_ADDRESS && |fb_abi|::is_valid(@desc) && info[2u64] >= 1u64 && info[2u64] <= MAX_DIM
+            && info[3u64] >= 1u64 && info[3u64] <= MAX_DIM && info[4u64] >= info[2u64] && info[4u64] <= MAX_DIM;
+        transition condition {
             true -> (OpenSurface::Ok { surface: Surface { width: info[2u64], height: info[3u64], stride: info[4u64], format: info[5u64], } }),
             _ -> (OpenSurface::Failed)
         }
@@ -341,7 +345,7 @@ machine dispatch_request(
             && surf.stride <= MAX_DIM
         reaches none
     {
-        transition {
+        let outcome: ReplyOutcome = match {
             op == |wire|::INFO && x == 0u64 && y == 0u64 && w == 0u64 && h == 0u64 && color == 0u64 ->
                 (ReplyOutcome::Ok { words: [0u64, surf.width, surf.height, surf.stride, surf.format, 0u64] }),
             op == |wire|::CLEAR && x == 0u64 && y == 0u64 && w == 0u64 && h == 0u64 && color <= 0xffffffu64 ->
@@ -350,7 +354,8 @@ machine dispatch_request(
                 do_fill(gate, surf, x, y, w, h, color),
             op == |wire|::BLIT -> (ReplyOutcome::Ok { words: [|kernel|::DENIED, 0u64, 0u64, 0u64, 0u64, 0u64] }),
             _ -> (ReplyOutcome::Ok { words: [|kernel|::INVALID_ARGUMENT, 0u64, 0u64, 0u64, 0u64, 0u64] })
-        }
+        };
+        outcome
     }
 
     machine do_fill(
@@ -376,7 +381,8 @@ machine dispatch_request(
             && h <= surf.height - y
         reaches none
     {
-        transition fill_and_verify(gate, surf, x, y, w, h, color) {
+        let condition: bool8 = fill_and_verify(gate, surf, x, y, w, h, color);
+        transition condition {
             true -> (ReplyOutcome::Ok { words: [0u64, 0u64, 0u64, 0u64, 0u64, 0u64] }),
             _ -> (ReplyOutcome::Failed)
         }
@@ -391,7 +397,7 @@ machine fill_and_verify(
     w: u64,
     h: u64,
     color: u64
-) -> bool
+) -> bool8
     requires surf.width >= 1u64
         && surf.width <= MAX_DIM
         && surf.height >= 1u64
@@ -410,7 +416,7 @@ machine fill_and_verify(
     mutable chunk: [u32; 512];
     let chunk_len: u64 = min_chunk(w);
     fill_chunk(@mutable chunk, pixel, 0u64, chunk_len);
-    let wrote: bool = row_loop(gate, surf, @chunk, x, y, w, h, 0u64);
+    let wrote: bool8 = row_loop(gate, surf, @chunk, x, y, w, h, 0u64);
     transition wrote {
         true -> verify_corners(gate, surf, x, y, w, h, pixel),
         _ -> (false)
@@ -468,7 +474,7 @@ machine fill_and_verify(
         w: u64,
         h: u64,
         r: u64
-    ) -> bool
+    ) -> bool8
         requires surf.width <= MAX_DIM
             && surf.height <= MAX_DIM
             && surf.stride <= MAX_DIM
@@ -495,7 +501,7 @@ machine fill_and_verify(
         w: u64,
         h: u64,
         r: u64
-    ) -> bool
+    ) -> bool8
         requires surf.width <= MAX_DIM
             && surf.height <= MAX_DIM
             && surf.stride <= MAX_DIM
@@ -507,7 +513,8 @@ machine fill_and_verify(
         reaches none
         terminates by r -> |nat|::Nat::IncreasingTo(MAX_DIM)
     {
-        transition col_loop(gate, surf, chunk, x, y + r, w, 0u64) {
+        let condition: bool8 = col_loop(gate, surf, chunk, x, y + r, w, 0u64);
+        transition condition {
             true -> row_loop(gate, surf, chunk, x, y, w, h, r + 1u64),
             _ -> (false)
         }
@@ -521,7 +528,7 @@ machine fill_and_verify(
         row_y: u64,
         w: u64,
         done_px: u64
-    ) -> bool
+    ) -> bool8
         requires surf.width <= MAX_DIM
             && surf.height <= MAX_DIM
             && surf.stride <= MAX_DIM
@@ -546,7 +553,7 @@ machine fill_and_verify(
         row_y: u64,
         w: u64,
         done_px: u64
-    ) -> bool
+    ) -> bool8
         requires surf.width <= MAX_DIM
             && surf.height <= MAX_DIM
             && surf.stride <= MAX_DIM
@@ -573,7 +580,7 @@ machine fill_and_verify(
         w: u64,
         done_px: u64,
         rem: u64
-    ) -> bool
+    ) -> bool8
         requires surf.width <= MAX_DIM
             && surf.height <= MAX_DIM
             && surf.stride <= MAX_DIM
@@ -603,7 +610,7 @@ machine fill_and_verify(
         w: u64,
         h: u64,
         pixel: u32
-    ) -> bool
+    ) -> bool8
         requires surf.width >= 1u64
             && surf.width <= MAX_DIM
             && surf.height >= 1u64

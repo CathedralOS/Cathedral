@@ -26,7 +26,7 @@ public data Pass [copy] {
     selection: |tx|::WriteTransfer;
     writer: |tx|::WriteTransfer;
     reader: |reads|::Transfer;
-    failed: bool;
+    failed: bool8;
     failure: |tx|::TransferFailure;
 }
 public data Start [copy] {
@@ -50,7 +50,7 @@ public machine begin(
     ordinal: u64,
     correlation: u64
 ) -> Start {
-    transition request {
+    let outcome: Start = match request {
         |fields|::Request::Index { selector, data_register, field, access } ->
             match access in |fields|::Access::Read {
                 true -> Start::Unsupported,
@@ -75,8 +75,10 @@ public machine begin(
                     }
             },
         _ -> Start::Unsupported
-    }
+    };
+    outcome
 }
+
 machine admit(
     selector: |fields|::Register,
     reg: |fields|::Register,
@@ -91,7 +93,7 @@ machine admit(
         field: reg.field,
         access: |fields|::Access::Read
     };
-    transition |reads|::begin(@read, size, correlation) {
+    let outcome: Start = match |reads|::begin(@read, size, correlation) {
         |reads|::Admission::Ready { transfer,.. } ->
             match source {
                 |sources|::PayloadResult::Failure { .. } -> Start::InvalidSource,
@@ -114,8 +116,10 @@ machine admit(
                 }
             },
         _ -> Start::InvalidGeometry
-    }
+    };
+    outcome
 }
+
 // Selection is repeated between a logical Preserve read and the resulting
 // write, even when both refer to the same outer offset.
 machine prepare(
@@ -145,6 +149,7 @@ machine prepare(
         _ -> {}
     };
 }
+
 machine invalid(
     pass: @mutable Pass
 ) {
@@ -155,7 +160,7 @@ machine invalid(
 public machine progress(
     pass: @Pass
 ) -> Progress {
-    transition pass.failed {
+    let outcome: Progress = match pass.failed {
         true -> Progress::Failed { stage: Stage::Data, reason: pass.failure },
         false ->
             match |write|::progress(@pass.outer) {
@@ -174,13 +179,15 @@ public machine progress(
                         |tx|::TransferProgress::Finished { .. } -> data_progress(pass, outer)
                     }
             }
-    }
+    };
+    outcome
 }
+
 machine data_progress(
     pass: @Pass,
     outer: |tx|::Request
 ) -> Progress {
-    transition outer.kind {
+    let outcome: Progress = match outer.kind {
         |tx|::RequestKind::Write ->
             match |write|::progress(@pass.writer) {
                 |tx|::TransferProgress::Pending { request } ->
@@ -225,7 +232,8 @@ machine data_progress(
                         reason: |tx|::TransferFailure::InvalidState
                     }
             }
-    }
+    };
+    outcome
 }
 
 public machine complete(
@@ -234,7 +242,7 @@ public machine complete(
     operation: u64,
     reply: |tx|::Completion
 ) -> |tx|::Acceptance {
-    transition progress(pass) {
+    let outcome: |tx|::Acceptance = match progress(pass) {
         Progress::Pending { stage as active, operation as serial, region, request } ->
             match stage == active && operation == serial {
                 false -> |tx|::Acceptance::Rejected,
@@ -257,14 +265,16 @@ public machine complete(
                     }
             },
         _ -> |tx|::Acceptance::Rejected
-    }
+    };
+    outcome
 }
+
 machine complete_read(
     pass: @mutable Pass,
     expected: |tx|::Request,
     reply: |tx|::Completion
 ) -> |tx|::Acceptance {
-    transition reply {
+    let outcome: |tx|::Acceptance = match reply {
         |tx|::Completion::Word { request, value } ->
             match |write|::same_request(expected, request) {
                 true -> supply(pass, value),
@@ -280,14 +290,16 @@ machine complete_read(
                 false -> |tx|::Acceptance::Rejected
             },
         _ -> |tx|::Acceptance::Rejected
-    }
+    };
+    outcome
 }
+
 machine supply(
     pass: @mutable Pass,
     value: u64
 ) -> |tx|::Acceptance {
     let outer: |tx|::Request = pass.outer.request;
-    transition |reads|::step(@pass.reader) {
+    let outcome: |tx|::Acceptance = match |reads|::step(@pass.reader) {
         |reads|::Step::Pending { request } ->
             match |reads|::accept(@mutable pass.reader, request, value) {
                 false -> |tx|::Acceptance::Rejected,
@@ -308,8 +320,10 @@ machine supply(
                 }
             },
         _ -> |tx|::Acceptance::Rejected
-    }
+    };
+    outcome
 }
+
 machine next(
     pass: @mutable Pass,
     reply: |tx|::Completion

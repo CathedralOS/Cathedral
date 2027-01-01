@@ -30,7 +30,7 @@ public machine node(
     input: @[u8],
     at: u64
 ) -> Node {
-    transition {
+    let outcome: Node = match {
         at >= input.length -> Node::Invalid { reason: Error::MissingEnd },
         at + 1 >= input.length -> Node::Invalid { reason: Error::Header },
         at + 2 >= input.length -> Node::Invalid { reason: Error::Header },
@@ -43,7 +43,7 @@ public machine node(
             };
             let length: u16 = |helpers|::device_path_length(@header);
             let extent: u64 = length as u64;
-            transition {
+            match {
                 length < 4 || extent > input.length - at -> Node::Invalid { reason: Error::Length },
                 header.major_type.raw != |raw|::DEVICE_TYPE_END.raw -> Node::Found {
                         header: header,
@@ -69,12 +69,13 @@ public machine node(
                 _ -> Node::Invalid { reason: Error::EndNode }
             }
         }
-    }
+    };
+    outcome
 }
 
 public data Extent [copy] {
     case Invalid(reason: Error, offset: u64);
-    case Found(next: u64, nodes: u64, instances: u64, last: bool);
+    case Found(next: u64, nodes: u64, instances: u64, last: bool8);
 }
 public data Mode [copy] {
     case Instance;
@@ -106,7 +107,7 @@ machine walk(
     requires at <= input.length && nodes <= at && instances <= at
     terminates by remaining
 {
-    transition node(input, at) {
+    let outcome: Extent = match node(input, at) {
         Node::Invalid { reason } -> Extent::Invalid { reason: reason, offset: at },
         Node::Found { kind, next,.. } ->
             match {
@@ -122,7 +123,8 @@ machine walk(
                 kind == Kind::EndInstance -> walk(input, next, mode, nodes + 1, instances + 1, remaining - 1),
                 _ -> walk(input, next, mode, nodes + 1, instances, remaining - 1)
             }
-    }
+    };
+    outcome
 }
 
 public data FilePath [copy] {
@@ -130,12 +132,13 @@ public data FilePath [copy] {
     case OtherNode;
     case Name(result: |strings|::Inspection);
 }
+
 public machine file_path(
     input: @[u8],
     at: u64,
     scratch: @mutable [u16]
 ) -> FilePath {
-    transition node(input, at) {
+    let outcome: FilePath = match node(input, at) {
         Node::Invalid { reason } -> FilePath::Invalid { reason: reason },
         Node::Found { header, payload, next,.. } ->
             match {
@@ -146,5 +149,6 @@ public machine file_path(
                         result: |strings|::unpack_cstr16(@input[payload..next], scratch)
                     }
             }
-    }
+    };
+    outcome
 }

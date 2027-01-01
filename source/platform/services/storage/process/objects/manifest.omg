@@ -67,11 +67,13 @@ public machine retain_manifest(
     terminates?
 {
     let existing: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, key);
-    transition existing {
+    let outcome: |ops|::UnitOutcome = match existing {
         |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> blocks? verify_existing(engine, gate, clock, vol, key, bytes, len),
         |eng|::GetOutcome::NotFound -> blocks? |ops|::charge_and_put_record(engine, gate, clock, vol, key, bytes, charged)
-    }
+    };
+    outcome
+
     machine verify_existing(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -91,6 +93,7 @@ public machine retain_manifest(
             _ -> blocks? fetch_compare(engine, gate, clock, vol, key, bytes)
         }
     }
+
     machine fetch_compare(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -107,12 +110,14 @@ public machine retain_manifest(
         mutable cmp_buf: [u8; 16689];
         let bl: u64 = bytes.length;
         let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, key, @mutable cmp_buf[0..bl]);
-        transition g {
+        let outcome: |ops|::UnitOutcome = match g {
             |eng|::GetOutcome::Found { len } -> check_same(len, bl, @cmp_buf[0..bl], bytes),
             |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) })
-        }
+        };
+        outcome
     }
+
     machine check_same(
         len: u64,
         bl: u64,
@@ -121,7 +126,8 @@ public machine retain_manifest(
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition len == bl && |ops|::slices_equal(got, expected) {
+        let condition: bool8 = len == bl && |ops|::slices_equal(got, expected);
+        transition condition {
             true -> (|ops|::UnitOutcome::Ok),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }

@@ -11,16 +11,17 @@ public machine read(
     state: @|local_state|::State,
     object: u64
 ) -> |operations|::Completion {
-    let first: bool = host.reads == 0 && host.writes == 0 && host.frames == 0;
-    let reload: bool = host.mode in |scenario|::Case::LostReply && host.reads == 1 && host.writes == 1 && host.frames == 2 && host.waits == 2
+    let first: bool8 = host.reads == 0 && host.writes == 0 && host.frames == 0;
+    let reload: bool8 = host.mode in |scenario|::Case::LostReply && host.reads == 1 && host.writes == 1 && host.frames == 2 && host.waits == 2
         && state.revision == 27 && state.alternate == 1;
-    transition object == 19 && (first || reload) {
+    let outcome: |operations|::Completion = match object == 19 && (first || reload) {
         true -> {
             host.reads = host.reads +| 1;
             |scenario|::reply(|operations|::Reply::Read { status: 0, revision: host.stored.revision, length: 6, bytes: host.stored.bytes })
         },
         _ -> |scenario|::failed(host)
-    }
+    };
+    outcome
 }
 
 public machine publish(
@@ -31,12 +32,13 @@ public machine publish(
     realm: u64,
     bytes: [u8; 6]
 ) -> |operations|::Completion {
-    transition {
+    let outcome: |operations|::Completion = match {
         object != 19 || revision != 27 || realm != 0 || host.writes != 0 || host.mode in |scenario|::Case::Reopen -> |scenario|::failed(host),
         !|transport|::send(@mutable host.kernel, 0, |transport|::WRITE, @bytes[..]) || !|transport|::park(@mutable host.kernel, true) ->
             |scenario|::failed(host),
         _ -> peer(host, state)
-    }
+    };
+    outcome
 }
 
 machine peer(
@@ -61,7 +63,7 @@ machine commit(
         revision: 28,
         bytes: [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]
     };
-    transition {
+    let outcome: |operations|::Completion = match {
         host.mode in |scenario|::Case::LostReply ->
             match |transport|::lose_reply(@mutable host.kernel, true) {
                 true -> |operations|::Completion {
@@ -72,19 +74,21 @@ machine commit(
             },
         |transport|::finish_reply(@mutable host.kernel, true, 0) -> |scenario|::reply(|operations|::Reply::Saved { status: 0, object: 19, revision: 28 }),
         _ -> |scenario|::failed(host)
-    }
+    };
+    outcome
 }
 
 machine hold(
     host: @mutable |scenario|::Host,
     state: @|local_state|::State
 ) -> |operations|::Completion {
-    let connected: bool = host.mode in |scenario|::Case::Reject;
-    transition {
+    let connected: bool8 = host.mode in |scenario|::Case::Reject;
+    let outcome: |operations|::Completion = match {
         !|owner|::query(@mutable host.kernel, state, |protocol|::LOSS, |protocol|::BUSY) -> |scenario|::failed(host),
         !|owner|::query(@mutable host.kernel, state, |protocol|::HEALTH, 0) -> |scenario|::failed(host),
         !connected && !|transport|::detach(@mutable host.kernel) -> |scenario|::failed(host),
         !|transport|::finish_reply(@mutable host.kernel, connected, |protocol|::IO_ERROR) -> |scenario|::failed(host),
         _ -> |scenario|::reply(|operations|::Reply::Saved { status: |protocol|::IO_ERROR, object: 0, revision: 0 })
-    }
+    };
+    outcome
 }

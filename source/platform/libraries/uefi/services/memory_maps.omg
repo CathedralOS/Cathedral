@@ -35,19 +35,20 @@ public data Entry {
     case End;
     case Found(offset: u64, remaining: u64, descriptor: |wire|::EfiMemoryDescriptor);
 }
+
 public machine get(
     bytes: @[u8; 65536],
     meta: Metadata,
     index: u64
 ) -> Entry {
-    transition inspect(meta) {
+    let outcome: Entry = match inspect(meta) {
         Shape::Valid { count } ->
             match {
                 index >= count -> Entry::End,
                 index >= 1638 || meta.stride > 65536 -> Entry::Invalid,
                 _ -> {
                     let offset: u64 = index * meta.stride;
-                    transition offset <= 65496 {
+                    match offset <= 65496 {
                         true -> Entry::Found {
                                 offset: offset,
                                 remaining: count - (index + 1),
@@ -58,14 +59,15 @@ public machine get(
                 }
             },
         _ -> Entry::Invalid
-    }
+    };
+    outcome
 }
 
 // Sort original indices. Descriptor extension bytes and the original map
 // stay intact. At most floor(65536 / 40) records fit the snapshot.
 public data Order {
     case Invalid;
-    case Sorted(count: u64, already_sorted: bool, indices: [u16; 1638]);
+    case Sorted(count: u64, already_sorted: bool8, indices: [u16; 1638]);
 }
 
 public machine physical_order(
@@ -73,14 +75,15 @@ public machine physical_order(
     meta: Metadata
 ) -> Order {
     mutable indices: [u16; 1638];
-    transition inspect(meta) {
+    let outcome: Order = match inspect(meta) {
         Shape::Valid { count } ->
             match count <= 1638 {
                 true -> collect(bytes, meta, @mutable indices, count, 0, true),
                 false -> Order::Invalid
             },
         _ -> Order::Invalid
-    }
+    };
+    outcome
 }
 
 machine collect(
@@ -89,18 +92,18 @@ machine collect(
     indices: @mutable [u16; 1638],
     count: u64,
     at: u64,
-    sorted: bool
+    sorted: bool8
 ) -> Order
     requires at <= count && count <= 1638
     terminates by count - at
 {
-    transition at < count && at < 1638 {
+    let outcome: Order = match at < count && at < 1638 {
         false -> Order::Sorted { count: count, already_sorted: sorted, indices: $indices },
         true ->
             match get(bytes, meta, at) {
                 Entry::Found { descriptor,.. } -> {
                     let position: u64 = insert(bytes, meta, indices, at, descriptor.physical_start);
-                    transition position <= at && position < 1638 {
+                    match position <= at && position < 1638 {
                         true -> {
                             indices[position] = at as u16;
                             collect(bytes, meta, indices, count, at + 1, sorted && position == at)
@@ -110,7 +113,8 @@ machine collect(
                 },
                 _ -> Order::Invalid
             }
-    }
+    };
+    outcome
 }
 
 machine insert(
@@ -123,11 +127,11 @@ machine insert(
     requires at < 1638
     terminates by at
 {
-    transition at > 0 {
+    let outcome: u64 = match at > 0 {
         false -> 0,
         true -> {
             let previous: u16 = indices[at - 1];
-            transition get(bytes, meta, previous as u64) {
+            match get(bytes, meta, previous as u64) {
                 Entry::Found { descriptor,.. } ->
                     match descriptor.physical_start > address {
                         true -> {
@@ -139,5 +143,6 @@ machine insert(
                 _ -> 1638
             }
         }
-    }
+    };
+    outcome
 }

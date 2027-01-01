@@ -18,8 +18,8 @@ public const MAX_TREE_DEPTH: u64 = 4u64;
 public data Engine [copy] {
     committed: |superblock|::Superblock;
     staged: |superblock|::Superblock;
-    in_tx: bool;
-    poisoned: bool;
+    in_tx: bool8;
+    poisoned: bool8;
 }
 
 public data TxOutcome [copy] {
@@ -63,8 +63,8 @@ data WriteOvOutcome [copy] {
 }
 
 data UpStep [copy] {
-    is_split: bool;
-    done_in_place: bool;
+    is_split: bool8;
+    done_in_place: bool8;
     left_page: u64;
     sep_key: |page|::KeyBuf;
     right_page: u64;
@@ -100,10 +100,12 @@ public machine engine_open_into(
     blocks?
     terminates?
 {
-    transition pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES || |superblock|::bytes16_is_zero(expected_volume_id) {
+    let condition: bool8 = pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES || |superblock|::bytes16_is_zero(expected_volume_id);
+    transition condition {
         true -> (TxOutcome::Err { error: |error|::EngineError::Invalid }),
         _ -> blocks? check_backing(engine, gate, clock, vol, expected_volume_id, pages)
     }
+
     machine check_backing(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -122,6 +124,7 @@ public machine engine_open_into(
             _ -> (TxOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
+
     machine read_superblock_slots(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -144,6 +147,7 @@ public machine engine_open_into(
             _ -> blocks? check_superblock_selection(engine, gate, clock, vol, @first_slot_page, @second_slot_page, expected_volume_id, expected_page_count)
         }
     }
+
     machine check_superblock_selection(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -172,6 +176,7 @@ public machine engine_open_into(
             _ -> blocks? verify_root(engine, gate, clock, vol, expected_page_count)
         }
     }
+
     machine verify_root(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -189,6 +194,7 @@ public machine engine_open_into(
             _ -> blocks? validate_root_page_index(engine, gate, clock, disk_volume, expected_page_count)
         }
     }
+
     machine validate_root_page_index(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -206,6 +212,7 @@ public machine engine_open_into(
             _ -> blocks? read_and_validate_root_page(engine, gate, clock, disk_volume, expected_page_count)
         }
     }
+
     machine read_and_validate_root_page(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -223,16 +230,18 @@ public machine engine_open_into(
     {
         mutable root_page_buffer: [u8; 4096];
         _ = blocks? |volume|::vol_read_page(gate, clock, disk_volume, engine.committed.root_page, @mutable root_page_buffer);
-        let root_digest_verified: bool = disk_volume.last_verified;
+        let root_digest_verified: bool8 = disk_volume.last_verified;
         let root_page_kind: u64 = |page|::get_u64_le(@root_page_buffer, 0u64);
-        transition {
+        let outcome: TxOutcome = match {
             root_page_kind == |page|::KIND_LEAF ->
                 finish_leaf_validation(engine, |leaf|::leaf_validate_checked(@root_page_buffer, expected_page_count, root_digest_verified)),
             root_page_kind == |page|::KIND_BRANCH ->
                 finish_branch_validation(engine, |branch|::branch_validate_checked(@root_page_buffer, expected_page_count, root_digest_verified)),
             _ -> (TxOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
+        };
+        outcome
     }
+
     machine finish_leaf_validation(
         engine: @mutable Engine,
         validation_result: |leaf|::LeafValidateOutcome
@@ -244,6 +253,7 @@ public machine engine_open_into(
             |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> finish_ok(engine)
         }
     }
+
     machine finish_branch_validation(
         engine: @mutable Engine,
         validation_result: |branch|::BranchValidateOutcome
@@ -255,6 +265,7 @@ public machine engine_open_into(
             |branch|::BranchValidateOutcome::Valid { key_count } -> finish_ok(engine)
         }
     }
+
     machine finish_ok(
         engine: @mutable Engine
     ) -> TxOutcome
@@ -277,6 +288,7 @@ public machine engine_begin_write(
         engine.in_tx -> (TxOutcome::Err { error: |error|::EngineError::TransactionActive }),
         _ -> start(engine)
     }
+
     machine start(
         engine: @mutable Engine
     ) -> TxOutcome
@@ -299,6 +311,7 @@ public machine engine_abort(
         !engine.in_tx -> (TxOutcome::Err { error: |error|::EngineError::NoTransaction }),
         _ -> drop_tx(engine, vol)
     }
+
     machine drop_tx(
         engine: @mutable Engine,
         vol: @mutable |volume|::DiskVolume
@@ -330,6 +343,7 @@ public machine engine_commit(
         engine.committed.generation >= 0xfffffffffffffffeu64 -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
         _ -> blocks? check_and_write(engine, gate, clock, vol, pages)
     }
+
     machine check_and_write(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -347,6 +361,7 @@ public machine engine_commit(
             _ -> (TxOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
+
     machine publish(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -365,6 +380,7 @@ public machine engine_commit(
             _ -> blocks? write_super(engine, gate, clock, vol)
         }
     }
+
     machine write_super(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -388,6 +404,7 @@ public machine engine_commit(
             _ -> committed(engine)
         }
     }
+
     machine poison(
         engine: @mutable Engine
     ) -> TxOutcome
@@ -397,6 +414,7 @@ public machine engine_commit(
         engine.in_tx = false;
         TxOutcome::Err { error: |error|::EngineError::Poisoned }
     }
+
     machine committed(
         engine: @mutable Engine
     ) -> TxOutcome
@@ -473,13 +491,14 @@ public machine engine_sanitize_after_erasure(
     terminates?
 {
     let pages: u64 = engine.committed.page_count;
-    transition {
+    let outcome: TxOutcome = match {
         engine.poisoned -> (TxOutcome::Err { error: |error|::EngineError::Poisoned }),
         engine.in_tx -> (TxOutcome::Err { error: |error|::EngineError::Invalid }),
         pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES -> (TxOutcome::Err { error: |error|::EngineError::Corrupt }),
         engine.committed.generation >= 0xfffffffffffffffeu64 -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
         _ -> blocks? mirror_superblock(engine, gate, clock, vol, pages, clamp_limit(scan_end_page, pages))
-    }
+    };
+    outcome
 
     machine clamp_limit(
         requested: u64,
@@ -559,7 +578,8 @@ public machine engine_sanitize_after_erasure(
         blocks?
         terminates?
     {
-        transition |superblock|::bitmap_is_allocated(@engine.committed.bitmap, p) {
+        let condition: bool8 = |superblock|::bitmap_is_allocated(@engine.committed.bitmap, p);
+        transition condition {
             true -> blocks? scrub_loop(engine, gate, clock, vol, limit, p + 1u64),
             _ -> blocks? inspect_and_zero(engine, gate, clock, vol, limit, p)
         }
@@ -580,15 +600,16 @@ public machine engine_sanitize_after_erasure(
     {
         mutable probe: [u8; 4096];
         let rd: u64 = blocks? |volume|::vol_read_page(gate, clock, vol, p, @mutable probe);
-        transition rd != 0u64 || vol.fault != 0u64 {
+        let outcome: TxOutcome = match rd != 0u64 || vol.fault != 0u64 {
             true -> poison_s(engine),
             _ -> blocks? zero_if_dirty(engine, gate, clock, vol, limit, p, page_has_nonzero(@probe))
-        }
+        };
+        outcome
     }
 
     machine page_has_nonzero(
         buf: @[u8; 4096]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         scan_nz(buf, 0u64)
@@ -596,7 +617,7 @@ public machine engine_sanitize_after_erasure(
         machine scan_nz(
             buf: @[u8; 4096],
             i: u64
-        ) -> bool
+        ) -> bool8
             requires i <= 4096u64
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
@@ -610,7 +631,7 @@ public machine engine_sanitize_after_erasure(
         machine check_nz(
             buf: @[u8; 4096],
             i: u64
-        ) -> bool
+        ) -> bool8
             requires i < 4096u64
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
@@ -629,7 +650,7 @@ public machine engine_sanitize_after_erasure(
         vol: @mutable |volume|::DiskVolume,
         limit: u64,
         p: u64,
-        dirty: bool
+        dirty: bool8
     ) -> TxOutcome
         requires limit <= |superblock|::MAX_PAGES && p >= 2u64 && p < limit
         reaches none
@@ -737,7 +758,7 @@ machine descend_to_leaf(
         terminates?
     {
         _ = blocks? |volume|::vol_read_page(gate, clock, disk_volume, current_page_index, page_buffer);
-        let page_digest_verified: bool = disk_volume.last_verified;
+        let page_digest_verified: bool8 = disk_volume.last_verified;
         let page_kind: u64 = |page|::get_u64_le(page_buffer, 0u64);
         transition {
             page_kind == |page|::KIND_LEAF -> validate_leaf_page(current_page_index, page_buffer, volume_page_count, path, depth, page_digest_verified),
@@ -757,13 +778,14 @@ machine descend_to_leaf(
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine validate_leaf_page(
         current_page_index: u64,
         page_buffer: @[u8; 4096],
         volume_page_count: u64,
         path: @mutable TreePath,
         depth: u64,
-        page_digest_verified: bool
+        page_digest_verified: bool8
     ) -> DescendOutcome
         reaches none
     {
@@ -773,6 +795,7 @@ machine descend_to_leaf(
             |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> record_validated_leaf(current_page_index, path, depth, entry_count, used_bytes)
         }
     }
+
     machine record_validated_leaf(
         current_page_index: u64,
         path: @mutable TreePath,
@@ -789,6 +812,7 @@ machine descend_to_leaf(
             used_bytes: leaf_used_byte_count
         }
     }
+
     machine validate_branch_page(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -799,7 +823,7 @@ machine descend_to_leaf(
         page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64,
-        page_digest_verified: bool
+        page_digest_verified: bool8
     ) -> DescendOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES
             && volume_page_count <= |superblock|::MAX_PAGES
@@ -818,6 +842,7 @@ machine descend_to_leaf(
                 blocks? validate_branch_key_count(gate, clock, disk_volume, volume_page_count, current_page_index, key, page_buffer, path, depth, key_count)
         }
     }
+
     machine validate_branch_key_count(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -843,6 +868,7 @@ machine descend_to_leaf(
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine descend_to_child(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -894,6 +920,7 @@ machine read_entry_value(
         true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
         _ -> blocks? check_destination_capacity(gate, clock, disk_volume, volume_page_count, leaf_page_buffer, entry, destination_bytes)
     }
+
     machine check_destination_capacity(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -913,6 +940,7 @@ machine read_entry_value(
             _ -> blocks? read_inline_or_overflow(gate, clock, disk_volume, volume_page_count, leaf_page_buffer, entry, destination_bytes)
         }
     }
+
     machine read_inline_or_overflow(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -935,6 +963,7 @@ machine read_entry_value(
             _ -> read_inline(leaf_page_buffer, entry.val_offset, entry.val_len, destination_bytes)
         }
     }
+
     machine read_inline(
         leaf_page_buffer: @[u8; 4096],
         value_byte_offset: u64,
@@ -949,6 +978,7 @@ machine read_entry_value(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine copy_inline_value(
         leaf_page_buffer: @[u8; 4096],
         value_byte_offset: u64,
@@ -961,6 +991,7 @@ machine read_entry_value(
         |page|::copy_page_to_slice(destination_bytes, 0u64, leaf_page_buffer, value_byte_offset, value_byte_count);
         GetOutcome::Found { len: value_byte_count }
     }
+
     machine read_overflow_chain(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -992,6 +1023,7 @@ machine read_entry_value(
             destination_bytes
         )
     }
+
     machine read_remaining_overflow_pages(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1031,6 +1063,7 @@ machine read_entry_value(
                 )
         }
     }
+
     machine check_complete_overflow_read(
         copied_byte_count: u64,
         value_byte_count: u64
@@ -1042,6 +1075,7 @@ machine read_entry_value(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine check_overflow_page_index(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1081,6 +1115,7 @@ machine read_entry_value(
                 )
         }
     }
+
     machine load_and_validate_overflow_page(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1125,6 +1160,7 @@ machine read_entry_value(
                 )
         }
     }
+
     machine check_overflow_chunk_bounds(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1168,6 +1204,7 @@ machine read_entry_value(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Capacity })
         }
     }
+
     machine copy_overflow_chunk_and_continue(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1249,7 +1286,7 @@ machine engine_get_impl(
     clock: u64,
     disk_volume: @mutable |volume|::DiskVolume,
     key: @[u8],
-    read_value: bool,
+    read_value: bool8,
     destination_bytes: @mutable [u8]
 ) -> GetOutcome
     reaches none
@@ -1265,6 +1302,7 @@ machine engine_get_impl(
         root_page_index == 0u64 -> (GetOutcome::NotFound),
         _ -> blocks? validate_lookup_root(gate, clock, disk_volume, volume_page_count, root_page_index, key, read_value, destination_bytes)
     }
+
     machine validate_lookup_root(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1272,7 +1310,7 @@ machine engine_get_impl(
         volume_page_count: u64,
         root_page_index: u64,
         key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
@@ -1285,6 +1323,7 @@ machine engine_get_impl(
             _ -> blocks? descend_for_lookup(gate, clock, disk_volume, volume_page_count, root_page_index, key, read_value, destination_bytes)
         }
     }
+
     machine descend_for_lookup(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1292,7 +1331,7 @@ machine engine_get_impl(
         volume_page_count: u64,
         root_page_index: u64,
         key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES
@@ -1333,6 +1372,7 @@ machine engine_get_impl(
                 )
         }
     }
+
     machine validate_lookup_leaf_bounds(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1342,7 +1382,7 @@ machine engine_get_impl(
         leaf_entry_count: u64,
         used_leaf_byte_count: u64,
         key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
@@ -1367,6 +1407,7 @@ machine engine_get_impl(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine find_key_in_leaf(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1376,7 +1417,7 @@ machine engine_get_impl(
         leaf_entry_count: u64,
         used_leaf_byte_count: u64,
         key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES
@@ -1396,6 +1437,7 @@ machine engine_get_impl(
                 blocks? read_matched_entry(gate, clock, disk_volume, volume_page_count, leaf_page_buffer, entry, read_value, destination_bytes)
         }
     }
+
     machine read_matched_entry(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1403,7 +1445,7 @@ machine engine_get_impl(
         volume_page_count: u64,
         leaf_page_buffer: @[u8; 4096],
         entry: |leaf|::LeafEntry,
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
@@ -1441,6 +1483,7 @@ public machine engine_next_key_gte(
         root == 0u64 -> (GetOutcome::NotFound),
         _ -> blocks? check_and_scan(gate, clock, vol, pages, root, start_key, out_key)
     }
+
     machine check_and_scan(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1460,6 +1503,7 @@ public machine engine_next_key_gte(
             _ -> blocks? descend_for_key_scan(gate, clock, vol, pages, root, start_key, out_key)
         }
     }
+
     machine descend_for_key_scan(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1487,6 +1531,7 @@ public machine engine_next_key_gte(
                 blocks? check_leaf_scan_bounds(gate, clock, vol, pages, @path, @mutable leaf_page_buffer, entry_count, used_bytes, start_key, out_key)
         }
     }
+
     machine check_leaf_scan_bounds(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1509,6 +1554,7 @@ public machine engine_next_key_gte(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine scan_leaf_for_key(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1537,6 +1583,7 @@ public machine engine_next_key_gte(
             |leaf|::LeafScanOutcome::Exhausted -> blocks? find_right_sibling(gate, clock, vol, pages, path, leaf_page_buffer, out_key)
         }
     }
+
     machine write_key(
         out_key: @mutable |page|::KeyBuf,
         key: |page|::KeyBuf,
@@ -1548,6 +1595,7 @@ public machine engine_next_key_gte(
         out_key.len = key.len;
         GetOutcome::Found { len: val_len }
     }
+
     machine find_right_sibling(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1567,6 +1615,7 @@ public machine engine_next_key_gte(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine scan_parent_levels(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1587,6 +1636,7 @@ public machine engine_next_key_gte(
             _ -> blocks? check_parent(gate, clock, vol, pages, path, remaining_parent_levels - 1u64, page_buffer, out_key)
         }
     }
+
     machine check_parent(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1609,6 +1659,7 @@ public machine engine_next_key_gte(
             _ -> blocks? inspect_parent(gate, clock, vol, pages, path, parent_level, parent_page_index, current_child_slot_index, page_buffer, out_key)
         }
     }
+
     machine inspect_parent(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1631,7 +1682,7 @@ public machine engine_next_key_gte(
         terminates?
     {
         _ = blocks? |volume|::vol_read_page(gate, clock, vol, parent_page_index, page_buffer);
-        let verified: bool = vol.last_verified;
+        let verified: bool8 = vol.last_verified;
         let branch_validation_result: |branch|::BranchValidateOutcome = |branch|::branch_validate_checked(page_buffer, pages, verified);
         transition branch_validation_result {
             |branch|::BranchValidateOutcome::Err { error } -> (GetOutcome::Err { error: error }),
@@ -1639,6 +1690,7 @@ public machine engine_next_key_gte(
                 blocks? check_right(gate, clock, vol, pages, path, parent_level, current_child_slot_index, key_count, page_buffer, out_key)
         }
     }
+
     machine check_right(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1661,6 +1713,7 @@ public machine engine_next_key_gte(
             _ -> blocks? scan_parent_levels(gate, clock, vol, pages, path, parent_level, page_buffer, out_key)
         }
     }
+
     machine step_right(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1678,6 +1731,7 @@ public machine engine_next_key_gte(
         let right_child_page_index: u64 = |branch|::branch_child_at(page_buffer, right_child_slot_index);
         blocks? descend_leftmost(gate, clock, vol, pages, right_child_page_index, page_buffer, out_key)
     }
+
     machine descend_leftmost(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1698,6 +1752,7 @@ public machine engine_next_key_gte(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine run_leftmost(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1733,6 +1788,7 @@ public machine engine_next_key_gte(
             DescendOutcome::Leaf { entry_count, used_bytes } -> take_first(page_buffer, entry_count, used_bytes, empty_start_key, out_key)
         }
     }
+
     machine take_first(
         page_buffer: @[u8; 4096],
         leaf_entry_count: u64,
@@ -1748,6 +1804,7 @@ public machine engine_next_key_gte(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine read_first(
         page_buffer: @[u8; 4096],
         leaf_entry_count: u64,
@@ -1776,10 +1833,11 @@ machine allocate_staged_page(
     reaches none
 {
     let volume_page_count: u64 = engine.staged.page_count;
-    transition volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES {
+    let outcome: |superblock|::AllocOutcome = match volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES {
         true -> (|superblock|::bitmap_alloc_cow(@engine.committed.bitmap, @mutable engine.staged.bitmap, volume_page_count)),
         _ -> (|superblock|::AllocOutcome::Full)
-    }
+    };
+    outcome
 }
 
 machine free_page_staged(
@@ -1788,10 +1846,11 @@ machine free_page_staged(
 )
     reaches none
 {
-    transition page_index >= 2u64 && page_index < |superblock|::MAX_PAGES {
+    match page_index >= 2u64 && page_index < |superblock|::MAX_PAGES {
         true -> (|superblock|::bitmap_clear(@mutable engine.staged.bitmap, page_index)),
         _ -> done()
-    }
+    };
+
     machine done()
         reaches none
     {
@@ -1802,13 +1861,14 @@ machine free_page_staged(
 machine is_committed_page(
     engine: @Engine,
     page_index: u64
-) -> bool
+) -> bool8
     reaches none
 {
-    transition page_index < |superblock|::MAX_PAGES {
+    let outcome: bool8 = match page_index < |superblock|::MAX_PAGES {
         true -> (|superblock|::bitmap_is_allocated(@engine.committed.bitmap, page_index)),
         _ -> (true)
-    }
+    };
+    outcome
 }
 
 // Stage an unsealed tree page (leaf or branch) into the write-back cache, reusing `old_page`
@@ -1819,17 +1879,19 @@ machine write_cow_tree_page(
     clock: u64,
     vol: @mutable |volume|::DiskVolume,
     old_page: u64,
-    allow_reuse: bool,
+    allow_reuse: bool8,
     buf: @[u8; 4096]
 ) -> |superblock|::AllocOutcome
     reaches none
     blocks?
     terminates?
 {
-    transition allow_reuse && old_page >= 2u64 && old_page < |superblock|::MAX_PAGES && !is_committed_page(engine, old_page) {
+    let condition: bool8 = allow_reuse && old_page >= 2u64 && old_page < |superblock|::MAX_PAGES && !is_committed_page(engine, old_page);
+    transition condition {
         true -> blocks? write_at(gate, clock, vol, old_page, buf),
         _ -> blocks? alloc_and_write(engine, gate, clock, vol, buf)
     }
+
     machine alloc_and_write(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -1847,6 +1909,7 @@ machine write_cow_tree_page(
             |superblock|::AllocOutcome::Page { page_index } -> blocks? check_and_write(gate, clock, vol, page_index, buf)
         }
     }
+
     machine check_and_write(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1863,6 +1926,7 @@ machine write_cow_tree_page(
             _ -> (|superblock|::AllocOutcome::Full)
         }
     }
+
     machine write_at(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1891,6 +1955,7 @@ machine record_freed(
         true -> append_freed_page(step, freed_slot_index, freed_page_index),
         _ -> done()
     }
+
     machine append_freed_page(
         step: @mutable UpStep,
         freed_slot_index: u64,
@@ -1902,6 +1967,7 @@ machine record_freed(
         step.freed[freed_slot_index] = freed_page_index;
         step.freed_count = freed_slot_index + 1u64;
     }
+
     machine done()
         reaches none
     {
@@ -1918,6 +1984,7 @@ machine flush_freed(
     let freed_page_count: u64 = |page|::min_u64(step.freed_count, 5u64);
     release_remaining_freed_pages(engine, step, 0u64, freed_page_count);
     |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
+
     machine release_remaining_freed_pages(
         engine: @mutable Engine,
         step: @UpStep,
@@ -1933,6 +2000,7 @@ machine flush_freed(
             _ -> done()
         }
     }
+
     machine release_freed_page(
         engine: @mutable Engine,
         step: @UpStep,
@@ -1946,6 +2014,7 @@ machine flush_freed(
         free_page_staged(engine, step.freed[freed_slot_index]);
         release_remaining_freed_pages(engine, step, freed_slot_index + 1u64, freed_page_count)
     }
+
     machine done()
         reaches none
     {
@@ -1967,6 +2036,7 @@ machine maybe_free_ov(
         true -> blocks? free_overflow_chain(engine, gate, clock, vol, old_overflow_page),
         _ -> done()
     }
+
     machine done()
         reaches none
     {
@@ -1990,6 +2060,7 @@ machine free_overflow_chain(
         true -> blocks? begin_overflow_reclamation(engine, gate, clock, vol, volume_page_count, first_overflow_page),
         _ -> done()
     }
+
     machine begin_overflow_reclamation(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2006,6 +2077,7 @@ machine free_overflow_chain(
         mutable overflow_page_buffer: [u8; 4096];
         blocks? reclaim_remaining_overflow_pages(engine, gate, clock, vol, volume_page_count, first_overflow_page, 0u64, @mutable overflow_page_buffer)
     }
+
     machine reclaim_remaining_overflow_pages(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2028,6 +2100,7 @@ machine free_overflow_chain(
             _ -> blocks? reclaim_overflow_page(engine, gate, clock, vol, volume_page_count, overflow_page_index, visited_page_count, overflow_page_buffer)
         }
     }
+
     machine reclaim_overflow_page(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2065,6 +2138,7 @@ machine free_overflow_chain(
             |overflow|::OverflowValidateOutcome::Err { error } -> done()
         }
     }
+
     machine done()
         reaches none
     {
@@ -2088,6 +2162,7 @@ machine write_overflow_chain(
     let total: u64 = value_bytes.length;
     let overflow_page_count: u64 = (total + chunk_cap - 1u64) / chunk_cap;
     blocks? start_write(engine, gate, clock, vol, value_bytes, overflow_page_count)
+
     machine start_write(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2104,6 +2179,7 @@ machine write_overflow_chain(
         mutable overflow_page_buffer: [u8; 4096];
         blocks? write_remaining_overflow_pages(engine, gate, clock, vol, value_bytes, overflow_page_count, 0u64, @mutable overflow_page_buffer)
     }
+
     machine write_remaining_overflow_pages(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2134,6 +2210,7 @@ machine write_overflow_chain(
                 )
         }
     }
+
     machine check_overflow_chunk_offset(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2166,6 +2243,7 @@ machine write_overflow_chain(
                 )
         }
     }
+
     machine check_overflow_chunk_length(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2200,6 +2278,7 @@ machine write_overflow_chain(
             _ -> (WriteOvOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine allocate_overflow_page(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2241,6 +2320,7 @@ machine write_overflow_chain(
                 )
         }
     }
+
     machine check_allocated_overflow_page(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2282,6 +2362,7 @@ machine write_overflow_chain(
             _ -> (WriteOvOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine encode_and_store_overflow_page(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -2353,7 +2434,7 @@ machine update_parent_branch(
     {
         mutable original_parent_page: [u8; 4096];
         _ = blocks? |volume|::vol_read_page(gate, clock, vol, parent_page_index, @mutable original_parent_page);
-        let parent_digest_verified: bool = vol.last_verified;
+        let parent_digest_verified: bool8 = vol.last_verified;
         let branch_validation_result: |branch|::BranchValidateOutcome = |branch|::branch_validate_checked(
             @original_parent_page,
             volume_page_count,
@@ -2549,6 +2630,7 @@ machine update_parent_branch(
             true -> record_in_place_branch_write(step),
             _ -> record_branch_replacement(original_branch_page_index, updated_branch_page_index, step)
         }
+
         machine record_in_place_branch_write(
             step: @mutable UpStep
         ) -> TxOutcome
@@ -2557,6 +2639,7 @@ machine update_parent_branch(
             step.done_in_place = true;
             TxOutcome::Ok
         }
+
         machine record_branch_replacement(
             original_branch_page_index: u64,
             updated_branch_page_index: u64,
@@ -2643,6 +2726,7 @@ machine update_parent_branch(
             |branch|::BranchSplitOutcome::Split { promoted_key } -> record_split_pages(step, left_branch_page_index, promoted_key, right_branch_page_index)
         }
     }
+
     machine record_split_pages(
         step: @mutable UpStep,
         left_branch_page_index: u64,
@@ -2829,6 +2913,7 @@ machine finish_tree_update(
         PropagateOutcome::Err { error } -> (TxOutcome::Err { error: error }),
         PropagateOutcome::Done { new_root } -> blocks? commit_state(engine, gate, clock, vol, step, new_root, old_ov)
     }
+
     machine commit_state(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
@@ -3201,7 +3286,7 @@ public machine engine_put(
         pages: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
-        replaced: bool,
+        replaced: bool8,
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3223,7 +3308,7 @@ public machine engine_put(
         pages: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
-        replaced: bool,
+        replaced: bool8,
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3246,7 +3331,7 @@ public machine engine_put(
         pages: u64,
         path: @TreePath,
         new_p: u64,
-        replaced: bool,
+        replaced: bool8,
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3258,12 +3343,13 @@ public machine engine_put(
             true -> blocks? finish_in_place(engine, gate, clock, vol, replaced, old_ov),
             _ -> blocks? finish_cow(engine, gate, clock, vol, pages, path, new_p, replaced, old_ov)
         }
+
         machine finish_in_place(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
             clock: u64,
             vol: @mutable |volume|::DiskVolume,
-            replaced: bool,
+            replaced: bool8,
             old_ov: u64
         ) -> PutOutcome
             reaches none
@@ -3273,6 +3359,7 @@ public machine engine_put(
             blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
             finish_count(engine, replaced)
         }
+
         machine finish_cow(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
@@ -3281,7 +3368,7 @@ public machine engine_put(
             pages: u64,
             path: @TreePath,
             new_p: u64,
-            replaced: bool,
+            replaced: bool8,
             old_ov: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3356,7 +3443,7 @@ public machine engine_put(
         left_leaf_bytes: @[u8; 4096],
         right_leaf_bytes: @[u8; 4096],
         sep_key: |page|::KeyBuf,
-        replaced: bool,
+        replaced: bool8,
         previous_overflow_page: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3368,6 +3455,7 @@ public machine engine_put(
             true -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
             _ -> blocks? write_pair(engine, gate, clock, vol, pages, path, left_leaf_bytes, right_leaf_bytes, sep_key, replaced, previous_overflow_page)
         }
+
         machine write_pair(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
@@ -3378,7 +3466,7 @@ public machine engine_put(
             left_leaf_bytes: @[u8; 4096],
             right_leaf_bytes: @[u8; 4096],
             sep_key: |page|::KeyBuf,
-            replaced: bool,
+            replaced: bool8,
             previous_overflow_page: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3393,6 +3481,7 @@ public machine engine_put(
                     blocks? write_right(engine, gate, clock, vol, pages, path, right_leaf_bytes, page_index, sep_key, replaced, previous_overflow_page)
             }
         }
+
         machine write_right(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
@@ -3403,7 +3492,7 @@ public machine engine_put(
             right_leaf_bytes: @[u8; 4096],
             left_leaf_page_index: u64,
             sep_key: |page|::KeyBuf,
-            replaced: bool,
+            replaced: bool8,
             previous_overflow_page: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3418,6 +3507,7 @@ public machine engine_put(
                     blocks? prop_split(engine, gate, clock, vol, pages, path, left_leaf_page_index, page_index, sep_key, replaced, previous_overflow_page)
             }
         }
+
         machine prop_split(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
@@ -3428,7 +3518,7 @@ public machine engine_put(
             left_leaf_page_index: u64,
             right_leaf_page_index: u64,
             sep_key: |page|::KeyBuf,
-            replaced: bool,
+            replaced: bool8,
             previous_overflow_page: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3462,7 +3552,7 @@ public machine engine_put(
     machine finish_tx_put(
         engine: @mutable Engine,
         res: TxOutcome,
-        replaced: bool
+        replaced: bool8
     ) -> PutOutcome
         reaches none
     {
@@ -3474,7 +3564,7 @@ public machine engine_put(
 
     machine finish_count(
         engine: @mutable Engine,
-        replaced: bool
+        replaced: bool8
     ) -> PutOutcome
         reaches none
     {
@@ -3483,6 +3573,7 @@ public machine engine_put(
             engine.staged.record_count < 0xfffffffffffffffeu64 -> do_inc(engine),
             _ -> (PutOutcome::Err { error: |error|::EngineError::Capacity })
         }
+
         machine do_inc(
             engine: @mutable Engine
         ) -> PutOutcome
@@ -3692,7 +3783,7 @@ public machine engine_remove(
         pages: u64,
         path: @TreePath,
         updated_leaf_bytes: @[u8; 4096],
-        empty: bool,
+        empty: bool8,
         old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3756,6 +3847,7 @@ public machine engine_remove(
             true -> blocks? finish_in_place(engine, gate, clock, vol, old_overflow_page),
             _ -> blocks? propagate_leaf_replacement(engine, gate, clock, vol, pages, path, replacement_leaf_page_index, old_overflow_page)
         }
+
         machine finish_in_place(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
@@ -3770,6 +3862,7 @@ public machine engine_remove(
             blocks? maybe_free_ov(engine, gate, clock, vol, old_overflow_page);
             decrement_record_count(engine)
         }
+
         machine propagate_leaf_replacement(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
@@ -3885,7 +3978,7 @@ public machine engine_remove(
     {
         mutable original_parent_bytes: [u8; 4096];
         _ = blocks? |volume|::vol_read_page(gate, clock, vol, parent_page_index, @mutable original_parent_bytes);
-        let verified: bool = vol.last_verified;
+        let verified: bool8 = vol.last_verified;
         let parent_validation: |branch|::BranchValidateOutcome = |branch|::branch_validate_checked(@original_parent_bytes, pages, verified);
         transition parent_validation {
             |branch|::BranchValidateOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
@@ -4124,6 +4217,7 @@ public machine engine_remove(
             true -> decrement_staged_record_count(engine),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
+
         machine decrement_staged_record_count(
             engine: @mutable Engine
         ) -> RemoveOutcome

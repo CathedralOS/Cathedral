@@ -42,7 +42,7 @@ public machine begin(
     ordinal: u64,
     correlation: u64
 ) -> Start {
-    transition request {
+    let outcome: Start = match request {
         |fields|::Request::Bank { selector, bank_value, payload, access } ->
             match access in |fields|::Access::Read {
                 true -> Start::Unsupported,
@@ -58,8 +58,10 @@ public machine begin(
                     }
             },
         _ -> Start::Unsupported
-    }
+    };
+    outcome
 }
+
 machine plan(
     selector: |fields|::Register,
     bank: u64,
@@ -75,7 +77,7 @@ machine plan(
         access: |fields|::Access::Store { value: bank }
     };
     let data: |fields|::Request = |fields|::Request::Normal { region: payload.region, field: payload.field, access: access };
-    transition |normal|::begin(@selection, size, 0, correlation) {
+    let outcome: Start = match |normal|::begin(@selection, size, 0, correlation) {
         |normal|::Pass::Unsupported -> Start::Unsupported,
         |normal|::Pass::Ready { base, total, transfer as selected } ->
             match |normal|::begin(@data, size, ordinal, correlation) {
@@ -96,12 +98,14 @@ machine plan(
                 _ -> Start::InvalidGeometry
             },
         _ -> Start::InvalidGeometry
-    }
+    };
+    outcome
 }
+
 public machine progress(
     pass: @Pass
 ) -> Progress {
-    transition |transfer|::progress(@pass.payload) {
+    let outcome: Progress = match |transfer|::progress(@pass.payload) {
         |tx|::TransferProgress::Finished { reads, writes } -> Progress::Finished,
         |tx|::TransferProgress::Failure { reason, reads, writes } -> Progress::Failed { stage: Stage::Payload, reason: reason },
         |tx|::TransferProgress::Pending { request as data } ->
@@ -122,8 +126,10 @@ public machine progress(
                         request: data
                     }
             }
-    }
+    };
+    outcome
 }
+
 // The datum serial distinguishes two identical selector writes before successive
 // payload operations. The inner transfer also checks every field of its receipt.
 public machine complete(
@@ -132,7 +138,7 @@ public machine complete(
     datum: u64,
     response: |tx|::Completion
 ) -> |tx|::Acceptance {
-    transition progress(pass) {
+    let outcome: |tx|::Acceptance = match progress(pass) {
         Progress::Pending { stage as active, datum as expected, region, request } ->
             match active == stage && expected == datum {
                 false -> |tx|::Acceptance::Rejected,
@@ -152,5 +158,6 @@ public machine complete(
                     }
             },
         _ -> |tx|::Acceptance::Rejected
-    }
+    };
+    outcome
 }

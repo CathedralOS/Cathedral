@@ -40,15 +40,18 @@ public data Requirement [copy] {
     case Unavailable;
     case Initialized;
 }
+
 public machine requirement(
     progress: @Progress,
     path: |model|::Path
 ) -> Requirement {
-    transition progress.outcome in Outcome::Complete && progress.initialized_devices <= 32 && path.absolute && path.count > 0 && |names|::path_valid(path) {
+    let condition: bool8 = progress.outcome in Outcome::Complete && progress.initialized_devices <= 32 && path.absolute && path.count > 0 && |names|::path_valid(path);
+    transition condition {
         true -> find_initialized(progress, path, 0),
         false -> Requirement::Incomplete
     }
 }
+
 machine find_initialized(
     progress: @Progress,
     path: |model|::Path,
@@ -57,12 +60,14 @@ machine find_initialized(
     requires index <= 32
     terminates by 32 - index
 {
-    transition {
+    let outcome: Requirement = match {
         index >= 32 || index >= progress.initialized_devices -> Requirement::Unavailable,
         |names|::path_equal(progress.initialized_paths[index], path) -> Requirement::Initialized,
         _ -> find_initialized(progress, path, index + 1)
-    }
+    };
+    outcome
 }
+
 // All methods, including the two root initializers, draw from one budget.
 // Each visit belongs to the namespace snapshot taken after the root initializers.
 public machine initialize(
@@ -92,11 +97,11 @@ machine initialize_selected(
     budget: u64,
     table: @[u8],
     range: |tables|::MemoryRange,
-    supplied: bool
+    supplied: bool8
 ) -> Progress {
     mutable progress: Progress;
     progress.path = |names|::root();
-    transition {
+    let dispatch_result: Progress = match {
         state.device_initialization_started -> {
             progress.outcome = Outcome::AlreadyStarted;
             progress
@@ -114,7 +119,7 @@ machine initialize_selected(
                 true -> |located_tables|::validate(table, range.base, range),
                 false -> |exec|::ExecutionOutcome::Success
             };
-            transition status == |exec|::ExecutionOutcome::Success {
+            match status == |exec|::ExecutionOutcome::Success {
                 true -> {
                     state.device_initialization_started = true;
                     start(state, size, budget, table, range)
@@ -125,8 +130,10 @@ machine initialize_selected(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine start(
     state: @mutable |program|::Program,
     size: |integers|::IntegerSize,
@@ -139,7 +146,7 @@ machine start(
     mutable progress: Progress;
     progress.outcome = Outcome::Complete;
     _ = run_named(state, root, INI, size, budget, table, range, @mutable progress);
-    transition progress.outcome {
+    let dispatch_result: Progress = match progress.outcome {
         Outcome::Complete -> {
             let scope: |model|::Lookup = |namespace|::level(state.store.space, bus);
             match scope.outcome == |model|::Outcome::Success {
@@ -154,8 +161,10 @@ machine start(
             progress
         },
         _ -> progress
-    }
+    };
+    dispatch_result
 }
+
 machine visit(
     state: @mutable |program|::Program,
     snapshot: @|model|::Namespace,
@@ -170,7 +179,7 @@ machine visit(
     requires count <= 32
     terminates by 32 - count
 {
-    transition progress.outcome in Outcome::Complete {
+    match progress.outcome in Outcome::Complete {
         false -> {},
         true ->
             match cursor {
@@ -179,7 +188,7 @@ machine visit(
                     progress.outcome = Outcome::NamespaceFailure { reason: reason };
                 },
                 |walk|::Visit::Level { index, path } -> {
-                    transition count < 32 && index < 32 {
+                    match count < 32 && index < 32 {
                         false -> {
                             progress.outcome = Outcome::NamespaceFailure { reason: |model|::Outcome::Capacity };
                             progress.path = path;
@@ -187,9 +196,9 @@ machine visit(
                         true -> {
                             let kind: |model|::LevelKind = snapshot.entries[index].level;
                             // PowerResource._STA describes its power state, not device presence.
-                            let device: bool = kind == |model|::LevelKind::Device || kind == |model|::LevelKind::Processor || kind == |model|::LevelKind::ThermalZone;
+                            let device: bool8 = kind == |model|::LevelKind::Device || kind == |model|::LevelKind::Processor || kind == |model|::LevelKind::ThermalZone;
                             progress.visited = count + 1;
-                            let descend: bool = match device && !(path.count == 1 && path.segments[0] == SB) {
+                            let descend: bool8 = match device && !(path.count == 1 && path.segments[0] == SB) {
                                 true -> process_device(state, path, size, budget, table, range, progress),
                                 false -> true
                             };
@@ -199,8 +208,9 @@ machine visit(
                     }
                 }
             }
-    }
+    };
 }
+
 machine process_device(
     state: @mutable |program|::Program,
     scope: |model|::Path,
@@ -209,10 +219,10 @@ machine process_device(
     table: @[u8],
     range: |tables|::MemoryRange,
     progress: @mutable Progress
-) -> bool {
+) -> bool8 {
     let status: u64 = run_named(state, scope, STA, size, budget, table, range, progress);
     let flags: |metadata|::StatusFacts = |metadata|::device_status(status);
-    transition progress.outcome in Outcome::Complete && flags.present {
+    let dispatch_result: bool8 = match progress.outcome in Outcome::Complete && flags.present {
         true -> {
             _ = run_named(state, scope, INI, size, budget, table, range, progress);
             match progress.outcome in Outcome::Complete {
@@ -234,8 +244,10 @@ machine process_device(
             true
         },
         false -> flags.functioning
-    }
+    };
+    dispatch_result
 }
+
 // A missing _STA means present. Only _STA consumes the result as an Integer.
 machine run_named(
     state: @mutable |program|::Program,
@@ -249,7 +261,7 @@ machine run_named(
 ) -> u64 {
     let child: |model|::PathResult = |names|::resolve(|names|::from_name_seg(name), scope);
     progress.path = scope;
-    transition {
+    let dispatch_result: u64 = match {
         child.outcome != |model|::Outcome::Success -> {
             progress.outcome = Outcome::NamespaceFailure { reason: child.outcome };
             0
@@ -263,7 +275,7 @@ machine run_named(
             let remaining: u64 = budget - progress.steps;
             mutable args: [|model|::Value; 7];
             let evaluated: |evaluation|::Evaluation = |evaluation|::evaluate_selected(state, child.value, @args, 0, size, remaining, table, range);
-            transition evaluated {
+            match evaluated {
                 |evaluation|::Evaluation::Absent -> 15,
                 |evaluation|::Evaluation::LookupFailure { reason, path } -> {
                     progress.outcome = Outcome::NamespaceFailure { reason: reason };
@@ -283,14 +295,14 @@ machine run_named(
                             }
                     },
                 |evaluation|::Evaluation::Method { result } -> {
-                    transition result.steps <= remaining {
+                    match result.steps <= remaining {
                         false -> {
                             progress.outcome = Outcome::MethodFailure { reason: |exec|::ExecutionOutcome::InvalidState };
                             0
                         },
                         true -> {
                             progress.steps = progress.steps +% result.steps;
-                            transition {
+                            match {
                                 result.outcome != |exec|::ExecutionOutcome::Success -> {
                                     progress.outcome = Outcome::MethodFailure { reason: result.outcome };
                                     progress.fault_offset = result.fault_offset;
@@ -310,5 +322,6 @@ machine run_named(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }

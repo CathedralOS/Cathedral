@@ -74,6 +74,7 @@ machine scalar_delay_status(
         true -> (DelayStatus::Failed { code: r0 }),
         _ -> d1(gate)
     }
+
     machine d1(
         gate: @|kernel|::Gate
     ) -> DelayStatus
@@ -85,6 +86,7 @@ machine scalar_delay_status(
             _ -> d2(gate)
         }
     }
+
     machine d2(
         gate: @|kernel|::Gate
     ) -> DelayStatus
@@ -96,6 +98,7 @@ machine scalar_delay_status(
             _ -> d3(gate)
         }
     }
+
     machine d3(
         gate: @|kernel|::Gate
     ) -> DelayStatus
@@ -131,6 +134,7 @@ machine wrapping_sub(
         true -> (a - b),
         _ -> wrap(a, b)
     }
+
     machine wrap(
         a: u64,
         b: u64
@@ -151,7 +155,7 @@ machine wait_phase_from_status_counted(
     gate: @|kernel|::Gate,
     clock: u64,
     initial_st: u8,
-    data: bool,
+    data: bool8,
     op: u8,
     stats: @mutable AtaStats
 ) -> u64
@@ -168,10 +172,11 @@ machine wait_phase_from_status_counted(
         |ata_status|::PhaseState::Timeout -> (|abi_user|::TIMED_OUT),
         |ata_status|::PhaseState::Wait -> blocks? start_wait(gate, clock, data, limit, stats)
     }
+
     machine start_wait(
         gate: @|kernel|::Gate,
         clock: u64,
-        data: bool,
+        data: bool8,
         limit: u64,
         stats: @mutable AtaStats
     ) -> u64
@@ -185,10 +190,11 @@ machine wait_phase_from_status_counted(
             |time|::Tick::Read { value } -> blocks? poll(gate, clock, data, value, limit, 1u64, stats)
         }
     }
+
     machine poll(
         gate: @|kernel|::Gate,
         clock: u64,
-        data: bool,
+        data: bool8,
         start: u64,
         limit: u64,
         spins: u64,
@@ -201,15 +207,17 @@ machine wait_phase_from_status_counted(
         // A timeout needs a status observation from the deadline or later.
         // The driver can be descheduled between the clock and register calls.
         let t: |time|::Tick = |time|::read(gate, clock);
-        transition t {
+        let outcome: u64 = match t {
             |time|::Tick::Failed { code } -> (code),
             |time|::Tick::Read { value } -> blocks? sample_status(gate, clock, data, start, limit, spins, wrapping_sub(value, start), stats)
-        }
+        };
+        outcome
     }
+
     machine sample_status(
         gate: @|kernel|::Gate,
         clock: u64,
-        data: bool,
+        data: bool8,
         start: u64,
         limit: u64,
         spins: u64,
@@ -227,10 +235,11 @@ machine wait_phase_from_status_counted(
             _ -> blocks? classify_step(gate, clock, data, start, limit, spins, (raw & 0xffu64) as u8, elapsed, stats)
         }
     }
+
     machine classify_step(
         gate: @|kernel|::Gate,
         clock: u64,
-        data: bool,
+        data: bool8,
         start: u64,
         limit: u64,
         spins: u64,
@@ -250,6 +259,7 @@ machine wait_phase_from_status_counted(
             |ata_status|::PhaseState::Wait -> blocks? maybe_yield(gate, clock, data, start, limit, spins, stats)
         }
     }
+
     machine finish_wait(
         stats: @mutable AtaStats,
         elapsed: u64,
@@ -260,10 +270,11 @@ machine wait_phase_from_status_counted(
         stats.wait_ticks = stats.wait_ticks +% elapsed;
         code
     }
+
     machine maybe_yield(
         gate: @|kernel|::Gate,
         clock: u64,
-        data: bool,
+        data: bool8,
         start: u64,
         limit: u64,
         spins: u64,
@@ -278,10 +289,11 @@ machine wait_phase_from_status_counted(
             _ -> blocks? poll(gate, clock, data, start, limit, spins + 1u64, stats)
         }
     }
+
     machine do_yield(
         gate: @|kernel|::Gate,
         clock: u64,
-        data: bool,
+        data: bool8,
         start: u64,
         limit: u64,
         stats: @mutable AtaStats
@@ -298,7 +310,7 @@ machine wait_phase_from_status_counted(
 machine wait_phase_counted(
     gate: @|kernel|::Gate,
     clock: u64,
-    data: bool,
+    data: bool8,
     op: u8,
     stats: @mutable AtaStats
 ) -> u64
@@ -317,7 +329,7 @@ machine wait_phase_from_status(
     gate: @|kernel|::Gate,
     clock: u64,
     initial_st: u8,
-    data: bool,
+    data: bool8,
     op: u8
 ) -> u64
     reaches none
@@ -331,7 +343,7 @@ machine wait_phase_from_status(
 machine wait_phase(
     gate: @|kernel|::Gate,
     clock: u64,
-    data: bool,
+    data: bool8,
     op: u8
 ) -> u64
     reaches none
@@ -355,6 +367,7 @@ public machine ata_open(
         true -> blocks? wait_reset_tick(gate, clock),
         _ -> (AtaOpenOutcome::Failed { code: s0 })
     }
+
     machine wait_reset_tick(
         gate: @|kernel|::Gate,
         clock: u64
@@ -364,11 +377,13 @@ public machine ata_open(
         terminates?
     {
         let t: |time|::Tick = |time|::read(gate, clock);
-        transition t {
+        let outcome: AtaOpenOutcome = match t {
             |time|::Tick::Failed { code } -> (AtaOpenOutcome::Failed { code: code }),
             |time|::Tick::Read { value } -> blocks? spin_reset(gate, clock, |time|::after(value, 1u64))
-        }
+        };
+        outcome
     }
+
     machine spin_reset(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -384,6 +399,7 @@ public machine ata_open(
             |time|::Tick::Read { value } -> blocks? check_reset_done(gate, clock, value, deadline)
         }
     }
+
     machine check_reset_done(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -394,11 +410,13 @@ public machine ata_open(
         blocks?
         terminates?
     {
-        transition |time|::reached(now, deadline) {
+        let condition: bool8 = |time|::reached(now, deadline);
+        transition condition {
             true -> blocks? clear_reset(gate, clock),
             _ -> blocks? yield_reset(gate, clock, deadline)
         }
     }
+
     machine yield_reset(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -411,6 +429,7 @@ public machine ata_open(
         let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
         blocks? spin_reset(gate, clock, deadline)
     }
+
     machine clear_reset(
         gate: @|kernel|::Gate,
         clock: u64
@@ -427,6 +446,7 @@ public machine ata_open(
             DelayStatus::Failed { code } -> (AtaOpenOutcome::Failed { code: |abi_user|::IO_ERROR })
         }
     }
+
     machine check_clear_reset(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -443,6 +463,7 @@ public machine ata_open(
             _ -> (AtaOpenOutcome::Failed { code: |abi_user|::IO_ERROR })
         }
     }
+
     machine wait_idle(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -458,6 +479,7 @@ public machine ata_open(
             _ -> (AtaOpenOutcome::Failed { code: w })
         }
     }
+
     machine send_identify(
         gate: @|kernel|::Gate,
         clock: u64
@@ -473,6 +495,7 @@ public machine ata_open(
             DelayStatus::Failed { code } -> (AtaOpenOutcome::Failed { code: |abi_user|::IO_ERROR })
         }
     }
+
     machine check_send_identify(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -488,6 +511,7 @@ public machine ata_open(
             _ -> (AtaOpenOutcome::Failed { code: |abi_user|::IO_ERROR })
         }
     }
+
     machine read_identify(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -503,6 +527,7 @@ public machine ata_open(
             _ -> (AtaOpenOutcome::Failed { code: w1 })
         }
     }
+
     machine xfer_identify(
         gate: @|kernel|::Gate,
         clock: u64
@@ -518,6 +543,7 @@ public machine ata_open(
             _ -> (AtaOpenOutcome::Failed { code: x })
         }
     }
+
     machine finish_identify(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -533,6 +559,7 @@ public machine ata_open(
             _ -> (AtaOpenOutcome::Failed { code: w2 })
         }
     }
+
     machine parse(
         buf: @[u8; 512]
     ) -> AtaOpenOutcome
@@ -560,6 +587,7 @@ machine record_op(
         op == |ata_status|::OP_FLUSH -> add_flushes(stats, count),
         _ -> done()
     }
+
     machine add_reads(
         stats: @mutable AtaStats,
         count: u64
@@ -568,6 +596,7 @@ machine record_op(
     {
         stats.read_sectors = stats.read_sectors +% count;
     }
+
     machine add_writes(
         stats: @mutable AtaStats,
         count: u64
@@ -576,6 +605,7 @@ machine record_op(
     {
         stats.written_sectors = stats.written_sectors +% count;
     }
+
     machine add_flushes(
         stats: @mutable AtaStats,
         count: u64
@@ -584,6 +614,7 @@ machine record_op(
     {
         stats.flushes = stats.flushes +% count;
     }
+
     machine done()
         reaches none
     {
@@ -608,6 +639,7 @@ machine issue_command_counted(
         |ata_cmd|::CommandPlan::InvalidArgument -> (|abi_user|::INVALID_ARGUMENT),
         |ata_cmd|::CommandPlan::Ready { registers } -> blocks? wait_before(gate, clock, registers, count, stats)
     }
+
     machine wait_before(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -625,6 +657,7 @@ machine issue_command_counted(
             _ -> (w)
         }
     }
+
     machine write_regs(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -658,11 +691,12 @@ machine issue_command_counted(
             DelayStatus::Failed { code } -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine check_write_regs(
         gate: @|kernel|::Gate,
         clock: u64,
         command: u8,
-        ok: bool,
+        ok: bool8,
         settled_st: u8,
         stats: @mutable AtaStats
     ) -> u64
@@ -710,6 +744,7 @@ public machine ata_read_page_counted(
         true -> blocks? read_sectors(gate, clock, out, 0u64, 0u8, stats),
         _ -> (st)
     }
+
     machine read_sectors(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -728,6 +763,7 @@ public machine ata_read_page_counted(
             _ -> blocks? wait_phase_from_status_counted(gate, clock, settled_st, false, |ata_status|::OP_READ, stats)
         }
     }
+
     machine read_one(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -746,6 +782,7 @@ public machine ata_read_page_counted(
             _ -> blocks? wait_drq(gate, clock, out, idx, settled_st, stats)
         }
     }
+
     machine wait_drq(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -765,6 +802,7 @@ public machine ata_read_page_counted(
             _ -> (w)
         }
     }
+
     machine xfer(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -785,6 +823,7 @@ public machine ata_read_page_counted(
             DelayStatus::Failed { code } -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine check_xfer(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -805,6 +844,7 @@ public machine ata_read_page_counted(
             _ -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine copy_and_next(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -822,6 +862,7 @@ public machine ata_read_page_counted(
         copy_sec_to_page(out, idx * 512u64, sec, 0u64);
         blocks? read_sectors(gate, clock, out, idx + 1u64, settled_st, stats)
     }
+
     machine copy_sec_to_page(
         out: @mutable [u8; 4096],
         base: u64,
@@ -837,6 +878,7 @@ public machine ata_read_page_counted(
             _ -> done()
         }
     }
+
     machine step(
         out: @mutable [u8; 4096],
         base: u64,
@@ -850,6 +892,7 @@ public machine ata_read_page_counted(
         out[base + i] = sec[i];
         copy_sec_to_page(out, base, sec, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -888,6 +931,7 @@ public machine ata_write_page_counted(
         true -> blocks? write_sectors(gate, clock, src, 0u64, 0u8, stats),
         _ -> (st)
     }
+
     machine write_sectors(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -906,6 +950,7 @@ public machine ata_write_page_counted(
             _ -> blocks? wait_phase_from_status_counted(gate, clock, settled_st, false, |ata_status|::OP_WRITE, stats)
         }
     }
+
     machine write_one(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -924,6 +969,7 @@ public machine ata_write_page_counted(
             _ -> blocks? wait_drq(gate, clock, src, idx, settled_st, stats)
         }
     }
+
     machine wait_drq(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -943,6 +989,7 @@ public machine ata_write_page_counted(
             _ -> (w)
         }
     }
+
     machine xfer(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -964,6 +1011,7 @@ public machine ata_write_page_counted(
             DelayStatus::Failed { code } -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine check_xfer(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -983,6 +1031,7 @@ public machine ata_write_page_counted(
             _ -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine copy_page_to_sec(
         sec: @mutable [u8; 512],
         src: @[u8; 4096],
@@ -998,6 +1047,7 @@ public machine ata_write_page_counted(
             _ -> done()
         }
     }
+
     machine step(
         sec: @mutable [u8; 512],
         src: @[u8; 4096],
@@ -1011,6 +1061,7 @@ public machine ata_write_page_counted(
         sec[i] = src[base + i];
         copy_page_to_sec(sec, src, base, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -1048,6 +1099,7 @@ public machine ata_read_sector(
         true -> blocks? xfer(gate, clock, out),
         _ -> (st)
     }
+
     machine xfer(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1064,6 +1116,7 @@ public machine ata_read_sector(
             DelayStatus::Failed { code } -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine check_xfer(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1097,6 +1150,7 @@ public machine ata_write_sector(
         true -> blocks? xfer(gate, clock, src),
         _ -> (st)
     }
+
     machine xfer(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1115,6 +1169,7 @@ public machine ata_write_sector(
             DelayStatus::Failed { code } -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine check_xfer(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1130,6 +1185,7 @@ public machine ata_write_sector(
             _ -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine copy_sec(
         dst: @mutable [u8; 512],
         src: @[u8; 512],
@@ -1144,6 +1200,7 @@ public machine ata_write_sector(
             _ -> done()
         }
     }
+
     machine step(
         dst: @mutable [u8; 512],
         src: @[u8; 512],
@@ -1156,6 +1213,7 @@ public machine ata_write_sector(
         dst[i] = src[i];
         copy_sec(dst, src, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -1176,6 +1234,7 @@ public machine ata_flush_counted(
         true -> blocks? send_flush(gate, clock, stats),
         _ -> (w0)
     }
+
     machine send_flush(
         gate: @|kernel|::Gate,
         clock: u64,
@@ -1193,6 +1252,7 @@ public machine ata_flush_counted(
             DelayStatus::Failed { code } -> (|abi_user|::IO_ERROR)
         }
     }
+
     machine check_send_flush(
         gate: @|kernel|::Gate,
         clock: u64,

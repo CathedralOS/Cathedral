@@ -20,7 +20,7 @@ use common.omg as c;
 //    fails with `NO_MEMORY` purely from the handle/mapping-slot ceiling, and release all 24.
 machine test_region_slot_ceiling(
     gate: @|kernel|::Gate
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -35,7 +35,7 @@ machine test_region_slot_ceiling(
         gate: @|kernel|::Gate,
         initial_resource_budget: |c|::BudgetSnap,
         initial_physical_budget: |c|::PhysSnap
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -44,7 +44,7 @@ machine test_region_slot_ceiling(
         let saturated_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
         // 25th allocation MUST fail with NO_MEMORY even though 8 private pages remain!
         let over_slot: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
-        let rel_ok: bool = blocks? release_loop(gate, @handles, 0u64, allocated, true);
+        let rel_ok: bool8 = blocks? release_loop(gate, @handles, 0u64, allocated, true);
         let final_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
         let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
         allocated == |kmem|::MAX_PRIVATE_REGIONS && saturated_resource_budget.ok && saturated_resource_budget.priv_use == 24u64 && saturated_resource_budget.priv_lim >= 32u64
@@ -83,7 +83,8 @@ machine test_region_slot_ceiling(
         terminates by handle_index -> |nat|::Nat::IncreasingTo(24u64)
     {
         let allocated_handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
-        transition |c|::is_ok(allocated_handle) && allocated_handle != 0u64 {
+        let condition: bool8 = |c|::is_ok(allocated_handle) && allocated_handle != 0u64;
+        transition condition {
             true -> blocks? store_handle_and_continue(gate, handles, handle_index, allocated_handle),
             _ -> (handle_index)
         }
@@ -110,8 +111,8 @@ machine test_region_slot_ceiling(
         handles: @[u64; 24],
         handle_index: u64,
         handle_count: u64,
-        all_releases_succeeded: bool
-    ) -> bool
+        all_releases_succeeded: bool8
+    ) -> bool8
         requires handle_index <= handle_count && handle_count <= 24u64
         reaches none
         blocks?
@@ -128,8 +129,8 @@ machine test_region_slot_ceiling(
         handles: @[u64; 24],
         handle_index: u64,
         handle_count: u64,
-        all_releases_succeeded: bool
-    ) -> bool
+        all_releases_succeeded: bool8
+    ) -> bool8
         requires handle_index < handle_count && handle_count <= 24u64
         reaches none
         blocks?
@@ -147,7 +148,7 @@ machine test_region_slot_ceiling(
 machine test_channel_and_escrow_ceilings(
     gate: @|kernel|::Gate,
     image: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
@@ -160,7 +161,7 @@ machine test_channel_and_escrow_ceilings(
     let ch_st: u64 = |kernel|::Kernel::channel(gate, @mutable pair);
     let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
     let frz: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
-    let ok_setup: bool = ch_st == 0u64 && |c|::is_ok(h) && frz == 0u64;
+    let ok_setup: bool8 = ch_st == 0u64 && |c|::is_ok(h) && frz == 0u64;
     transition ok_setup {
         true -> blocks? probe_escrow(gate, image, pair[0u64], pair[1u64], h, initial_resource_budget, initial_physical_budget),
         _ -> (false)
@@ -174,7 +175,7 @@ machine test_channel_and_escrow_ceilings(
         h: u64,
         initial_resource_budget: |c|::BudgetSnap,
         initial_physical_budget: |c|::PhysSnap
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -192,14 +193,14 @@ machine test_channel_and_escrow_ceilings(
         let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
         let final_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
         let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
-        let escrow_ok: bool = s1 == 0u64 && s2 == |kernel|::WOULD_BLOCK && c0 == 0u64 && c1 == 0u64 && rel == 0u64 && |c|::budget_eq(
+        let escrow_ok: bool8 = s1 == 0u64 && s2 == |kernel|::WOULD_BLOCK && c0 == 0u64 && c1 == 0u64 && rel == 0u64 && |c|::budget_eq(
             initial_resource_budget,
             final_resource_budget
         ) && |c|::phys_eq(initial_physical_budget, final_physical_budget);
         // 2b. Induced IPC handle-table ceiling (MAX_DYNAMIC_HANDLES = 48 -> 24 local pairs)
         //     + channel_limit reservation ceiling + admission PT frame reservation check.
-        let chan_ok: bool = test_channel_limit(gate, image, initial_resource_budget);
-        let pt_ok: bool = test_pt_admission_charge(gate, image, initial_physical_budget);
+        let chan_ok: bool8 = test_channel_limit(gate, image, initial_resource_budget);
+        let pt_ok: bool8 = test_pt_admission_charge(gate, image, initial_physical_budget);
         escrow_ok && chan_ok && pt_ok
     }
 
@@ -213,7 +214,7 @@ machine test_channel_and_escrow_ceilings(
         gate: @|kernel|::Gate,
         image: u64,
         initial_resource_budget: |c|::BudgetSnap
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let spare: u64 = match initial_resource_budget.chan_lim >= initial_resource_budget.chan_use {
@@ -234,7 +235,7 @@ machine test_channel_and_escrow_ceilings(
     machine fill_channels(
         gate: @|kernel|::Gate,
         cap: u64
-    ) -> bool
+    ) -> bool8
         requires cap >= 1u64 && cap <= 24u64
         reaches none
     {
@@ -243,7 +244,7 @@ machine test_channel_and_escrow_ceilings(
         let created: u64 = open_loop(gate, @mutable txs, @mutable rxs, 0u64, cap);
         mutable extra: [u64; 8];
         let over: u64 = |kernel|::Kernel::channel(gate, @mutable extra);
-        let closed_ok: bool = close_loop(gate, @txs, @rxs, 0u64, created, true);
+        let closed_ok: bool8 = close_loop(gate, @txs, @rxs, 0u64, created, true);
         created == cap && over == |kernel|::NO_MEMORY && closed_ok
     }
 
@@ -310,8 +311,8 @@ machine test_channel_and_escrow_ceilings(
         receive_handles: @[u64; 64],
         channel_index: u64,
         channel_count: u64,
-        all_channels_closed: bool
-    ) -> bool
+        all_channels_closed: bool8
+    ) -> bool8
         requires channel_index <= channel_count && channel_count <= 64u64
         reaches none
         terminates by channel_index -> |nat|::Nat::IncreasingTo(channel_count)
@@ -328,8 +329,8 @@ machine test_channel_and_escrow_ceilings(
         receive_handles: @[u64; 64],
         channel_index: u64,
         channel_count: u64,
-        all_channels_closed: bool
-    ) -> bool
+        all_channels_closed: bool8
+    ) -> bool8
         requires channel_index < channel_count && channel_count <= 64u64
         reaches none
         terminates by channel_index -> |nat|::Nat::IncreasingTo(channel_count)
@@ -354,12 +355,13 @@ machine test_channel_and_escrow_ceilings(
         gate: @|kernel|::Gate,
         image: u64,
         initial_physical_budget: |c|::PhysSnap
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let grant_frames: u64 = |kernel|::ADMISSION_ALLOWANCE_FRAMES;
         let l: u64 = |task|::reserve(gate, image, 2u64, 2u64, 2u64, 0u64, 256u64, grant_frames);
-        transition |c|::is_ok(l) {
+        let condition: bool8 = |c|::is_ok(l);
+        transition condition {
             true -> verify_and_release(gate, l, initial_physical_budget, grant_frames),
             _ -> (false)
         }
@@ -370,7 +372,7 @@ machine test_channel_and_escrow_ceilings(
         l: u64,
         initial_physical_budget: |c|::PhysSnap,
         grant_frames: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let intermediate_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
@@ -384,11 +386,11 @@ machine test_channel_and_escrow_ceilings(
 public machine run_phase5(
     gate: @|kernel|::Gate,
     image: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
-    let slot_ok: bool = blocks? test_region_slot_ceiling(gate);
-    let ch_esc_ok: bool = blocks? test_channel_and_escrow_ceilings(gate, image);
+    let slot_ok: bool8 = blocks? test_region_slot_ceiling(gate);
+    let ch_esc_ok: bool8 = blocks? test_channel_and_escrow_ceilings(gate, image);
     slot_ok && ch_esc_ok
 }

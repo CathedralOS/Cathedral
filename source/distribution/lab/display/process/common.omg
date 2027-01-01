@@ -29,7 +29,7 @@ public data DisplayReply [copy] {
 
 public machine is_ok(
     value: u64
-) -> bool
+) -> bool8
     reaches none
 {
     value < |kernel|::ERROR_BASE
@@ -38,7 +38,7 @@ public machine is_ok(
 public machine write_marker(
     gate: @|kernel|::Gate,
     text: @[u8]
-) -> bool
+) -> bool8
     reaches none
 {
     let text_byte_count: u64 = text.length;
@@ -51,7 +51,7 @@ public machine write_marker(
         gate: @|kernel|::Gate,
         text: @[u8],
         text_byte_count: u64
-    ) -> bool
+    ) -> bool8
         requires text_byte_count <= 256u64 && text_byte_count == text.length
         reaches none
     {
@@ -103,17 +103,18 @@ public machine connect_pair(
     sender: u64,
     receiver: u64,
     ticks: u64
-) -> bool
+) -> bool8
     requires ticks <= 0x7FFF_FFFF_FFFF_FFFFu64
     reaches none
     blocks?
     terminates?
 {
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: bool8 = match tick {
         |time|::Tick::Read { value } -> blocks? do_connect(gate, peer, sender, receiver, |time|::after(value, ticks)),
         |time|::Tick::Failed { code } -> (false)
-    }
+    };
+    outcome
 
     machine do_connect(
         gate: @|kernel|::Gate,
@@ -121,7 +122,7 @@ public machine connect_pair(
         sender: u64,
         receiver: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -135,12 +136,13 @@ public machine open_control_server(
     gate: @|kernel|::Gate,
     clock: u64,
     srv: @mutable |server|::Server
-) -> bool
+) -> bool8
     reaches none
 {
     let receiver: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let sender: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition is_ok(receiver) && is_ok(sender) {
+    let condition: bool8 = is_ok(receiver) && is_ok(sender);
+    transition condition {
         true -> start(gate, clock, srv, sender, receiver),
         _ -> (false)
     }
@@ -151,14 +153,15 @@ public machine open_control_server(
         srv: @mutable |server|::Server,
         sender: u64,
         receiver: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
+        let outcome: bool8 = match tick {
             |time|::Tick::Read { value } -> begin_srv(srv, sender, receiver, |time|::after(value, 300u64)),
             |time|::Tick::Failed { code } -> (false)
-        }
+        };
+        outcome
     }
 
     machine begin_srv(
@@ -166,7 +169,7 @@ public machine open_control_server(
         sender: u64,
         receiver: u64,
         deadline: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         |server|::begin(srv, sender, receiver, deadline, false) == 0u64
@@ -257,7 +260,8 @@ public machine next_request(
         |waiting|::reset(@mutable set, |time|::after(now, 100u64));
         |server|::watch(srv, @mutable set);
         let w: u64 = blocks? |waiting|::wait(gate, @set);
-        transition is_ok(w) || w == |kernel|::TIMED_OUT || w == |kernel|::PEER_CLOSED {
+        let condition: bool8 = is_ok(w) || w == |kernel|::TIMED_OUT || w == |kernel|::PEER_CLOSED;
+        transition condition {
             true -> blocks? next_request(gate, clock, srv),
             _ -> blocks? fail_wait(gate, srv, w)
         }

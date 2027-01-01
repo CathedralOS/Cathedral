@@ -62,6 +62,7 @@ public machine register_mask(
         RegisterKind::Xcr0 -> (|x86_registers|::XCR0_FLAGS_KNOWN_BITS)
     }
 }
+
 // Supplied unknown bits are retained, as with Rust from_bits_retain.
 // For XCR0 this is composition only; xcr0_plan separately checks pinned rules.
 public machine register_merge(
@@ -72,6 +73,7 @@ public machine register_merge(
     let known: u64 = register_mask(kind);
     (old & ~known) | supplied
 }
+
 public machine xcr0_plan(
     old: u64,
     supplied: u64
@@ -82,11 +84,11 @@ public machine xcr0_plan(
     let mpx: u64 = |x86_registers|::XCR0_FLAGS_BNDREG.raw | |x86_registers|::XCR0_FLAGS_BNDCSR.raw;
     let avx512: u64 = |x86_registers|::XCR0_FLAGS_OPMASK.raw | |x86_registers|::XCR0_FLAGS_ZMM_HI256.raw | |x86_registers|::XCR0_FLAGS_HI16_ZMM.raw;
     let bits: u64 = register_merge(RegisterKind::Xcr0, old, supplied);
-    let missing_x87: bool = (supplied & x87) == 0;
-    let missing_sse: bool = (supplied & avx) != 0 && (supplied & sse) == 0;
-    let partial_mpx: bool = (supplied & mpx) != 0 && (supplied & mpx) != mpx;
-    let missing_avx: bool = (supplied & avx512) != 0 && (supplied & avx) == 0;
-    let partial_avx512: bool = (supplied & avx512) != 0 && (supplied & avx512) != avx512;
+    let missing_x87: bool8 = (supplied & x87) == 0;
+    let missing_sse: bool8 = (supplied & avx) != 0 && (supplied & sse) == 0;
+    let partial_mpx: bool8 = (supplied & mpx) != 0 && (supplied & mpx) != mpx;
+    let missing_avx: bool8 = (supplied & avx512) != 0 && (supplied & avx) == 0;
+    let partial_avx512: bool8 = (supplied & avx512) != 0 && (supplied & avx512) != avx512;
     transition {
         missing_x87 -> (Xcr0Plan::MissingX87),
         missing_sse -> (Xcr0Plan::AvxRequiresSse),
@@ -96,6 +98,7 @@ public machine xcr0_plan(
         _ -> (Xcr0Plan::Value { bits: bits })
     }
 }
+
 public machine cr3_observed(
     raw: u64
 ) -> Cr3Observation {
@@ -104,31 +107,35 @@ public machine cr3_observed(
         low: (raw & 4095) as u16
     }
 }
+
 public machine cr3_observed_flags(
     raw: u64
 ) -> |x86_registers|::Cr3Flags {
     |x86_registers|::Cr3Flags { raw: raw & |x86_registers|::CR3_FLAGS_KNOWN_BITS }
 }
+
 public machine cr3_observed_pcid(
     raw: u64
 ) -> |x86_tlb_operands|::Pcid {
     |x86_tlb_operands|::Pcid { value: (raw & 4095) as u16 }
 }
+
 // Raw val is the complete u16: bits12..15 may OR into the frame address.
 public machine cr3_raw_operand(
     frame: u64,
     val: u16,
-    no_flush: bool
+    no_flush: bool8
 ) -> |addresses|::NumberResult {
-    let valid: bool = |pages|::start_valid(frame, 4096, true);
+    let valid: bool8 = |pages|::start_valid(frame, 4096, true);
     transition valid {
         true -> compose(frame, val, no_flush),
         _ -> (|addresses|::NumberResult::Rejected)
     }
+
     machine compose(
         frame: u64,
         val: u16,
-        no_flush: bool
+        no_flush: bool8
     ) -> |addresses|::NumberResult {
         let bits: u64 = frame | (val as u64);
         transition no_flush {
@@ -137,30 +144,34 @@ public machine cr3_raw_operand(
         }
     }
 }
+
 public machine cr3_flags_operand(
     frame: u64,
     flags: |x86_registers|::Cr3Flags
 ) -> |addresses|::NumberResult {
     cr3_raw_operand(frame, (flags.raw & 65535) as u16, false)
 }
+
 public machine cr3_pcid_operand(
     frame: u64,
     pcid: |x86_tlb_operands|::Pcid,
-    no_flush: bool
+    no_flush: bool8
 ) -> |addresses|::NumberResult {
     cr3_raw_operand(frame, pcid.value, no_flush)
 }
+
 // The pin casts to u8 first: observed257 denotes priority1; it is not rejected.
 public machine cr8_observed(
     raw: u64
 ) -> ObservedPriority {
     let value: u8 = (raw & 255) as u8;
-    let valid: bool = |registers|::priority_class_valid(value);
+    let valid: bool8 = |registers|::priority_class_valid(value);
     transition valid {
         true -> (ObservedPriority::Class { value: |x86_registers|::PriorityClass { raw: value } }),
         _ -> (ObservedPriority::None)
     }
 }
+
 public machine cr8_operand(
     priority: ObservedPriority
 ) -> |addresses|::NumberResult {
@@ -168,16 +179,18 @@ public machine cr8_operand(
         ObservedPriority::None -> (|addresses|::NumberResult::Value { value: 0 }),
         ObservedPriority::Class { value } -> checked(value.raw)
     }
+
     machine checked(
         value: u8
     ) -> |addresses|::NumberResult {
-        let valid: bool = |registers|::priority_class_valid(value);
+        let valid: bool8 = |registers|::priority_class_valid(value);
         transition valid {
             true -> (|addresses|::NumberResult::Value { value: value as u64 }),
             _ -> (|addresses|::NumberResult::Rejected)
         }
     }
 }
+
 // Checked deviation: never wrap overflowing u16 selector additions.
 public machine star_expand(
     raw: u64
@@ -188,10 +201,11 @@ public machine star_expand(
         true -> selectors(sysret, syscall),
         _ -> (StarExpansion::Overflow)
     }
-    machine
-        selectors(sysret: u16, syscall: u16)
-        -> StarExpansion
-    {
+
+    machine selectors(
+        sysret: u16,
+        syscall: u16
+    ) -> StarExpansion {
         StarExpansion::Value {
             selectors: StarSelectors {
                 cs_sysret: |x86_registers|::SegmentSelector { raw: (((sysret as u32) + 16) & 65535) as u16 },
@@ -202,26 +216,29 @@ public machine star_expand(
         }
     }
 }
+
 public machine cet_observed(
     raw: u64
 ) -> CetObservation {
     let bitmap: u64 = raw & ~4095;
-    let valid: bool = |addresses|::virtual_valid(bitmap);
+    let valid: bool8 = |addresses|::virtual_valid(bitmap);
     transition valid {
         true -> (CetObservation::Value { flags: |x86_registers|::CetFlags { raw: raw & |x86_registers|::CET_FLAGS_KNOWN_BITS }, bitmap: bitmap }),
         _ -> (CetObservation::InvalidAddress)
     }
 }
+
 public machine cet_operand(
     bitmap: u64,
     flags: |x86_registers|::CetFlags
 ) -> |addresses|::NumberResult {
-    let valid: bool = |pages|::start_valid(bitmap, 4096, false);
+    let valid: bool8 = |pages|::start_valid(bitmap, 4096, false);
     transition valid {
         true -> (|addresses|::NumberResult::Value { value: bitmap | flags.raw }),
         _ -> (|addresses|::NumberResult::Rejected)
     }
 }
+
 // Default physical52 profile only. raw_flags deliberately retains every bit.
 public machine apic_observed(
     raw: u64
@@ -232,16 +249,18 @@ public machine apic_observed(
         flags: |x86_registers|::ApicBaseFlags { raw: raw & |x86_registers|::APIC_BASE_FLAGS_KNOWN_BITS }
     }
 }
+
 public machine apic_raw_operand(
     frame: u64,
     flags: u64
 ) -> |addresses|::NumberResult {
-    let valid: bool = |pages|::start_valid(frame, 4096, true);
+    let valid: bool8 = |pages|::start_valid(frame, 4096, true);
     transition valid {
         true -> (|addresses|::NumberResult::Value { value: frame | flags }),
         _ -> (|addresses|::NumberResult::Rejected)
     }
 }
+
 // Pinned behavior retains old address bits too; this is OR, not replacement.
 public machine apic_preserving_operand(
     old: u64,

@@ -29,6 +29,7 @@ public machine step(
         _ -> blocks? idle_step(gate, context)
     }
 }
+
 machine idle_step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -38,12 +39,14 @@ machine idle_step(
     terminates?
 {
     blocks? prune_handles(gate, context, 0u64);
-    transition {
+    let outcome: u64 = match {
         context.has_parent && |geometry|::valid_grant(context.world.parent) -> blocks? forwarding(gate, context, 0u64),
         context.has_parent -> (0u64),
         context.has_scene -> apply_style(context),
         _ -> (0u64)
-    }
+    };
+    outcome
+
     machine apply_style(
         context: @mutable |shared_state|::State
     ) -> u64 {
@@ -53,6 +56,7 @@ machine idle_step(
             |cursor|::Found::Nothing -> styling(context, |main|::CURSOR_DEFAULT)
         }
     }
+
     machine apply_observed(
         context: @mutable |shared_state|::State,
         seen: |cursor|::Cursor
@@ -62,6 +66,7 @@ machine idle_step(
             _ -> styling(context, seen.mode)
         }
     }
+
     machine apply_asset(
         context: @mutable |shared_state|::State,
         seen: |cursor|::Cursor
@@ -75,6 +80,7 @@ machine idle_step(
         }
     }
 }
+
 // Release any retained cursor asset handle whose stream is no longer in ASSET_CURSOR state.
 machine prune_handles(
     gate: @|kernel|::Gate,
@@ -90,6 +96,7 @@ machine prune_handles(
         true -> blocks? prune_slot(gate, context, slot, 0u64),
         _ -> done()
     }
+
     machine prune_slot(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -106,6 +113,7 @@ machine prune_handles(
             _ -> blocks? prune_handles(gate, context, slot + 1u64)
         }
     }
+
     machine prune_one(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -123,6 +131,7 @@ machine prune_handles(
             _ -> blocks? prune_slot(gate, context, slot, queue + 1u64)
         }
     }
+
     machine drop_one(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -139,9 +148,11 @@ machine prune_handles(
         blocks? |present_retention|::release(gate, handle);
         blocks? prune_slot(gate, context, slot, queue + 1u64)
     }
+
     machine done() {
     }
 }
+
 machine forwarding(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -156,6 +167,7 @@ machine forwarding(
         true -> blocks? stream(gate, context, index),
         _ -> (0u64)
     }
+
     machine stream(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -172,6 +184,7 @@ machine forwarding(
             |cursor|::Found::Nothing -> blocks? forgotten(gate, context, index)
         }
     }
+
     machine observed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -203,6 +216,7 @@ machine forwarding(
             _ -> blocks? forgotten(gate, context, index)
         }
     }
+
     machine forgotten(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -217,6 +231,7 @@ machine forwarding(
         context.cursors[index] = empty;
         blocks? forwarding(gate, context, index + 1u64)
     }
+
     machine binding(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -229,11 +244,13 @@ machine forwarding(
         blocks?
         terminates?
     {
-        transition same(context.cursors[index], wanted) {
+        let condition: bool8 = same(context.cursors[index], wanted);
+        transition condition {
             true -> blocks? forwarding(gate, context, index + 1u64),
             _ -> blocks? sending(gate, context, index, seen, wanted)
         }
     }
+
     // A view or channel can retire before the parent hears of it: DENIED is
     // accepted and the next binding asks afresh; any other refusal is tried
     // again on a later turn. Custom assets forward the sealed handle directly
@@ -255,6 +272,7 @@ machine forwarding(
             _ -> blocks? sending_mode(gate, context, index, wanted, wanted.mode)
         }
     }
+
     machine sending_asset(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -273,6 +291,7 @@ machine forwarding(
             _ -> blocks? sending_mode(gate, context, index, wanted, |main|::CURSOR_DEFAULT)
         }
     }
+
     machine send_with_handle(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -301,6 +320,7 @@ machine forwarding(
             _ -> blocks? forwarding(gate, context, index + 1u64)
         }
     }
+
     machine sending_mode(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -324,6 +344,7 @@ machine forwarding(
             _ -> blocks? forwarding(gate, context, index + 1u64)
         }
     }
+
     machine accepted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -339,12 +360,14 @@ machine forwarding(
         blocks? forwarding(gate, context, index + 1u64)
     }
 }
+
 machine same(
     sent: |shared_state|::Sent,
     wanted: |shared_state|::Sent
-) -> bool {
+) -> bool8 {
     sent.live && sent.epoch == wanted.epoch && sent.cycle == wanted.cycle && sent.channel == wanted.channel && sent.mode == wanted.mode && sent.generation == wanted.generation
 }
+
 // The physical pointer's resolved cursor: the first local stream on the source's
 // pointer channel, or Nothing when no stream is active.
 machine physical(
@@ -354,10 +377,12 @@ machine physical(
     requires index <= 4u64
     terminates by index -> |nat|::Nat::IncreasingTo(4u64)
 {
-    transition index < 4u64 {
+    let outcome: |cursor|::Found = match index < 4u64 {
         true -> examined(context, index, |cursor|::cursor(@context.world, index)),
         _ -> (|cursor|::Found::Nothing)
-    }
+    };
+    outcome
+
     machine examined(
         context: @|shared_state|::State,
         index: u64,
@@ -371,6 +396,7 @@ machine physical(
             |cursor|::Found::Nothing -> physical(context, index + 1u64)
         }
     }
+
     machine chosen(
         context: @|shared_state|::State,
         index: u64,
@@ -385,6 +411,7 @@ machine physical(
         }
     }
 }
+
 machine styling(
     context: @mutable |shared_state|::State,
     mode: u64
@@ -393,6 +420,7 @@ machine styling(
         true -> (0u64),
         _ -> restyled(context, mode)
     }
+
     machine restyled(
         context: @mutable |shared_state|::State,
         mode: u64
@@ -401,6 +429,7 @@ machine styling(
         0u64
     }
 }
+
 machine styling_asset(
     context: @mutable |shared_state|::State,
     seen: |cursor|::Cursor,
@@ -410,6 +439,7 @@ machine styling_asset(
         true -> (0u64),
         _ -> restyled(context, seen, handle)
     }
+
     machine restyled(
         context: @mutable |shared_state|::State,
         seen: |cursor|::Cursor,

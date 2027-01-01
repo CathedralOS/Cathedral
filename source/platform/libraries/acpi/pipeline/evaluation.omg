@@ -16,6 +16,7 @@ public data Evaluation [copy] {
     case Object(object_id: u64);
     case Method(result: |engine|::ExecutionResult);
 }
+
 // Only an absent leaf of an existing scope becomes MissingObject. A failed
 // ancestor lookup and an error inside a called method retain their origin.
 public machine evaluate(
@@ -32,6 +33,7 @@ public machine evaluate(
         _ -> result
     }
 }
+
 public machine evaluate_if_present(
     state: @mutable |program|::Program,
     path: |model|::Path,
@@ -56,19 +58,21 @@ machine evaluate_selected(
     snapshot: @[u8],
     range: |tables|::MemoryRange
 ) -> Evaluation {
-    transition {
+    let dispatch_result: Evaluation = match {
         !state.loaded || (state.initialized_for_width && state.initial_size != size) ->
             Evaluation::LookupFailure { reason: |model|::Outcome::InvalidState, path: path },
         state.length > 1024 || count > 7 || budget > 1024 -> Evaluation::LookupFailure { reason: |model|::Outcome::Capacity, path: path },
         _ -> {
             let parent: |namespace|::ContainingLevel = |namespace|::containing_level(@state.store.space, path);
-            transition parent.outcome {
+            match parent.outcome {
                 |model|::Outcome::Success -> resolve_object(state, path, arguments, count, size, budget, snapshot, range),
                 _ -> Evaluation::LookupFailure { reason: parent.outcome, path: parent.path }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine resolve_object(
     state: @mutable |program|::Program,
     path: |model|::Path,
@@ -81,7 +85,7 @@ machine resolve_object(
 ) -> Evaluation {
     let found: |model|::Lookup = |namespace|::locate_in(@state.store.space, path);
     let id: u64 = found.object;
-    transition {
+    let dispatch_result: Evaluation = match {
         found.outcome == |model|::Outcome::MissingLevel -> Evaluation::Absent,
         found.outcome != |model|::Outcome::Success -> Evaluation::LookupFailure { reason: found.outcome, path: path },
         found.index >= 32 || found.index >= state.store.space.count -> Evaluation::LookupFailure { reason: |model|::Outcome::InvalidState, path: path },
@@ -89,7 +93,7 @@ machine resolve_object(
         id >= state.store.space.object_count || id >= 64 -> Evaluation::LookupFailure { reason: |model|::Outcome::InvalidState, path: path },
         _ -> {
             let value: |model|::Value = state.store.space.objects[id].value;
-            transition value {
+            match value {
                 |model|::Value::Method { flags, body } -> {
                     let executed: |engine|::ExecutionResult = |program|::run_selected(state, path, arguments, count, size, budget, 64, 16384, snapshot, range);
                     Evaluation::Method { result: executed }
@@ -103,5 +107,6 @@ machine resolve_object(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }

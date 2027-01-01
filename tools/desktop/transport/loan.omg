@@ -25,15 +25,17 @@ public machine prepare(
     task: u64,
     bytes: @mutable [u8],
     length: u64
-) -> bool {
-    transition length > 0 && length <= bytes.length && bytes.length <= 4096 {
+) -> bool8 {
+    let outcome: bool8 = match length > 0 && length <= bytes.length && bytes.length <= 4096 {
         true ->
             match |page_objects|::regions_allocate(r, task, 1) {
                 |regions|::RegionIndexOutcome::Ok { index } -> fill(r, page, task, bytes, length, index),
                 _ -> false
             },
         false -> (false)
-    }
+    };
+    outcome
+
     machine fill(
         r: @mutable |regions|::Regions,
         page: @mutable Page,
@@ -41,22 +43,24 @@ public machine prepare(
         bytes: @mutable [u8],
         length: u64,
         allocated: u64
-    ) -> bool {
-        transition allocated < |regions|::MAX_REGIONS {
+    ) -> bool8 {
+        let outcome: bool8 = match allocated < |regions|::MAX_REGIONS {
             true -> {
                 page.owner = task;
                 page.handle = |page_objects|::regions_handle(r, task, allocated);
                 page.object = allocated;
                 page.length = length;
                 stage(page, bytes, 0);
-                transition |readers|::regions_freeze(r, task, page.handle) {
+                match |readers|::regions_freeze(r, task, page.handle) {
                     |regions|::RegionIndexOutcome::Ok { index } -> (page.object == index),
                     _ -> (false)
                 }
             },
             false -> (false)
-        }
+        };
+        outcome
     }
+
     machine stage(
         page: @mutable Page,
         bytes: @mutable [u8],
@@ -64,7 +68,7 @@ public machine prepare(
     )
         terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
     {
-        transition i < 4096 && i < bytes.length {
+        match i < 4096 && i < bytes.length {
             true -> {
                 match i < page.length {
                     true -> {
@@ -73,12 +77,12 @@ public machine prepare(
                     false -> {}
                 };
                 bytes[i] = 0;
-                transition {
+                match {
                     _ -> stage(page, bytes, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -88,33 +92,37 @@ public machine consume(
     task: u64,
     handle: u64,
     bytes: @mutable [u8]
-) -> bool {
-    transition |page_objects|::regions_access(r, task, handle) {
+) -> bool8 {
+    let outcome: bool8 = match |page_objects|::regions_access(r, task, handle) {
         |regions|::RegionIndexOutcome::Ok { index } ->
             match index == page.object && task != page.owner && handle != 0 && page.length <= bytes.length && bytes.length <= 4096 {
                 true -> read(r, page, task, handle, bytes),
                 false -> false
             },
         _ -> (false)
-    }
+    };
+    outcome
+
     machine read(
         r: @mutable |regions|::Regions,
         page: @Page,
         task: u64,
         handle: u64,
         bytes: @mutable [u8]
-    ) -> bool {
-        transition |regions|::regions_read_slot(r, task, handle) {
+    ) -> bool8 {
+        let outcome: bool8 = match |regions|::regions_read_slot(r, task, handle) {
             |regions|::RegionIndexOutcome::Ok { index } -> {
                 copy_bytes(page, bytes, 0);
-                transition |readers|::regions_drop_read(r, index) {
+                match |readers|::regions_drop_read(r, index) {
                     |regions|::DropReadOutcome::Some { object } -> (object == page.object),
                     _ -> (false)
                 }
             },
             _ -> (false)
-        }
+        };
+        outcome
     }
+
     machine copy_bytes(
         page: @Page,
         bytes: @mutable [u8],
@@ -122,28 +130,29 @@ public machine consume(
     )
         terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
     {
-        transition i < 4096 && i < bytes.length {
+        match i < 4096 && i < bytes.length {
             true -> {
                 bytes[i] = page.bytes[i];
-                transition {
+                match {
                     _ -> copy_bytes(page, bytes, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
 public machine release(
     r: @mutable |regions|::Regions,
     page: @Page
-) -> bool {
-    transition |page_objects|::regions_release(r, page.owner, page.handle) {
+) -> bool8 {
+    let outcome: bool8 = match |page_objects|::regions_release(r, page.owner, page.handle) {
         |regions|::RegionIndexOutcome::Ok { index } ->
             match index == page.object && index < |regions|::MAX_REGIONS {
                 true -> !|regions|::region_live(r.entries[index]),
                 false -> false
             },
         _ -> (false)
-    }
+    };
+    outcome
 }

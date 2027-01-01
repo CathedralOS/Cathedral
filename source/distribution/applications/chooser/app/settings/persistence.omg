@@ -9,6 +9,7 @@ use transport.omg;
 use session/session.omg;
 use settings/settings.omg;
 use {matrix_service}/children/configuration/encoding.omg;
+
 public machine load_settings(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
@@ -16,14 +17,17 @@ public machine load_settings(
     s.phase = |local_state|::Phase::SettingBound;
     |operations|::Command::BindStorage
 }
+
 public machine setting_bound(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
-    transition |transport|::failed(p) {
+    let condition: bool8 = |transport|::failed(p);
+    transition condition {
         true -> load_error(s, p),
         _ -> lookup(s, p)
     }
+
     machine lookup(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -36,14 +40,17 @@ public machine setting_bound(
         op
     }
 }
+
 public machine looked(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
-    transition |transport|::failed(p) {
+    let condition: bool8 = |transport|::failed(p);
+    transition condition {
         true -> load_error(s, p),
         _ -> head_request(s, p)
     }
+
     machine head_request(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -53,14 +60,17 @@ public machine looked(
         |transport|::storage(s, p, |local_state|::Phase::Head, |main|::STORE_HEAD, object, 0u64, 0u64, 0u64)
     }
 }
+
 public machine head(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
-    transition |transport|::failed(p) || p.frame[3] != 104u64 {
+    let condition: bool8 = |transport|::failed(p) || p.frame[3] != 104u64;
+    transition condition {
         true -> load_error(s, p),
         _ -> begin(s, p)
     }
+
     machine begin(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -70,6 +80,7 @@ public machine head(
         read_request(s, p)
     }
 }
+
 machine read_request(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
@@ -80,6 +91,7 @@ machine read_request(
     let length: u64 = read_length(at);
     |transport|::storage(s, p, |local_state|::Phase::Read, |main|::STORE_READ, object, revision, at, length)
 }
+
 machine read_length(
     at: u64
 ) -> u64 {
@@ -88,14 +100,17 @@ machine read_length(
         _ -> (32u64)
     }
 }
+
 public machine read_reply(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
-    transition |transport|::failed(p) || p.frame[2] != s.reading_revision || p.frame[3] != 104u64 {
+    let condition: bool8 = |transport|::failed(p) || p.frame[2] != s.reading_revision || p.frame[3] != 104u64;
+    transition condition {
         true -> load_error(s, p),
         _ -> copy(s, p, 0u64)
     }
+
     machine copy(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -103,11 +118,13 @@ public machine read_reply(
     ) -> |operations|::Command
         terminates by i -> |nat|::Nat::IncreasingTo(32u64)
     {
-        transition i < read_length(s.read_at) && i < 32u64 && s.read_at < 104u64 {
+        let condition: bool8 = i < read_length(s.read_at) && i < 32u64 && s.read_at < 104u64;
+        transition condition {
             true -> byte(s, p, i),
             _ -> next(s, p)
         }
     }
+
     machine byte(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -122,6 +139,7 @@ public machine read_reply(
             _ -> load_error(s, p)
         }
     }
+
     machine put(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -136,6 +154,7 @@ public machine read_reply(
             _ -> copy(s, p, i + 1u64)
         }
     }
+
     machine next(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -146,16 +165,19 @@ public machine read_reply(
             _ -> validate(s, p)
         }
     }
+
     machine validate(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
     ) -> |operations|::Command {
-        transition |encoding|::valid(@s.reading) {
+        let condition: bool8 = |encoding|::valid(@s.reading);
+        transition condition {
             true -> loaded(s, p),
             _ -> load_error(s, p)
         }
     }
 }
+
 machine loaded(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
@@ -164,6 +186,7 @@ machine loaded(
         true -> reconcile(s, p),
         _ -> opened(s, p)
     }
+
     machine opened(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -180,6 +203,7 @@ machine loaded(
         s.dirty = true;
         |session|::cycle(s, p)
     }
+
     machine reconcile(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -189,15 +213,18 @@ machine loaded(
             _ -> desired(s, p)
         }
     }
+
     machine desired(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
     ) -> |operations|::Command {
-        transition |encoding|::equal(@s.reading, @s.draft) {
+        let condition: bool8 = |encoding|::equal(@s.reading, @s.draft);
+        transition condition {
             true -> confirmed(s, p),
             _ -> baseline(s, p)
         }
     }
+
     machine confirmed(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -207,15 +234,18 @@ machine loaded(
         s.uncertain = false;
         apply_settings(s, p)
     }
+
     machine baseline(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
     ) -> |operations|::Command {
-        transition s.reading_revision != s.config_revision || !|encoding|::equal(@s.reading, @s.saved) {
+        let condition: bool8 = s.reading_revision != s.config_revision || !|encoding|::equal(@s.reading, @s.saved);
+        transition condition {
             true -> conflict(s, p),
             _ -> publish(s, p)
         }
     }
+
     machine publish(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -228,6 +258,7 @@ machine loaded(
             _ -> bytes(s, p, 0u64)
         }
     }
+
     machine bytes(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -240,6 +271,7 @@ machine loaded(
             _ -> send(s, p)
         }
     }
+
     machine byte(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange,
@@ -253,6 +285,7 @@ machine loaded(
             _ -> bytes(s, p, i + 1u64)
         }
     }
+
     machine send(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -260,6 +293,7 @@ machine loaded(
         p.payload_bytes = 104u64;
         |operations|::Command::Storage
     }
+
     machine conflict(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -269,14 +303,17 @@ machine loaded(
         |session|::cycle(s, p)
     }
 }
+
 public machine save_settings(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
-    transition |settings|::settings_dirty(s) {
+    let condition: bool8 = |settings|::settings_dirty(s);
+    transition condition {
         true -> reconcile(s, p),
         _ -> apply_settings(s, p)
     }
+
     machine reconcile(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -285,14 +322,17 @@ public machine save_settings(
         load_settings(s, p)
     }
 }
+
 public machine saved_reply(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
-    transition |transport|::failed(p) {
+    let condition: bool8 = |transport|::failed(p);
+    transition condition {
         true -> load_error(s, p),
         _ -> confirmed(s, p)
     }
+
     machine confirmed(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -303,6 +343,7 @@ public machine saved_reply(
         apply_settings(s, p)
     }
 }
+
 machine apply_settings(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
@@ -313,6 +354,7 @@ machine apply_settings(
     let gap: u64 = |encoding|::word(@s.draft, 80u64);
     |transport|::interaction(s, p, |local_state|::Phase::Applied, 16u64, epoch, margin, height, gap, 0u64, 0u64, 0u64)
 }
+
 public machine applied(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
@@ -324,6 +366,7 @@ public machine applied(
     s.dirty = true;
     |session|::cycle(s, p)
 }
+
 machine load_error(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
@@ -333,6 +376,7 @@ machine load_error(
         true -> save_failed(s, p),
         _ -> open_failed(s, p)
     }
+
     machine save_failed(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
@@ -340,6 +384,7 @@ machine load_error(
         s.setting_status = 19u64;
         |session|::cycle(s, p)
     }
+
     machine open_failed(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange

@@ -59,11 +59,13 @@ public machine step(
     // A new child accepts owner control, then connects to its supplied broker.
     // Keep serving those handshakes before the next realm command can wait on
     // upstream storage or background loading. No deadline is restarted here.
-    transition context.stopping.active || context.presentation_work.active || context.owner_launch.phase != 0u64 || |child_controls|::starting(context) {
+    let condition: bool8 = context.stopping.active || context.presentation_work.active || context.owner_launch.phase != 0u64 || |child_controls|::starting(context);
+    transition condition {
         true -> (0u64),
         _ -> blocks? idle_step(gate, context, now)
     }
 }
+
 machine idle_step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -73,15 +75,17 @@ machine idle_step(
     blocks?
     terminates?
 {
-    let pending: bool = context.startup.picker_pending || context.startup.background_pending;
-    let unhosted: bool = context.has_parent && !context.hosted && |geometry|::valid_grant(context.world.parent);
-    transition {
+    let pending: bool8 = context.startup.picker_pending || context.startup.background_pending;
+    let unhosted: bool8 = context.has_parent && !context.hosted && |geometry|::valid_grant(context.world.parent);
+    let outcome: u64 = match {
         |bounds|::frame_count(context.frame_count) != 0u64 -> blocks? advance(gate, context, now),
         context.configure_queued -> blocks? queued(gate, context),
         unhosted -> blocks? discovering(gate, context, now),
         pending -> (recovering(context)),
         _ -> (0u64)
-    }
+    };
+    outcome
+
     machine discovering(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -91,12 +95,13 @@ machine idle_step(
         blocks?
         terminates?
     {
-        let started: bool = push(context, DISCOVERY);
+        let started: bool8 = push(context, DISCOVERY);
         transition started {
             true -> blocks? drain_discovery(gate, context, now, 0u64),
             _ -> (0u64)
         }
     }
+
     machine drain_discovery(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -114,6 +119,7 @@ machine idle_step(
             _ -> (0u64)
         }
     }
+
     machine step_discovery(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -131,12 +137,14 @@ machine idle_step(
             _ -> (status)
         }
     }
+
     machine recovering(
         context: @mutable |shared_state|::State
     ) -> u64 {
-        let started: bool = push(context, DISCOVERY);
+        let started: bool8 = push(context, DISCOVERY);
         0u64
     }
+
     machine queued(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -149,6 +157,7 @@ machine idle_step(
         blocks? owned(gate, context)
     }
 }
+
 // The owner's CONFIGURE: its reply waits with its job over later turns, and
 // behind jobs already running it waits for them first.
 public machine configure(
@@ -160,10 +169,12 @@ public machine configure(
     terminates?
 {
     context.configure_ticket = |server_main|::ticket(@context.owner);
-    transition |bounds|::frame_count(context.frame_count) != 0u64 {
+    let outcome: u64 = match |bounds|::frame_count(context.frame_count) != 0u64 {
         true -> (behind(context)),
         _ -> blocks? owned(gate, context)
-    }
+    };
+    outcome
+
     machine behind(
         context: @mutable |shared_state|::State
     ) -> u64 {
@@ -171,6 +182,7 @@ public machine configure(
         0u64
     }
 }
+
 machine owned(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -179,11 +191,13 @@ machine owned(
     blocks?
     terminates?
 {
-    let started: bool = push(context, CONFIGURATION);
-    transition started {
+    let started: bool8 = push(context, CONFIGURATION);
+    let outcome: u64 = match started {
         true -> (held(context)),
         _ -> blocks? answer(gate, context, |kernel|::BUSY)
-    }
+    };
+    outcome
+
     machine held(
         context: @mutable |shared_state|::State
     ) -> u64 {
@@ -191,6 +205,7 @@ machine owned(
         0u64
     }
 }
+
 machine answer(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -207,54 +222,60 @@ machine answer(
     let replied: u64 = blocks? |server_main|::reply_to(gate, @mutable context.owner, issued, @words);
     0u64
 }
+
 // Begin a job on a fresh frame above the others.
 machine push(
     context: @mutable |shared_state|::State,
     job: u64
-) -> bool {
+) -> bool8 {
     let count: u64 = |bounds|::frame_count(context.frame_count);
     transition count < 3u64 {
         true -> fresh(context, job, count),
         _ -> (false)
     }
+
     machine fresh(
         context: @mutable |shared_state|::State,
         job: u64,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index <= 2u64
     {
         let empty: |shared_state|::Frame;
         context.frames[index] = empty;
         context.frames[index].job = job;
         let facts: |operations|::Context = facts_for(context, job);
-        let admissible: bool = job != PICKER || (context.picker_object != 0u64 && context.users_object != 0u64);
-        let started: bool = |realm_main|::begin(@mutable context.frames[index].setup, kind_of(job), @facts);
+        let admissible: bool8 = job != PICKER || (context.picker_object != 0u64 && context.users_object != 0u64);
+        let started: bool8 = |realm_main|::begin(@mutable context.frames[index].setup, kind_of(job), @facts);
         transition started && admissible {
             true -> counted(context, index),
             _ -> (false)
         }
     }
+
     machine counted(
         context: @mutable |shared_state|::State,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index <= 2u64
     {
         context.frame_count = (index + 1u64) as + |bounds|::FrameCount;
         true
     }
 }
+
 machine facts_for(
     context: @|shared_state|::State,
     job: u64
 ) -> |operations|::Context {
-    transition {
+    let outcome: |operations|::Context = match {
         job == DISCOVERY -> (|operations|::Context { configured: false, busy: false, discover: context.has_parent && !context.hosted }),
         job == CONFIGURATION -> (|operations|::Context { configured: context.desktop, busy: occupied(context), discover: false }),
         _ -> (|operations|::Context { configured: false, busy: false, discover: false })
-    }
+    };
+    outcome
 }
+
 machine kind_of(
     job: u64
 ) -> |operations|::Job {
@@ -265,6 +286,7 @@ machine kind_of(
         _ -> (|operations|::Job::Picker)
     }
 }
+
 // The innermost frame's next command, executed by the job it belongs to.
 machine advance(
     gate: @|kernel|::Gate,
@@ -280,6 +302,7 @@ machine advance(
         true -> blocks? topmost(gate, context, now, count - 1u64),
         _ -> (0u64)
     }
+
     machine topmost(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -298,6 +321,7 @@ machine advance(
             |operations|::Dispatch::Wait -> blocks? finished(gate, context, top, outcome_status)
         }
     }
+
     machine issued(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -317,6 +341,7 @@ machine advance(
             Step::Nested { job } -> blocks? nested(gate, context, top, command, job)
         }
     }
+
     machine nested(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -331,12 +356,13 @@ machine advance(
     {
         context.frames[top].waiting = true;
         context.frames[top].command = command;
-        let started: bool = push(context, job);
+        let started: bool8 = push(context, job);
         transition started {
             true -> (0u64),
             _ -> blocks? unstarted(gate, context, top, command)
         }
     }
+
     machine unstarted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -352,6 +378,7 @@ machine advance(
         blocks? completed_step(gate, context, top, command, completed(command, |kernel|::BUSY))
     }
 }
+
 machine execute_for(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -370,6 +397,7 @@ machine execute_for(
         _ -> blocks? |picker|::execute(gate, context, now, command)
     }
 }
+
 // The policy takes the command's completion; a refused completion or the
 // job's last command ends the frame.
 machine completed_step(
@@ -384,7 +412,7 @@ machine completed_step(
     blocks?
     terminates?
 {
-    let accepted: bool = |realm_main|::complete(@mutable context.frames[top].setup, completion);
+    let accepted: bool8 = |realm_main|::complete(@mutable context.frames[top].setup, completion);
     let outcome_status: u64 = status_of(context.frames[top].setup.outcome);
     transition {
         !accepted -> blocks? finished(gate, context, top, |kernel|::IO_ERROR),
@@ -392,6 +420,7 @@ machine completed_step(
         _ -> (0u64)
     }
 }
+
 // A job's end: its result answers the command waiting on it, or the owner's
 // CONFIGURE that started it. A background retried by recovery is not that
 // recovery's failure.
@@ -413,6 +442,7 @@ machine finished(
         context.configure_held -> blocks? answer(gate, context, status),
         _ -> (status)
     }
+
     machine resumed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -427,12 +457,14 @@ machine finished(
     {
         let command: |operations|::Command = context.frames[parent].command;
         context.frames[parent].waiting = false;
-        let recovered: bool = command == |operations|::Command::RecoverStartup && job == BACKGROUND;
-        transition recovered {
+        let recovered: bool8 = command == |operations|::Command::RecoverStartup && job == BACKGROUND;
+        let outcome: u64 = match recovered {
             true -> blocks? background_retried(gate, context, parent, command),
             _ -> blocks? completed_step(gate, context, parent, command, completed(command, status))
-        }
+        };
+        outcome
     }
+
     machine background_retried(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -448,6 +480,7 @@ machine finished(
         blocks? completed_step(gate, context, parent, command, completed(command, 0u64))
     }
 }
+
 machine execute(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -458,12 +491,14 @@ machine execute(
     blocks?
     terminates?
 {
-    transition command {
+    let outcome: Step = match command {
         |operations|::Command::ConfigureRealm -> (Step::Nested { job: CONFIGURATION }),
         |operations|::Command::StartPicker -> (Step::Nested { job: PICKER }),
         |operations|::Command::RecoverStartup -> (recovered(gate, context)),
         _ -> blocks? done_with(gate, context, now, command)
-    }
+    };
+    outcome
+
     machine done_with(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -478,6 +513,7 @@ machine execute(
         Step::Done { completion: completion }
     }
 }
+
 machine run_command(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -488,13 +524,15 @@ machine run_command(
     blocks?
     terminates?
 {
-    transition command {
+    let outcome: |operations|::Completion = match command {
         |operations|::Command::Refresh -> blocks? refreshed(gate, context, now),
         |operations|::Command::InspectRealm -> blocks? inspected(gate, context, now),
         |operations|::Command::MarkHosted -> (hosted(context)),
         _ -> (completed(command, 0u64))
-    }
+    };
+    outcome
 }
+
 // Take the parent's snapshot; a view it has not granted yet retries next turn.
 machine refreshed(
     gate: @|kernel|::Gate,
@@ -506,7 +544,7 @@ machine refreshed(
     terminates?
 {
     let status: u64 = blocks? |upstream|::refresh(gate, context, now);
-    let placed: bool = |geometry|::valid_grant(context.world.parent);
+    let placed: bool8 = |geometry|::valid_grant(context.world.parent);
     |operations|::Completion {
         command: |operations|::Command::Refresh,
         outcome: outcome_of(status),
@@ -514,6 +552,7 @@ machine refreshed(
         entries: no_entries()
     }
 }
+
 // What the realm holds: refused when this matrix has no binding of its own,
 // which leaves setup to the owner.
 machine inspected(
@@ -526,11 +565,13 @@ machine inspected(
     terminates?
 {
     let status: u64 = blocks? |storage|::learn(gate, context, now);
-    transition status == 0u64 {
+    let outcome: |operations|::Completion = match status == 0u64 {
         true -> blocks? looking(gate, context, now),
         _ -> (completed(|operations|::Command::InspectRealm, status))
-    }
+    };
+    outcome
 }
+
 machine looking(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -561,12 +602,14 @@ machine looking(
         }
     }
 }
+
 machine hosted(
     context: @mutable |shared_state|::State
 ) -> |operations|::Completion {
     context.hosted = true;
     completed(|operations|::Command::MarkHosted, 0u64)
 }
+
 // Pending recovery work within the policy's budget, one job per command: a
 // picker to restart, else a background to retry; a turn with a routed word in
 // flight keeps it pending, and what remains runs on a later turn.
@@ -576,13 +619,15 @@ machine recovered(
 ) -> Step
     reaches none
 {
-    let blocked: bool = |forward_facts|::busy(context);
+    let blocked: bool8 = |forward_facts|::busy(context);
     let action: |startup_main|::PickerAction = |startup_main|::take_picker(@mutable context.startup, blocked);
-    transition action {
+    let outcome: Step = match action {
         |startup_main|::PickerAction::Wait -> (background_retry(context, blocked)),
         |startup_main|::PickerAction::Restart -> (restarting(gate)),
         |startup_main|::PickerAction::Exhausted -> (exhausted(gate))
-    }
+    };
+    outcome
+
     machine restarting(
         gate: @|kernel|::Gate
     ) -> Step
@@ -591,6 +636,7 @@ machine recovered(
         |report|::picker_restored(gate);
         Step::Nested { job: PICKER }
     }
+
     // The owner sees a failed nested desktop; another launch is an explicit attempt.
     machine exhausted(
         gate: @|kernel|::Gate
@@ -602,17 +648,20 @@ machine recovered(
             completion: completed(|operations|::Command::RecoverStartup, |kernel|::IO_ERROR)
         }
     }
+
     machine background_retry(
         context: @mutable |shared_state|::State,
-        blocked: bool
+        blocked: bool8
     ) -> Step {
-        let retry: bool = |startup_main|::take_background(@mutable context.startup, blocked);
-        transition retry {
+        let retry: bool8 = |startup_main|::take_background(@mutable context.startup, blocked);
+        let outcome: Step = match retry {
             true -> (Step::Nested { job: BACKGROUND }),
             _ -> (Step::Done { completion: completed(|operations|::Command::RecoverStartup, 0u64) })
-        }
+        };
+        outcome
     }
 }
+
 // A completion that reports only a status.
 public machine completed(
     command: |operations|::Command,
@@ -625,10 +674,12 @@ public machine completed(
         entries: no_entries()
     }
 }
+
 public machine no_entries(
 ) -> |operations|::Entries {
     |operations|::Entries { matrix: false, login: false, users: false }
 }
+
 public machine outcome_of(
     status: u64
 ) -> |operations|::Outcome {
@@ -640,6 +691,7 @@ public machine outcome_of(
         _ -> (|operations|::Outcome::Failed { status: status })
     }
 }
+
 public machine status_of(
     outcome: |operations|::Outcome
 ) -> u64 {
@@ -651,12 +703,14 @@ public machine status_of(
         |operations|::Outcome::Failed { status } -> (status)
     }
 }
+
 // Whether any slot holds a child.
 public machine occupied(
     context: @|shared_state|::State
-) -> bool {
+) -> bool8 {
     context.slots[0].live || context.slots[1].live || context.slots[2].live || context.slots[3].live || context.slots[4].live
 }
+
 // A program's first argument: its object above the role it was launched in.
 public machine launch_argument(
     role: u64,

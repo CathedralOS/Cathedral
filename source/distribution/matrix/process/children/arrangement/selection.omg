@@ -39,6 +39,7 @@ public machine begin(
         true -> retained(context, requester, previous, next),
         _ -> (|kernel|::DENIED)
     }
+
     machine retained(
         context: @mutable |shared_state|::State,
         requester: u64,
@@ -55,6 +56,7 @@ public machine begin(
         }
     }
 }
+
 // LAUNCH already retained this ticket while reading its executable. It keeps
 // ownership until activation settles; do not reserve or reply to it twice.
 public machine begin_launch(
@@ -69,6 +71,7 @@ public machine begin_launch(
         _ -> (|kernel|::DENIED)
     }
 }
+
 // The matrix itself chooses a fallback after collection. There is no requester
 // ticket: the original retiring task identifies the work that must settle.
 public machine begin_retirement(
@@ -82,6 +85,7 @@ public machine begin_retirement(
         !context.presentation_work.active && context.retirements[slot].collected && next >= 1u64 && next <= 3u64 -> retained(context, slot, next),
         _ -> (|kernel|::DENIED)
     }
+
     machine retained(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -97,6 +101,7 @@ public machine begin_retirement(
         started(context, slot, 0u64, next, unused, origin)
     }
 }
+
 machine started(
     context: @mutable |shared_state|::State,
     requester: u64,
@@ -143,6 +148,7 @@ machine started(
     };
     arm_scene_probe(context, next, origin);
     0u64
+
     machine arm_scene_probe(
         context: @mutable |shared_state|::State,
         next: u64,
@@ -152,26 +158,28 @@ machine started(
         context.probe.scene_hold_until = 0u64;
         context.probe.scene_commit_held = false;
         context.probe.scene_committed = false;
-        let sel_flag: bool = |probe|::has(context.probe.flags, |probe|::FLAG_SELECTION_DELAY);
-        let scn_flag: bool = |probe|::has(context.probe.flags, |probe|::FLAG_SCENE_DELAY);
-        let should_arm: bool = !context.probe.scene_probe_used && match_origin(origin, next, sel_flag, scn_flag);
+        let sel_flag: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_SELECTION_DELAY);
+        let scn_flag: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_SCENE_DELAY);
+        let should_arm: bool8 = !context.probe.scene_probe_used && match_origin(origin, next, sel_flag, scn_flag);
         transition should_arm {
             true -> armed(context),
             _ -> done()
         }
     }
+
     machine match_origin(
         origin: |presentation|::SelectionOrigin,
         next: u64,
-        sel_flag: bool,
-        scn_flag: bool
-    ) -> bool {
+        sel_flag: bool8,
+        scn_flag: bool8
+    ) -> bool8 {
         transition origin {
             |presentation|::SelectionOrigin::Requester -> (sel_flag),
             |presentation|::SelectionOrigin::Launch -> (scn_flag && !sel_flag && next == 2u64),
             |presentation|::SelectionOrigin::Retirement { slot, task } -> (false)
         }
     }
+
     machine armed(
         context: @mutable |shared_state|::State
     ) {
@@ -179,6 +187,7 @@ machine started(
         context.probe.scene_hold_armed = true;
     }
 }
+
 machine hold(
     context: @mutable |shared_state|::State,
     slot: u64,
@@ -186,11 +195,13 @@ machine hold(
 ) -> u64
     requires slot <= 4u64
 {
-    transition context.slots[slot].listener.peer.pipeline {
+    let outcome: u64 = match context.slots[slot].listener.peer.pipeline {
         true -> (|responses|::retain(context, slot, ticket)),
         _ -> (0u64)
-    }
+    };
+    outcome
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -199,13 +210,14 @@ public machine step(
     blocks?
     terminates?
 {
-    transition {
+    match {
         !context.presentation_work.active || context.presentation_work.operation != |presentation|::SceneOperation::Selection -> done(),
         reply_pending(context) -> blocks? draining(gate, context),
         context.probe.scene_commit_held -> blocks? poll_commit_hold(gate, context),
         context.presentation_work.submitted -> blocks? receive(gate, context),
         _ -> blocks? advance(gate, context)
-    }
+    };
+
     machine poll_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -220,6 +232,7 @@ public machine step(
             |time|::Tick::Failed { code } -> blocks? finish_commit_hold(gate, context)
         }
     }
+
     machine check_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -229,11 +242,13 @@ public machine step(
         blocks?
         terminates?
     {
-        transition |time|::reached(now, context.probe.scene_hold_until) {
+        let condition: bool8 = |time|::reached(now, context.probe.scene_hold_until);
+        transition condition {
             true -> blocks? finish_commit_hold(gate, context),
             _ -> done()
         }
     }
+
     machine finish_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -250,6 +265,7 @@ public machine step(
         blocks? answered(gate, context, 0u64);
         blocks? advance(gate, context);
     }
+
     machine draining(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -262,15 +278,17 @@ public machine step(
         let status: u64 = blocks? |responses|::step(gate, context, slot);
     }
 }
+
 machine reply_pending(
     context: @|shared_state|::State
-) -> bool {
+) -> bool8 {
     let work_slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
     transition context.selection_work.origin {
         |presentation|::SelectionOrigin::Retirement { slot, task } -> (false),
         _ -> (context.answers[work_slot].active)
     }
 }
+
 // Setup-error and shutdown callers explicitly drain retirement without the
 // service loop. Pump the same transport and selection, only for their own work.
 public machine drain_retirement(
@@ -287,6 +305,7 @@ public machine drain_retirement(
         true -> blocks? owned(gate, context, slot),
         _ -> done()
     }
+
     machine owned(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -297,15 +316,16 @@ public machine drain_retirement(
         blocks?
         terminates?
     {
-        transition context.selection_work.origin {
+        match context.selection_work.origin {
             |presentation|::SelectionOrigin::Retirement { slot, task } -> blocks? matched(gate, context, retiring == |bounds|::child_slot(slot)),
             _ -> done()
-        }
+        };
     }
+
     machine matched(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        owned: bool
+        owned: bool8
     )
         reaches none
         blocks?
@@ -316,6 +336,7 @@ public machine drain_retirement(
             _ -> done()
         }
     }
+
     machine reading(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -330,6 +351,7 @@ public machine drain_retirement(
             |time|::Tick::Failed { code } -> blocks? failed(gate, context, code)
         }
     }
+
     machine pumping(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -342,6 +364,7 @@ public machine drain_retirement(
         blocks? transport(gate, context, now);
         blocks? step(gate, context);
     }
+
     machine transport(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -356,6 +379,7 @@ public machine drain_retirement(
             _ -> blocks? |scene|::step(gate, context, now)
         }
     }
+
     machine failed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -369,6 +393,7 @@ public machine drain_retirement(
         blocks? step(gate, context);
     }
 }
+
 machine receive(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -377,10 +402,12 @@ machine receive(
     blocks?
     terminates?
 {
-    transition |backing|::ready(context) {
+    let condition: bool8 = |backing|::ready(context);
+    transition condition {
         true -> blocks? received(gate, context),
         _ -> done()
     }
+
     machine received(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -391,13 +418,14 @@ machine receive(
     {
         let status: u64 = |backing|::take(context);
         context.presentation_work.submitted = false;
-        let hold_after: bool = context.presentation_work.phase == |presentation|::Phase::Commit && status == 0u64 && context.probe.scene_hold_armed
+        let hold_after: bool8 = context.presentation_work.phase == |presentation|::Phase::Commit && status == 0u64 && context.probe.scene_hold_armed
             && |probe|::has(context.probe.flags, |probe|::FLAG_SCENE_COMMIT_HOLD);
         transition hold_after {
             true -> begin_commit_hold(gate, context),
             _ -> blocks? apply_received(gate, context, status)
         }
     }
+
     machine begin_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -410,6 +438,7 @@ machine receive(
             |time|::Tick::Failed { code } -> armed_commit_hold(gate, context, 0u64)
         }
     }
+
     machine armed_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -422,6 +451,7 @@ machine receive(
         let lbl: [u8; 17] = "launch-scene-held";
         |probe|::sample1(gate, @lbl[..], context.presentation_work.upstream_revision);
     }
+
     machine apply_received(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -435,6 +465,7 @@ machine receive(
         blocks? advance(gate, context);
     }
 }
+
 machine answered(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -451,6 +482,7 @@ machine answered(
         |presentation|::Phase::Abort -> blocks? aborted(gate, context, status),
         _ -> blocks? lost(gate, context, |kernel|::IO_ERROR)
     }
+
     machine begun(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -466,11 +498,13 @@ machine answered(
             _ -> completed(context, status)
         }
     }
+
     machine entering(
         context: @mutable |shared_state|::State
     ) {
         context.presentation_work.phase = |presentation|::Phase::Entry;
     }
+
     machine entry(
         context: @mutable |shared_state|::State,
         status: u64
@@ -481,6 +515,7 @@ machine answered(
             _ -> aborting(context, status)
         }
     }
+
     machine advanced(
         context: @mutable |shared_state|::State,
         rank: u64
@@ -489,6 +524,7 @@ machine answered(
     {
         context.selection_work.rank = (rank + 1u64) as + |bounds|::SwitchRank;
     }
+
     machine committed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -497,14 +533,15 @@ machine answered(
         reaches none
     {
         context.probe.scene_committed = context.probe.scene_committed || (status == 0u64 && !context.selection_work.restoring);
-        transition {
+        match {
             status != 0u64 -> aborting(context, status),
             context.selection_work.restoring -> restored(gate, context),
             current(context) -> completed(context, 0u64),
             context.world.parent.epoch != context.presentation_work.parent_epoch -> completed(context, |kernel|::DENIED),
             _ -> restoring(context)
-        }
+        };
     }
+
     machine restored(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -515,6 +552,7 @@ machine answered(
         trace_restored(gate, context.probe.flags, context.selection_work.origin, context.presentation_work.upstream_revision);
         completed(context, |kernel|::DENIED);
     }
+
     machine trace_restored(
         gate: @|kernel|::Gate,
         flags: u64,
@@ -523,11 +561,13 @@ machine answered(
     )
         reaches none
     {
-        transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
+        let condition: bool8 = |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE);
+        transition condition {
             true -> emit_restored(gate, origin, rev),
             _ -> done()
         }
     }
+
     machine emit_restored(
         gate: @|kernel|::Gate,
         origin: |presentation|::SelectionOrigin,
@@ -541,6 +581,7 @@ machine answered(
             |presentation|::SelectionOrigin::Retirement { slot, task } -> done()
         }
     }
+
     machine emit_sel_restored(
         gate: @|kernel|::Gate,
         rev: u64
@@ -550,6 +591,7 @@ machine answered(
         let lbl: [u8; 18] = "selection-restored";
         |probe|::sample1(gate, @lbl[..], rev);
     }
+
     machine emit_launch_restored(
         gate: @|kernel|::Gate,
         rev: u64
@@ -559,6 +601,7 @@ machine answered(
         let lbl: [u8; 21] = "launch-scene-restored";
         |probe|::sample1(gate, @lbl[..], rev);
     }
+
     machine restoring(
         context: @mutable |shared_state|::State
     ) {
@@ -569,6 +612,7 @@ machine answered(
         context.selection_work.restoring = true;
     }
 }
+
 machine aborted(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -585,6 +629,7 @@ machine aborted(
         _ -> blocks? lost(gate, context, |kernel|::IO_ERROR)
     }
 }
+
 machine advance(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -593,11 +638,11 @@ machine advance(
     blocks?
     terminates?
 {
-    let pre_commit_hold: bool = context.presentation_work.phase == |presentation|::Phase::Commit && context.probe.scene_hold_armed && !|probe|::has(
+    let pre_commit_hold: bool8 = context.presentation_work.phase == |presentation|::Phase::Commit && context.probe.scene_hold_armed && !|probe|::has(
         context.probe.flags,
         |probe|::FLAG_SCENE_COMMIT_HOLD
     );
-    transition {
+    match {
         context.presentation_work.phase == |presentation|::Phase::Finished -> blocks? finish(gate, context),
         context.presentation_work.phase == |presentation|::Phase::Abort -> blocks? control(gate, context, |matrix|::PRESENT_ABORT),
         pre_commit_hold -> blocks? poll_pre_commit_hold(gate, context),
@@ -606,7 +651,8 @@ machine advance(
         context.presentation_work.phase == |presentation|::Phase::Begin -> blocks? control(gate, context, |matrix|::PRESENT_BEGIN),
         context.presentation_work.phase == |presentation|::Phase::Commit -> blocks? control(gate, context, |matrix|::PRESENT_COMMIT),
         _ -> blocks? entries(gate, context)
-    }
+    };
+
     machine poll_pre_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -621,6 +667,7 @@ machine advance(
             |time|::Tick::Failed { code } -> blocks? release_pre_commit_hold(gate, context)
         }
     }
+
     machine check_pre_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -630,12 +677,13 @@ machine advance(
         blocks?
         terminates?
     {
-        transition {
+        match {
             context.probe.scene_hold_until == 0u64 -> arm_pre_commit_hold(gate, context, now),
             |time|::reached(now, context.probe.scene_hold_until) -> blocks? release_pre_commit_hold(gate, context),
             _ -> done()
-        }
+        };
     }
+
     machine arm_pre_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -647,6 +695,7 @@ machine advance(
         let lbl: [u8; 17] = "launch-scene-held";
         |probe|::sample1(gate, @lbl[..], context.presentation_work.upstream_revision);
     }
+
     machine release_pre_commit_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -659,11 +708,13 @@ machine advance(
         context.probe.scene_hold_until = 0u64;
         let lbl: [u8; 21] = "launch-scene-released";
         |probe|::sample1(gate, @lbl[..], context.presentation_work.upstream_revision);
-        transition |probe|::has(context.probe.flags, |probe|::FLAG_SCENE_FAILURE) {
+        let condition: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_SCENE_FAILURE);
+        transition condition {
             true -> blocks? fail_pre_commit(gate, context),
             _ -> blocks? continue_pre_commit(gate, context)
         }
     }
+
     machine fail_pre_commit(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -675,6 +726,7 @@ machine advance(
         aborting(context, |kernel|::IO_ERROR);
         blocks? control(gate, context, |matrix|::PRESENT_ABORT);
     }
+
     machine continue_pre_commit(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -683,16 +735,17 @@ machine advance(
         blocks?
         terminates?
     {
-        transition {
+        match {
             context.world.parent.epoch != context.presentation_work.parent_epoch -> invalidated(context),
             !context.selection_work.restoring && !current(context) -> invalidated(context),
             _ -> blocks? control(gate, context, |matrix|::PRESENT_COMMIT)
-        }
+        };
     }
 }
+
 machine current(
     context: @|shared_state|::State
-) -> bool {
+) -> bool8 {
     let change: |presentation|::Switch = context.selection_work;
     let next: u64 = |bounds|::child_slot(change.next);
     let previous: u64 = |bounds|::child_slot(change.previous);
@@ -709,25 +762,29 @@ machine current(
         change.previous_epoch
     )))
 }
+
 machine origin_current(
     context: @|shared_state|::State,
     origin: |presentation|::SelectionOrigin
-) -> bool {
-    transition origin {
+) -> bool8 {
+    let outcome: bool8 = match origin {
         |presentation|::SelectionOrigin::Requester -> (|transfer|::current(context)),
         |presentation|::SelectionOrigin::Launch -> (|transfer|::current(context) && |authority|::presenting(context)),
         |presentation|::SelectionOrigin::Retirement { slot, task } -> retirement_current(context, |bounds|::child_slot(slot), task)
-    }
+    };
+    outcome
+
     machine retirement_current(
         context: @|shared_state|::State,
         slot: u64,
         task: u64
-    ) -> bool
+    ) -> bool8
         requires slot <= 4u64
     {
         context.desktop && context.retire_after_present[slot] && context.retirements[slot].collected && context.retirements[slot].task == task
     }
 }
+
 machine invalidated(
     context: @mutable |shared_state|::State
 ) {
@@ -736,6 +793,7 @@ machine invalidated(
         _ -> aborting(context, |kernel|::DENIED)
     }
 }
+
 machine entries(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -749,6 +807,7 @@ machine entries(
         true -> blocks? previewed(gate, context, rank),
         _ -> blocks? committing(gate, context)
     }
+
     machine previewed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -765,6 +824,7 @@ machine entries(
             |surfaces|::Retained::Nothing -> blocks? skipped(gate, context, rank)
         }
     }
+
     machine sending(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -777,6 +837,7 @@ machine entries(
         let object: u64 = |present_retention|::retained_image(context, words);
         blocks? submit(gate, context, words, object);
     }
+
     machine skipped(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -792,6 +853,7 @@ machine entries(
             _ -> blocks? entries(gate, context)
         }
     }
+
     machine committing(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -801,12 +863,14 @@ machine entries(
         terminates?
     {
         context.presentation_work.phase = |presentation|::Phase::Commit;
-        transition context.probe.scene_hold_armed && !|probe|::has(context.probe.flags, |probe|::FLAG_SCENE_COMMIT_HOLD) {
+        let condition: bool8 = context.probe.scene_hold_armed && !|probe|::has(context.probe.flags, |probe|::FLAG_SCENE_COMMIT_HOLD);
+        transition condition {
             true -> blocks? advance(gate, context),
             _ -> blocks? control(gate, context, |matrix|::PRESENT_COMMIT)
         }
     }
 }
+
 machine preview(
     context: @|shared_state|::State,
     rank: u64
@@ -816,14 +880,16 @@ machine preview(
     let change: |presentation|::Switch = context.selection_work;
     let previous: u64 = |bounds|::child_slot(change.previous);
     let next: u64 = |bounds|::child_slot(change.next);
-    transition {
+    let outcome: |surfaces|::Retained = match {
         context.tiled -> (|layout|::preview(@context.world, @context.arrangement_work.proposal, 1 + rank / 64, rank % 64, change.restoring)),
         rank >= 128 -> (|surfaces|::Retained::Nothing),
         rank < 64u64 && previous == 0u64 -> (|surfaces|::Retained::Nothing),
         rank < 64u64 -> (|surfaces|::preview_replay(@context.world, previous, rank, change.restoring)),
         _ -> (|surfaces|::preview_replay(@context.world, next, rank - 64u64, !change.restoring))
-    }
+    };
+    outcome
 }
+
 machine control(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -845,6 +911,7 @@ machine control(
     ];
     blocks? submit(gate, context, words, 0u64);
 }
+
 machine submit(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -861,12 +928,14 @@ machine submit(
         status == |kernel|::WOULD_BLOCK -> done(),
         _ -> blocks? lost(gate, context, status)
     }
+
     machine submitted(
         context: @mutable |shared_state|::State
     ) {
         context.presentation_work.submitted = true;
     }
 }
+
 machine lost(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -880,6 +949,7 @@ machine lost(
     |level|::inherit(@mutable context.world, |geometry|::no_grant());
     completed(context, status);
 }
+
 machine aborting(
     context: @mutable |shared_state|::State,
     status: u64
@@ -887,6 +957,7 @@ machine aborting(
     context.presentation_work.status = status;
     context.presentation_work.phase = |presentation|::Phase::Abort;
 }
+
 machine completed(
     context: @mutable |shared_state|::State,
     status: u64
@@ -897,6 +968,7 @@ machine completed(
     context.presentation_work.status = status;
     context.presentation_work.phase = |presentation|::Phase::Finished;
 }
+
 machine finish(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -928,14 +1000,16 @@ machine finish(
         |presentation|::SelectionOrigin::Requester -> blocks? reply(gate, context, work),
         |presentation|::SelectionOrigin::Retirement { slot, task } -> done()
     }
+
     machine committed_bit(
-        yes: bool
+        yes: bool8
     ) -> u64 {
         transition yes {
             true -> (1u64),
             _ -> (0u64)
         }
     }
+
     machine trace_finish(
         gate: @|kernel|::Gate,
         flags: u64,
@@ -946,11 +1020,13 @@ machine finish(
     )
         reaches none
     {
-        transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
+        let condition: bool8 = |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE);
+        transition condition {
             true -> emit_finish(gate, origin, rev, status, committed),
             _ -> done()
         }
     }
+
     machine emit_finish(
         gate: @|kernel|::Gate,
         origin: |presentation|::SelectionOrigin,
@@ -967,6 +1043,7 @@ machine finish(
             _ -> done()
         }
     }
+
     machine emit_sel_complete(
         gate: @|kernel|::Gate,
         rev: u64,
@@ -977,6 +1054,7 @@ machine finish(
         let lbl: [u8; 18] = "selection-complete";
         |probe|::sample2(gate, @lbl[..], rev, status);
     }
+
     machine reply(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -990,6 +1068,7 @@ machine finish(
         let sent: u64 = blocks? |responses|::send(gate, context, reply_slot, work.ticket, |present_submission|::error(work.status));
     }
 }
+
 machine reported(
     gate: @|kernel|::Gate,
     status: u64
@@ -1001,6 +1080,7 @@ machine reported(
         _ -> done()
     }
 }
+
 machine settle_local(
     context: @mutable |shared_state|::State,
     status: u64,
@@ -1010,6 +1090,7 @@ machine settle_local(
         true -> committed(context, change),
         _ -> done()
     }
+
     machine committed(
         context: @mutable |shared_state|::State,
         change: |presentation|::Switch
@@ -1026,5 +1107,6 @@ machine settle_local(
         };
     }
 }
+
 machine done() {
 }

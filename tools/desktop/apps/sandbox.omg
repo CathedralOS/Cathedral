@@ -12,24 +12,24 @@ use windows/screen.omg;
 use workspace/controls.omg;
 
 public data Preview {
-    visible: bool;
-    scratch: bool;
-    refused: bool;
-    overflow: bool;
-    down: bool;
+    visible: bool8;
+    scratch: bool8;
+    refused: bool8;
+    overflow: bool8;
+    down: bool8;
     child: |runner|::Process;
 }
 
 public machine start(
     p: @mutable Preview,
     program: @|image|::Program,
-    scratch: bool,
-    restart: bool
+    scratch: bool8,
+    restart: bool8
 )
     terminates?
 {
     let binding: |types|::Binding = |requirements|::resolve(@program.requirements, scratch);
-    let enabled: bool = scratch && (binding.mask & |types|::STORAGE) != 0;
+    let enabled: bool8 = scratch && (binding.mask & |types|::STORAGE) != 0;
     let empty: |volume|::Volume;
     let files: |volume|::Volume = match enabled && p.visible && !p.refused && restart && p.scratch {
         true -> p.child.session.storage.scope.volume,
@@ -41,7 +41,7 @@ public machine start(
     p.overflow = false;
     p.down = false;
     p.child.state = |runner|::EMPTY;
-    transition !p.refused && |cpu|::load_mapped(@mutable p.child.machine_state, @program.geometry, @program.bytes[..]) {
+    match !p.refused && |cpu|::load_mapped(@mutable p.child.machine_state, @program.geometry, @program.bytes[..]) {
         true -> {
             |runner|::start(@mutable p.child, 320, 200);
             p.child.session.storage.enabled = enabled;
@@ -50,23 +50,23 @@ public machine start(
         false -> {
             p.refused = true;
         }
-    }
+    };
 }
 
 public machine active(
     p: @Preview
-) -> bool {
+) -> bool8 {
     p.visible && p.child.state == |runner|::ACTIVE
 }
 
 public machine step(
     p: @mutable Preview
-) -> bool
+) -> bool8
     terminates?
 {
     let frames: u64 = p.child.view.frames;
     let images: u64 = p.child.view.images;
-    let paint: bool = p.child.view.painted;
+    let paint: bool8 = p.child.view.painted;
     |runner|::slice(@mutable p.child, 24000);
     p.child.state != |runner|::ACTIVE || frames != p.child.view.frames || images != p.child.view.images || paint != p.child.view.painted
 }
@@ -76,20 +76,20 @@ public machine deliver(
     kind: u64,
     code: u64,
     arg: u64
-) -> bool {
+) -> bool8 {
     let x: u64 = arg & 65535;
     let y: u64 = (arg >> 16) & 65535;
-    let inside: bool = x >= 80 && x < 720 && y >= 94 && y < 494;
-    transition {
+    let inside: bool8 = x >= 80 && x < 720 && y >= 94 && y < 494;
+    let outcome: bool8 = match {
         kind == 513 && inside -> {
             p.down = true;
-            transition {
+            match {
                 _ -> queue(p, 257, (x -| 80) / 2, (y -| 94) / 2)
             }
         },
         kind == 514 && p.down -> {
             p.down = false;
-            transition {
+            match {
                 _ -> queue(p, 1, (x -| 80) / 2, (y -| 94) / 2)
             }
         },
@@ -99,27 +99,31 @@ public machine deliver(
                 (arg & 0x40000000) != 0 -> 2,
                 _ -> 1
             };
-            transition {
+            match {
                 _ -> queue(p, 2, code, action)
             }
         },
         _ -> (kind == 15)
-    }
+    };
+    outcome
 }
+
 machine queue(
     p: @mutable Preview,
     kind: u64,
     a: u64,
     b: u64
-) -> bool {
-    transition |runner|::input(@mutable p.child, |screen|::seat_kind(kind), a, b) {
+) -> bool8 {
+    let outcome: bool8 = match |runner|::input(@mutable p.child, |screen|::seat_kind(kind), a, b) {
         true -> (false),
         false -> {
             p.overflow = p.child.state == |runner|::ACTIVE;
             true
         }
-    }
+    };
+    outcome
 }
+
 const WHITE: u64 = 0xe5eef9;
 const BLUE: u64 = 0x83cfef;
 const MUTED: u64 = 0xa9bdd5;
@@ -187,6 +191,7 @@ public machine draw(
     |controls|::text_at(s, 236, 614, "F7  RELOAD FILE", BLUE);
     |controls|::text_at(s, 592, 614, "ESC  STOP", WHITE);
 }
+
 machine layers(
     s: @mutable |screen|::Screen,
     p: @Preview,
@@ -194,16 +199,17 @@ machine layers(
 )
     terminates?
 {
-    transition i < 8 {
+    match i < 8 {
         true -> {
             paint(s, @p.child.view.layers[i], 0);
-            transition {
+            match {
                 _ -> layers(s, p, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
+
 machine paint(
     s: @mutable |screen|::Screen,
     layer: @|objects|::Layer,
@@ -212,7 +218,7 @@ machine paint(
     terminates?
 {
     let w: u64 = layer.width;
-    transition w > 0 && i < |objects|::PIXELS && i < w *| layer.height {
+    match w > 0 && i < |objects|::PIXELS && i < w *| layer.height {
         true -> {
             let x: u64 = layer.x +| (i % w);
             let y: u64 = layer.y +| (i / w);
@@ -220,10 +226,10 @@ machine paint(
                 true -> |screen|::fill(s, 80 +| (x *| 2), 94 +| (y *| 2), 2, 2, layer.pixels[i] as u64),
                 false -> {}
             };
-            transition {
+            match {
                 _ -> paint(s, layer, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }

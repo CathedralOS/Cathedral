@@ -12,7 +12,7 @@ use names.omg;
 
 public data Cursor [copy] {
     channel: u64;
-    inherited: bool;
+    inherited: bool8;
     cycle: u64;
     mode: u64;
     slot: u64;
@@ -27,6 +27,7 @@ public data Found [copy] {
     case Nothing;
     case Observed(seen: Cursor);
 }
+
 // Owner observation of routing slot `index`; replacement or cancellation
 // invalidates whatever a renderer cached for the previous cycle.
 public machine cursor(
@@ -37,18 +38,21 @@ public machine cursor(
         true -> checked(world, index),
         _ -> (Found::Nothing)
     }
+
     machine checked(
         world: @|level|::World,
         index: u64
     ) -> Found
         requires index < 4u64
     {
-        transition |geometry|::valid_grant(world.parent) && |names|::valid(world.input.streams[index].id) && !world.input.streams[index].retiring
+        let outcome: Found = match |geometry|::valid_grant(world.parent) && |names|::valid(world.input.streams[index].id) && !world.input.streams[index].retiring
                 && world.input.streams[index].cursor_cycle != 0u64 && world.input.streams[index].pointed {
             true -> targeted(world, index, target (world, index)),
             _ -> (Found::Nothing)
-        }
+        };
+        outcome
     }
+
     machine targeted(
         world: @|level|::World,
         index: u64,
@@ -56,11 +60,13 @@ public machine cursor(
     ) -> Found
         requires index < 4u64
     {
-        transition target != 0u64 && target <= 5u64 {
+        let outcome: Found = match target != 0u64 && target <= 5u64 {
             true -> resolved(world, index, target -1u64),
             _ -> (found(world, index, |main|::CURSOR_DEFAULT))
-        }
+        };
+        outcome
     }
+
     machine resolved(
         world: @|level|::World,
         index: u64,
@@ -68,13 +74,15 @@ public machine cursor(
     ) -> Found
         requires index < 4u64 && slot < 5u64
     {
-        transition {
+        let outcome: Found = match {
             world.children[slot].cursors[index] == |children|::HIDDEN_CURSOR -> (found(world, index, |main|::CURSOR_HIDDEN)),
             world.children[slot].cursors[index] == |children|::ASSET_CURSOR -> (found_asset(world, index, slot)),
             _ -> (found(world, index, |main|::CURSOR_DEFAULT))
-        }
+        };
+        outcome
     }
 }
+
 machine found(
     world: @|level|::World,
     index: u64,
@@ -97,6 +105,7 @@ machine found(
     };
     Found::Observed { seen: seen }
 }
+
 machine found_asset(
     world: @|level|::World,
     index: u64,
@@ -120,6 +129,7 @@ machine found_asset(
     };
     Found::Observed { seen: seen }
 }
+
 // Slot plus one of the child this pointer currently addresses, or zero.
 machine target(
     world: @|level|::World,
@@ -127,11 +137,13 @@ machine target(
 ) -> u64
     requires index < 4u64
 {
-    transition {
+    let outcome: u64 = match {
         world.input.streams[index].blocked -> (0u64),
         world.input.streams[index].buttons != 0u64 -> captured(world, world.input.streams[index].capture),
         _ -> (|level|::hit_pointer(world, world.input.streams[index].point_x, world.input.streams[index].point_y))
-    }
+    };
+    outcome
+
     machine captured(
         world: @|level|::World,
         capture: u64
@@ -141,18 +153,21 @@ machine target(
             _ -> (0u64)
         }
     }
+
     machine held(
         world: @|level|::World,
         capture: u64
     ) -> u64
         requires capture >= 1u64 && capture <= 5u64
     {
-        transition |geometry|::valid_grant(world.children[capture - 1u64].grant) {
+        let condition: bool8 = |geometry|::valid_grant(world.children[capture - 1u64].grant);
+        transition condition {
             true -> (capture),
             _ -> (0u64)
         }
     }
 }
+
 // Owner lookup for a cursor renderer paired with an admitted producer's ordinal.
 public machine producer_cursor(
     world: @|level|::World,
@@ -163,6 +178,7 @@ public machine producer_cursor(
         true -> granted(world, slot, ordinal),
         _ -> (Found::Nothing)
     }
+
     machine granted(
         world: @|level|::World,
         slot: u64,
@@ -172,9 +188,10 @@ public machine producer_cursor(
     {
         let name: |names|::Name = |names|::local(world.producers[slot].channels[ordinal]);
         let index: u64 = |input_main|::stream_of(@world.input, name);
-        transition world.producers[slot].generation != 0u64 && ordinal < world.producers[slot].count {
+        let outcome: Found = match world.producers[slot].generation != 0u64 && ordinal < world.producers[slot].count {
             true -> (cursor(world, index)),
             _ -> (Found::Nothing)
-        }
+        };
+        outcome
     }
 }

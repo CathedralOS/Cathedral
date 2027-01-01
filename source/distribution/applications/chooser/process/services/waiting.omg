@@ -5,6 +5,7 @@ use {app}/state.omg as app_state;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 use services/control.omg;
+
 public machine next(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -16,11 +17,13 @@ public machine next(
     terminates?
 {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
-    transition tick {
+    let outcome: u64 = match tick {
         |time|::Tick::Read { value } -> blocks? poll(gate, context, state, |time|::after(value, duration(refresh))),
         |time|::Tick::Failed { code } -> (code)
-    }
+    };
+    outcome
 }
+
 // Durations must stay below half the wrapping clock. An invalid app hint uses
 // the ordinary refresh interval; it cannot schedule an ambiguous deadline.
 machine duration(
@@ -33,6 +36,7 @@ machine duration(
         _ -> (300u64)
     }
 }
+
 machine poll(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -49,6 +53,7 @@ machine poll(
         |time|::Tick::Failed { code } -> (code)
     }
 }
+
 machine owner(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -62,13 +67,15 @@ machine owner(
 {
     blocks? |control|::poll(gate, context, state, now);
     let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, context.services.wake, now, 1u64);
-    transition {
+    let outcome: u64 = match {
         hint == |kernel|::NOTIFY_SIGNALED -> (0u64),
         hint != |kernel|::NOTIFY_TIMED_OUT -> (hint),
         state.more || |time|::reached(now, deadline) -> (0u64),
         _ -> blocks? park(gate, context, state, deadline)
-    }
+    };
+    outcome
 }
+
 machine park(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -87,6 +94,7 @@ machine park(
         _ -> blocks? wait(gate, context, state, interests, 1u64, deadline)
     }
 }
+
 machine combined(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -106,6 +114,7 @@ machine combined(
         _ -> blocks? wait(gate, context, state, cur, 3u64, deadline)
     }
 }
+
 machine wait(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -125,6 +134,7 @@ machine wait(
         _ -> blocks? interrupted(gate, context, state, deadline, status)
     }
 }
+
 machine interrupted(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
@@ -140,6 +150,7 @@ machine interrupted(
         true -> blocks? detach(gate, context, state, deadline),
         _ -> (code)
     }
+
     machine detach(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,

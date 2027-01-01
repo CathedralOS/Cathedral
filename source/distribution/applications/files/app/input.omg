@@ -10,11 +10,13 @@ public machine left(
 ) -> u64 {
     (width -| 240) / 2
 }
+
 public machine top(
     height: u64
 ) -> u64 {
     (height -| 144) / 2
 }
+
 public machine first(
     b: @|model|::State
 ) -> u64 {
@@ -29,27 +31,28 @@ public machine reset_channels(
     b.armed = false;
     |text_input|::clear(@mutable b.text_input);
 }
+
 public machine event(
     b: @mutable |model|::State,
     input: |op|::Input,
     w: u64,
     h: u64,
-    blocked: bool
+    blocked: bool8
 ) -> u64
     terminates?
 {
     // Even during review or a listing change, consume releases. Otherwise
     // the next click would be mistaken for a drag from the previous request.
-    let ready: bool = !blocked && b.ticket == 0;
-    transition input {
+    let ready: bool8 = !blocked && b.ticket == 0;
+    let outcome: u64 = match input {
         |op|::Input::Key { channel, group, code, action } -> {
-            let repeat: bool = action == 2 && (code == 1 || code == 2 || code >= 15);
-            transition (action == 1 || repeat) && ready {
+            let repeat: bool8 = action == 2 && (code == 1 || code == 2 || code >= 15);
+            match (action == 1 || repeat) && ready {
                 true -> {
                     b.armed = false;
                     b.dirty = true;
                     b.result = 0;
-                    transition {
+                    match {
                         _ -> typed(b, channel, group, code, action, repeat)
                     }
                 },
@@ -57,8 +60,8 @@ public machine event(
             }
         },
         |op|::Input::Pointer { channel, group, buttons, x, y } -> {
-            let down: bool = buttons & 1 != 0;
-            let fresh: bool = down && !b.pressed;
+            let down: bool8 = buttons & 1 != 0;
+            let fresh: bool8 = down && !b.pressed;
             match fresh {
                 true -> |text_input|::clear(@mutable b.text_input),
                 _ -> {}
@@ -72,11 +75,11 @@ public machine event(
             };
             let dx: u64 = left(w);
             let dy: u64 = top(h);
-            transition fresh && ready && x >= dx && y >= dy && x -| dx < 240 && y -| dy < 144 {
+            match fresh && ready && x >= dx && y >= dy && x -| dx < 240 && y -| dy < 144 {
                 true -> {
                     b.result = 0;
                     b.dirty = true;
-                    transition {
+                    match {
                         _ -> click(b, (x - dx) / 8, (y - dy) / 16)
                     }
                 },
@@ -99,7 +102,8 @@ public machine event(
             0
         },
         _ -> (0)
-    }
+    };
+    outcome
 }
 
 machine typed(
@@ -108,12 +112,12 @@ machine typed(
     group: u64,
     code: u64,
     action: u64,
-    repeat: bool
+    repeat: bool8
 ) -> u64
     terminates?
 {
     let update: |text_input|::Update = |text_input|::feed(@mutable b.text_input, channel, group, code, action);
-    transition {
+    let outcome: u64 = match {
         code <= 12 || b.list.epoch == 0 || b.form == |api|::DELETE || b.form == |api|::MOVE -> key(b, code, repeat),
         _ ->
             match update {
@@ -121,17 +125,19 @@ machine typed(
                 |text_input|::Update::Unhandled -> key(b, code, repeat),
                 _ -> 0
             }
-    }
+    };
+    outcome
 }
+
 machine key(
     b: @mutable |model|::State,
     code: u64,
-    repeat: bool
+    repeat: bool8
 ) -> u64
     terminates?
 {
-    let can_move: bool = b.form == 0 || b.form == |api|::MOVE;
-    transition {
+    let can_move: bool8 = b.form == 0 || b.form == |api|::MOVE;
+    let outcome: u64 = match {
         code == 6 || b.list.epoch == 0 -> (|model|::RELOAD),
         code == 5 -> |model|::submit(b),
         code == 52 && b.used > 0 && b.used <= 24 -> {
@@ -161,17 +167,19 @@ machine key(
         b.form == 0 && code == 11 -> |model|::begin(b, |api|::COPY),
         b.form == 0 && code == 12 -> |model|::begin(b, |api|::MOVE),
         _ -> (0)
-    }
+    };
+    outcome
 }
+
 machine type_key(
     b: @mutable |model|::State,
     ch: u64
 ) -> u64
     terminates?
 {
-    let allowed: bool = (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 32;
+    let allowed: bool8 = (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 32;
     let i: u64 = b.used;
-    transition i < 24 && allowed && (ch != 32 || i != 0) {
+    let outcome: u64 = match i < 24 && allowed && (ch != 32 || i != 0) {
         true -> {
             b.field[i] = ch as u8;
             b.used = i + 1;
@@ -182,20 +190,24 @@ machine type_key(
             0
         },
         false -> (0)
-    }
+    };
+    outcome
 }
+
 machine clamp(
     i: u64,
     count: u64
 ) -> u64 {
-    match i < count {
+    let outcome: u64 = match i < count {
         true -> i,
         false -> count -| 1
-    }
+    };
+    outcome
 }
+
 machine tab(
     b: @mutable |model|::State,
-    apps: bool
+    apps: bool8
 ) -> u64
     terminates?
 {
@@ -203,6 +215,7 @@ machine tab(
     |model|::reset(b);
     0
 }
+
 machine back(
     b: @mutable |model|::State
 ) -> u64
@@ -226,19 +239,19 @@ machine click(
     terminates?
 {
     let i: u64 = first(b) +| (y -| 2);
-    let picking: bool = b.form == |api|::MOVE;
-    let armed: bool = b.armed;
+    let picking: bool8 = b.form == |api|::MOVE;
+    let armed: bool8 = b.armed;
     b.armed = false;
-    transition {
+    let outcome: u64 = match {
         b.list.epoch == 0 -> (|model|::RELOAD),
         y == 0 -> tab(b, x >= 15),
         y == 1 && x < 4 -> back(b),
         b.form == 0 && y == 1 && x >= 27 -> (|model|::RELOAD),
         (b.form == 0 || picking) && y >= 2 && y < 7 && i < b.count -> {
-            let activate: bool = (armed || x >= 27) && b.cursor == i;
+            let activate: bool8 = (armed || x >= 27) && b.cursor == i;
             b.cursor = i;
             b.armed = true;
-            transition activate {
+            match activate {
                 true -> |model|::submit(b),
                 false -> (0)
             }
@@ -264,5 +277,6 @@ machine click(
         x < 12 -> |model|::begin(b, |api|::COPY),
         x < 17 -> |model|::begin(b, |api|::MOVE),
         _ -> |model|::begin(b, |api|::DELETE)
-    }
+    };
+    outcome
 }

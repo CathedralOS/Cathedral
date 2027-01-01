@@ -10,77 +10,141 @@ use helpers.omg;
 const ROUNDS: u64 = 32u64;
 const MSG_BANG: u64 = 0x21u64; // "!" (1 byte)
 
-public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
     let send_ep: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let recv_ep: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition launch < |kernel|::ERROR_BASE && send_ep < |kernel|::ERROR_BASE
-        && recv_ep < |kernel|::ERROR_BASE && clock < |kernel|::ERROR_BASE {
+    transition launch < |kernel|::ERROR_BASE && send_ep < |kernel|::ERROR_BASE && recv_ep < |kernel|::ERROR_BASE && clock < |kernel|::ERROR_BASE {
         true -> blocks? connect(gate, launch, send_ep, recv_ep, clock, tick),
         _ -> (1u64)
     }
 
-    machine connect(gate: @|kernel|::Gate, launch: u64, send_ep: u64, recv_ep: u64,
-        clock: u64, tick: |time|::Tick) -> u64
-    reaches none blocks? terminates? {
+    machine connect(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        send_ep: u64,
+        recv_ep: u64,
+        clock: u64,
+        tick: |time|::Tick
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition tick {
             |time|::Tick::Read { value } -> blocks? opened(gate, launch, send_ep, recv_ep, clock, value),
             |time|::Tick::Failed { code } -> (2u64)
         }
     }
 
-    machine opened(gate: @|kernel|::Gate, launch: u64, send_ep: u64, recv_ep: u64,
-        clock: u64, start_now: u64) -> u64
-    reaches none blocks? terminates? {
+    machine opened(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        send_ep: u64,
+        recv_ep: u64,
+        clock: u64,
+        start_now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable client: |connection|::Peer;
         let status: u64 = blocks? |connection|::connect(gate, @mutable client, send_ep, recv_ep, |time|::after(start_now, 200u64));
         let bad0: |task|::Exit = blocks? |task|::wait(gate, 0u64);
-        transition status == 0u64 && is_bad_handle(bad0) {
+        let condition: bool8 = status == 0u64 && is_bad_handle(bad0);
+        transition condition {
             true -> blocks? rounds(gate, launch, clock, @mutable client, 0u64, 0u64),
             _ -> (3u64)
         }
     }
 
-    machine rounds(gate: @|kernel|::Gate, launch: u64, clock: u64,
-        client: @mutable |connection|::Peer, round: u64, previous: u64) -> u64
-    requires round <= ROUNDS
-    reaches none blocks? terminates? {
+    machine rounds(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        clock: u64,
+        client: @mutable |connection|::Peer,
+        round: u64,
+        previous: u64
+    ) -> u64
+        requires round <= ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         transition round < ROUNDS {
             true -> blocks? round_step(gate, launch, clock, client, round, previous),
             _ -> blocks? finish(gate, client)
         }
     }
 
-    machine round_step(gate: @|kernel|::Gate, launch: u64, clock: u64,
-        client: @mutable |connection|::Peer, round: u64, previous: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine round_step(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        clock: u64,
+        client: @mutable |connection|::Peer,
+        round: u64,
+        previous: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, round);
         let busy: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, 0u64);
-        let stale_ok: bool = blocks? check_stale(gate, previous);
-        let probed: bool = |failures|::bad_wait(gate, child);
+        let stale_ok: bool8 = blocks? check_stale(gate, previous);
+        let probed: bool8 = |failures|::bad_wait(gate, child);
         transition child < |kernel|::ERROR_BASE && busy == |kernel|::BUSY && stale_ok && probed {
             true -> blocks? command_and_wait(gate, launch, clock, client, round, child),
             _ -> (4u64)
         }
     }
 
-    machine check_stale(gate: @|kernel|::Gate, previous: u64) -> bool reaches none blocks? {
+    machine check_stale(
+        gate: @|kernel|::Gate,
+        previous: u64
+    ) -> bool8
+        reaches none
+        blocks?
+    {
         transition previous != 0u64 {
             true -> blocks? wait_stale(gate, previous),
             _ -> (true)
         }
-        machine wait_stale(gate: @|kernel|::Gate, previous: u64) -> bool reaches none blocks? {
+
+        machine wait_stale(
+            gate: @|kernel|::Gate,
+            previous: u64
+        ) -> bool8
+            reaches none
+            blocks?
+        {
             is_bad_handle(blocks? |task|::wait(gate, previous))
         }
     }
 
-    machine command_and_wait(gate: @|kernel|::Gate, launch: u64, clock: u64,
-        client: @mutable |connection|::Peer, round: u64, child: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine command_and_wait(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        clock: u64,
+        client: @mutable |connection|::Peer,
+        round: u64,
+        child: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable command: [u64; 8];
         command[0] = round;
         command[1] = launch;
@@ -90,16 +154,26 @@ public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates
         let begun: u64 = blocks? |connection|::begin_bytes(gate, client, @command, 24u64);
         let fault: |task|::Exit = blocks? |task|::wait(gate, child);
         let second: |task|::Exit = blocks? |task|::wait(gate, child);
-        transition begun == 0u64 && is_ud2_fault(fault) && is_bad_handle(second) {
+        let condition: bool8 = begun == 0u64 && is_ud2_fault(fault) && is_bad_handle(second);
+        transition condition {
             true -> blocks? collect_reply(gate, launch, clock, client, round, child),
             _ -> (5u64)
         }
     }
 
-    machine collect_reply(gate: @|kernel|::Gate, launch: u64, clock: u64,
-        client: @mutable |connection|::Peer, round: u64, child: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine collect_reply(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        clock: u64,
+        client: @mutable |connection|::Peer,
+        round: u64,
+        child: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? collected(gate, launch, clock, client, round, child, value),
@@ -107,10 +181,20 @@ public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates
         }
     }
 
-    machine collected(gate: @|kernel|::Gate, launch: u64, clock: u64,
-        client: @mutable |connection|::Peer, round: u64, child: u64, current: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine collected(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        clock: u64,
+        client: @mutable |connection|::Peer,
+        round: u64,
+        child: u64,
+        current: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let reply: |connection|::Reply = blocks? |helpers|::client_collect(gate, client, clock, |time|::after(current, 100u64));
         transition reply {
             |connection|::Reply::Complete { frame, notification } -> blocks? check_reply(gate, launch, clock, client, round, child, frame),
@@ -118,34 +202,55 @@ public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates
         }
     }
 
-    machine check_reply(gate: @|kernel|::Gate, launch: u64, clock: u64,
-        client: @mutable |connection|::Peer, round: u64, child: u64, frame: |connection|::Frame) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine check_reply(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        clock: u64,
+        client: @mutable |connection|::Peer,
+        round: u64,
+        child: u64,
+        frame: |connection|::Frame
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         transition frame.bytes == 1u64 && (frame.payload[0] & 255u64) == MSG_BANG {
             true -> blocks? rounds(gate, launch, clock, client, round + 1u64, child),
             _ -> (8u64)
         }
     }
 
-    machine finish(gate: @|kernel|::Gate, client: @mutable |connection|::Peer) -> u64
-    reaches none blocks? terminates? {
+    machine finish(
+        gate: @|kernel|::Gate,
+        client: @mutable |connection|::Peer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |connection|::close(gate, client);
         let msg: [u8; 64] = "Cathedral supervision: 32 shared service incarnations completed\n";
-        transition |helpers|::write_marker(gate, @msg[..]) {
+        let condition: bool8 = |helpers|::write_marker(gate, @msg[..]);
+        transition condition {
             true -> (0u64),
             _ -> (9u64)
         }
     }
 
-    machine is_ud2_fault(exit: |task|::Exit) -> bool {
+    machine is_ud2_fault(
+        exit: |task|::Exit
+    ) -> bool8 {
         transition exit {
             |task|::Exit::Fault { vector, error, address, instruction } -> (vector == 6u64 && error == 0u64),
             _ -> (false)
         }
     }
 
-    machine is_bad_handle(exit: |task|::Exit) -> bool {
+    machine is_bad_handle(
+        exit: |task|::Exit
+    ) -> bool8 {
         transition exit {
             |task|::Exit::Failed { code } -> (code == |kernel|::BAD_HANDLE),
             _ -> (false)

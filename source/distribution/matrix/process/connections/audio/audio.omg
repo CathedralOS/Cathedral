@@ -13,9 +13,10 @@ use parent/upstream.omg;
 
 public machine owner_word(
     op: u64
-) -> bool {
+) -> bool8 {
     op == |wire|::MATRIX_AUDIO_POLICY || op == |wire|::MATRIX_AUDIO_REVOKE || op == |wire|::MATRIX_AUDIO_WITHDRAW
 }
+
 machine error(
     code: u64
 ) -> [u64; 8] {
@@ -35,17 +36,19 @@ public machine request(
     terminates?
 {
     mutable packet: [u64; 8] = words;
-    let active: bool = !context.audio_quarantined[slot] && !context.audio_revoked[slot];
-    let host: bool = match context.funding[slot] {
+    let active: bool8 = !context.audio_quarantined[slot] && !context.audio_revoked[slot];
+    let host: bool8 = match context.funding[slot] {
         |funding|::Funding::Growable { grant } -> true,
         _ -> false
     };
     let status: u64 = |audio_scope|::stamp(context.slots[slot].granted, active, host, slot, reader != 0u64, @mutable packet);
-    transition status == 0u64 {
+    let outcome: [u64; 8] = match status == 0u64 {
         true -> blocks? send_stamped(gate, context, slot, @packet, reader),
         _ -> (error(status))
-    }
+    };
+    outcome
 }
+
 machine send_stamped(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -59,13 +62,14 @@ machine send_stamped(
     terminates?
 {
     let op: u64 = packet[0];
-    let may_create: bool = |audio_scope|::is_open(op) || op == |wire|::AUDIO_POLICY_SET;
+    let may_create: bool8 = |audio_scope|::is_open(op) || op == |wire|::AUDIO_POLICY_SET;
     let answer: [u64; 8] = blocks? exchange(gate, context, packet, reader);
     // Sweep on retirement even when the reply to an accepted open was lost.
-    let uncertain: bool = answer[0] == |kernel|::IO_ERROR || answer[0] == |kernel|::TIMED_OUT || answer[0] == |kernel|::PEER_CLOSED;
+    let uncertain: bool8 = answer[0] == |kernel|::IO_ERROR || answer[0] == |kernel|::TIMED_OUT || answer[0] == |kernel|::PEER_CLOSED;
     context.audio_used[slot] = context.audio_used[slot] || (may_create && (answer[0] == 0u64 || uncertain));
     answer
 }
+
 public machine owner(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -76,11 +80,13 @@ public machine owner(
     terminates?
 {
     let slot: u64 = words[1];
-    let valid: bool = words[0] != |wire|::MATRIX_AUDIO_WITHDRAW || (words[2] | words[3] | words[4] | words[5] | words[6] | words[7]) == 0;
-    transition slot < 5u64 && valid {
+    let valid: bool8 = words[0] != |wire|::MATRIX_AUDIO_WITHDRAW || (words[2] | words[3] | words[4] | words[5] | words[6] | words[7]) == 0;
+    let outcome: [u64; 8] = match slot < 5u64 && valid {
         true -> blocks? owned(gate, context, slot, words),
         _ -> (error(|kernel|::INVALID_ARGUMENT))
-    }
+    };
+    outcome
+
     machine owned(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -93,11 +99,13 @@ public machine owner(
         terminates?
     {
         let packet: [u64; 8] = |audio_policy|::command(slot, @words);
-        transition context.slots[slot].live {
+        let outcome: [u64; 8] = match context.slots[slot].live {
             true -> blocks? send_owner(gate, context, slot, @packet),
             _ -> (error(|kernel|::DENIED))
-        }
+        };
+        outcome
     }
+
     machine send_owner(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -116,6 +124,7 @@ public machine owner(
         answer
     }
 }
+
 public machine toggle_mute(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -129,6 +138,7 @@ public machine toggle_mute(
     let words: [u64; 8] = |audio_policy|::toggle(slot, context.audio_policy[slot]);
     _ = blocks? owner(gate, context, words);
 }
+
 public machine retire(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -139,10 +149,11 @@ public machine retire(
     blocks?
     terminates?
 {
-    transition context.audio_used[slot] {
+    match context.audio_used[slot] {
         true -> blocks? sweep(gate, context, slot),
         _ -> {}
-    }
+    };
+
     machine sweep(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -170,6 +181,7 @@ public machine retire(
         context.audio_used[slot] = answer[0] != 0u64;
     }
 }
+
 machine exchange(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -195,6 +207,7 @@ machine exchange(
         _ -> blocks? root_exchange(gate, context, words, reader)
     }
 }
+
 machine root_exchange(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -210,6 +223,7 @@ machine root_exchange(
         _ -> 0u64
     };
     blocks? named(gate, context, lane, words, reader)
+
     machine named(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -221,12 +235,14 @@ machine root_exchange(
         reaches none
         blocks?
     {
-        transition {
+        let outcome: [u64; 8] = match {
             context.audio_failed[lane] -> (error(|kernel|::PEER_CLOSED)),
             context.audio_senders[lane] != 0u64 -> blocks? transmit(gate, context, lane, words, reader),
             _ -> blocks? connect_link(gate, context, lane, words, reader)
-        }
+        };
+        outcome
     }
+
     machine connect_link(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -239,11 +255,13 @@ machine root_exchange(
         blocks?
     {
         let status: u64 = blocks? |audio_setup|::open(gate, context);
-        transition status == 0u64 {
+        let outcome: [u64; 8] = match status == 0u64 {
             true -> blocks? transmit(gate, context, lane, words, reader),
             _ -> (error(status))
-        }
+        };
+        outcome
     }
+
     machine transmit(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -272,11 +290,13 @@ machine root_exchange(
             true -> |kernel|::Kernel::shared_send(gate, tx, @grant),
             _ -> |ipc|::send(gate, tx, words, 64u64)
         };
-        transition sent == 64u64 {
+        let outcome: [u64; 8] = match sent == 64u64 {
             true -> blocks? receive_ack(gate, context, lane),
             _ -> (error(sent))
-        }
+        };
+        outcome
     }
+
     machine receive_ack(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -287,11 +307,13 @@ machine root_exchange(
         blocks?
     {
         let tick: |time|::Tick = |time|::read(gate, context.clock);
-        transition tick {
+        let outcome: [u64; 8] = match tick {
             |time|::Tick::Read { value } -> blocks? until(gate, context, lane, |time|::after(value, 300u64)),
             |time|::Tick::Failed { code } -> lost(gate, context, lane, code)
-        }
+        };
+        outcome
     }
+
     machine until(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -309,6 +331,7 @@ machine root_exchange(
             _ -> lost(gate, context, lane, |kernel|::IO_ERROR)
         }
     }
+
     machine lost(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,

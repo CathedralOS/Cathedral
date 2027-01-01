@@ -30,6 +30,7 @@ public machine image(
         _ -> (|present_submission|::Submission::Answer { words: words })
     }
 }
+
 machine prepare_image(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -46,10 +47,12 @@ machine prepare_image(
 {
     blocks? |present_retention|::prune(gate, context, slot);
     let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
-    transition valid_image(frame.payload[5], frame.payload[6], frame.payload[7], pages) {
+    let condition: bool8 = valid_image(frame.payload[5], frame.payload[6], frame.payload[7], pages);
+    transition condition {
         true -> blocks? validated(gate, context, slot, incarnation, ticket, frame, object),
         _ -> blocks? refused(gate, context, slot, |kernel|::INVALID_ARGUMENT, object)
     }
+
     machine validated(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -70,6 +73,7 @@ machine prepare_image(
             |surfaces|::Updated::Refused { code } -> blocks? refused(gate, context, slot, code, object)
         }
     }
+
     machine refused(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -85,6 +89,7 @@ machine prepare_image(
         blocks? |present_retention|::release(gate, object);
         |present_retention|::poisoned(context, slot, code)
     }
+
     machine imaging(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -105,6 +110,7 @@ machine prepare_image(
             _ -> blocks? sending(gate, context, slot, incarnation, ticket, frame, packet, object)
         }
     }
+
     machine staging(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -118,11 +124,13 @@ machine prepare_image(
         terminates?
     {
         let status: u64 = |batch|::stage(@mutable context.batches[slot], frame.payload, object);
-        transition status == 0u64 {
+        let outcome: [u64; 8] = match status == 0u64 {
             true -> (|present_submission|::ok()),
             _ -> blocks? releasing(gate, object, status)
-        }
+        };
+        outcome
     }
+
     machine sending(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -138,12 +146,13 @@ machine prepare_image(
         blocks?
         terminates?
     {
-        let room: bool = |present_retention|::has_room(context, packet[2]);
+        let room: bool8 = |present_retention|::has_room(context, packet[2]);
         transition room {
             true -> blocks? shown(gate, context, slot, incarnation, ticket, frame, packet, object),
             _ -> blocks? releasing(gate, object, |kernel|::NO_MEMORY)
         }
     }
+
     machine shown(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -161,6 +170,7 @@ machine prepare_image(
     {
         blocks? deferred(gate, context, slot, ticket, frame, packet, object)
     }
+
     machine deferred(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -178,6 +188,7 @@ machine prepare_image(
         let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, object);
         |present_submission|::error(status)
     }
+
     machine releasing(
         gate: @|kernel|::Gate,
         object: u64,
@@ -191,22 +202,24 @@ machine prepare_image(
         |present_submission|::error(status)
     }
 }
+
 public machine valid_image(
     width: u64,
     height: u64,
     stride: u64,
     pages: u64
-) -> bool {
+) -> bool8 {
     transition stride >= 1u64 && width <= stride && stride <= 4096u64 && height <= 4096u64 && pages < |kernel|::ERROR_BASE && pages <= 16384u64 {
         true -> fits(width, height, stride, pages),
         _ -> (false)
     }
+
     machine fits(
         width: u64,
         height: u64,
         stride: u64,
         pages: u64
-    ) -> bool
+    ) -> bool8
         requires stride >= 1u64 && width <= stride && stride <= 4096u64 && height <= 4096u64 && pages <= 16384u64
     {
         transition height == 0u64 || width == 0u64 {
@@ -215,6 +228,7 @@ public machine valid_image(
         }
     }
 }
+
 // Both child and parent epochs were already verified by the transfer.
 public machine finish_image(
     gate: @|kernel|::Gate,
@@ -235,6 +249,7 @@ public machine finish_image(
         true -> blocks? committed(gate, context, slot, incarnation, frame, key, object),
         _ -> blocks? |present_retention|::release(gate, object)
     }
+
     machine committed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -253,6 +268,7 @@ public machine finish_image(
         blocks? |present_retention|::retain(gate, context, key, object);
     }
 }
+
 // Reject an image request missing its sealed payload.
 public machine image_missing(
     context: @mutable |shared_state|::State,

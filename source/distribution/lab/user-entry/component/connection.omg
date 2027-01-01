@@ -5,58 +5,135 @@ use {runtime}/time.omg;
 use connection_faults.omg;
 
 // The peer is the existing Rust Server, running in a separately isolated task.
-public machine check(gate: @|kernel|::Gate, mode: u64) -> u64 reaches none blocks? terminates? {
+public machine check(
+    gate: @|kernel|::Gate,
+    mode: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let startup: |main|::Startup = |main|::start(gate);
-    transition startup {
+    let outcome: u64 = match startup {
         |main|::Startup::Ready { environment } -> (blocks? environment_ready(gate, mode, environment)),
         _ -> (160u64)
-    }
+    };
+    outcome
 }
-machine environment_ready(gate: @|kernel|::Gate, mode: u64, environment: |main|::Environment) -> u64 reaches none blocks? terminates? {
-    transition environment.count == 2u64 {
+
+machine environment_ready(
+    gate: @|kernel|::Gate,
+    mode: u64,
+    environment: |main|::Environment
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let outcome: u64 = match environment.count == 2u64 {
         true -> (blocks? timed(gate, mode, environment)),
         _ -> (161u64)
-    }
+    };
+    outcome
 }
-machine timed(gate: @|kernel|::Gate, mode: u64, environment: |main|::Environment) -> u64 reaches none blocks? terminates? {
+
+machine timed(
+    gate: @|kernel|::Gate,
+    mode: u64,
+    environment: |main|::Environment
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: u64 = match tick {
         |time|::Tick::Read { value } -> (blocks? connected(gate, mode, environment, clock, value)),
         _ -> (162u64)
-    }
+    };
+    outcome
 }
-machine connected(gate: @|kernel|::Gate, mode: u64, environment: |main|::Environment, clock: u64, now: u64) -> u64 reaches none blocks? terminates? {
+
+machine connected(
+    gate: @|kernel|::Gate,
+    mode: u64,
+    environment: |main|::Environment,
+    clock: u64,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable peer: |connection_main|::Peer;
-    let status: u64 = blocks? |connection_main|::connect(gate, @mutable peer,
-        environment.endpoints[0], environment.endpoints[1], |time|::after(now, 300u64));
-    transition mode {
+    let status: u64 = blocks? |connection_main|::connect(gate, @mutable peer, environment.endpoints[0], environment.endpoints[1], |time|::after(now, 300u64));
+    let outcome: u64 = match mode {
         2u64 -> refused(peer, status, |kernel|::IO_ERROR),
         3u64 -> refused(peer, status, |kernel|::TIMED_OUT),
         _ -> (blocks? connected_mode(gate, @mutable peer, clock, mode, status))
-    }
+    };
+    outcome
 }
-machine connected_mode(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, mode: u64, status: u64) -> u64 reaches none blocks? terminates? {
-    transition mode >= 94u64 && status == 0u64 {
+
+machine connected_mode(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    mode: u64,
+    status: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let outcome: u64 = match mode >= 94u64 && status == 0u64 {
         true -> (blocks? |connection_faults|::check(gate, peer, clock, mode)),
         _ -> (blocks? ready(gate, peer, clock, status))
-    }
+    };
+    outcome
 }
-machine refused(peer: |connection_main|::Peer, status: u64, expected: u64) -> u64 {
-    transition status == expected && peer.sender == 0u64 && peer.receiver == 0u64
-        && peer.writer.handle == 0u64 && peer.reader.handle == 0u64 && peer.bell.wait == 0u64
-        && peer.bell.control == 0u64 && peer.signal == 0u64 {
+
+machine refused(
+    peer: |connection_main|::Peer,
+    status: u64,
+    expected: u64
+) -> u64 {
+    transition status == expected && peer.sender == 0u64 && peer.receiver == 0u64 && peer.writer.handle == 0u64 && peer.reader.handle == 0u64
+            && peer.bell.wait == 0u64 && peer.bell.control == 0u64 && peer.signal == 0u64 {
         true -> (0u64),
         _ -> (163u64)
     }
 }
-machine ready(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, status: u64) -> u64 reaches none blocks? terminates? {
-    transition status == 0u64 {
+
+machine ready(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    status: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let outcome: u64 = match status == 0u64 {
         true -> (blocks? request(gate, peer, clock, 1u64)),
         _ -> (blocks? finish(gate, peer, 164u64))
-    }
+    };
+    outcome
 }
-machine request(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
+
+machine request(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
     mutable payload: [u64; 8];
     payload[0] = index;
     // Distinct words cross both native copy boundaries, including the tail.
@@ -68,90 +145,235 @@ machine request(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, c
     payload[6] = 0x6666777788889999u64;
     payload[7] = index;
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: u64 = match tick {
         |time|::Tick::Read { value } -> (blocks? begin(gate, peer, clock, index, payload, |time|::after(value, 300u64))),
         _ -> (blocks? finish(gate, peer, 165u64))
-    }
+    };
+    outcome
 }
-machine begin(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64, payload: [u64; 8], deadline: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
+
+machine begin(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64,
+    payload: [u64; 8],
+    deadline: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |connection_main|::begin(gate, peer, @payload);
-    transition status == 0u64 {
+    let outcome: u64 = match status == 0u64 {
         true -> (blocks? busy(gate, peer, clock, index, payload, deadline)),
         _ -> (blocks? finish(gate, peer, 166u64))
-    }
+    };
+    outcome
 }
-machine busy(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64, payload: [u64; 8], deadline: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
+
+machine busy(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64,
+    payload: [u64; 8],
+    deadline: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |connection_main|::begin(gate, peer, @payload);
-    transition status == |kernel|::BUSY {
+    let outcome: u64 = match status == |kernel|::BUSY {
         true -> (blocks? poll(gate, peer, clock, index, deadline)),
         _ -> (blocks? finish(gate, peer, 167u64))
-    }
+    };
+    outcome
 }
-machine poll(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64, deadline: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
+
+machine poll(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64,
+    deadline: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
-    transition tick {
+    let outcome: u64 = match tick {
         |time|::Tick::Read { value } -> (blocks? polled(gate, peer, clock, index, deadline, value)),
         _ -> (blocks? finish(gate, peer, 168u64))
-    }
+    };
+    outcome
 }
-machine polled(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64, deadline: u64, now: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
+
+machine polled(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64,
+    deadline: u64,
+    now: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
     let reply: |connection_main|::Reply = blocks? |connection_main|::poll(gate, peer, now);
-    transition reply {
+    let outcome: u64 = match reply {
         |connection_main|::Reply::Complete { frame, notification } -> (blocks? received(gate, peer, clock, index, frame, notification)),
         |connection_main|::Reply::Object { frame, object } -> blocks? unexpected_object(gate, object),
         |connection_main|::Reply::Endpoint { frame, endpoint } -> unexpected(gate, endpoint),
         |connection_main|::Reply::Failed { code } -> (blocks? finish(gate, peer, 169u64)),
         |connection_main|::Reply::Pending -> (blocks? pending(gate, peer, clock, index, deadline, now))
-    }
+    };
+    outcome
 }
-machine pending(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64, deadline: u64, now: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
-    transition |time|::reached(now, deadline) {
+
+machine pending(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64,
+    deadline: u64,
+    now: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
+    let outcome: u64 = match |time|::reached(now, deadline) {
         true -> (blocks? finish(gate, peer, 170u64)),
         _ -> (blocks? waited(gate, peer, clock, index, deadline))
-    }
+    };
+    outcome
 }
-machine waited(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64, deadline: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
+
+machine waited(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64,
+    deadline: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |connection_main|::wait(gate, peer, deadline);
-    transition { _ -> (blocks? poll(gate, peer, clock, index, deadline)) }
+    let outcome: u64 = match {
+        _ -> (blocks? poll(gate, peer, clock, index, deadline))
+    };
+    outcome
 }
-machine received(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64, frame: |connection_main|::Frame, notification: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
-    let rights: bool = release(gate, index, notification);
-    transition rights && frame.bytes == 64u64 && frame.payload[0] == index
-        && frame.payload[1] == 0x1111222233334444u64 && frame.payload[2] == 0x2222333344445555u64
-        && frame.payload[3] == 0xabcdef9876543210u64 && frame.payload[4] == 0x4444555566667777u64
-        && frame.payload[5] == 0x5555666677778888u64 && frame.payload[6] == 0x6666777788889999u64
-        && frame.payload[7] == index {
+
+machine received(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64,
+    frame: |connection_main|::Frame,
+    notification: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
+    let rights: bool8 = release(gate, index, notification);
+    let outcome: u64 = match rights && frame.bytes == 64u64 && frame.payload[0] == index && frame.payload[1] == 0x1111222233334444u64 && frame.payload[2] == 0x2222333344445555u64
+            && frame.payload[3] == 0xabcdef9876543210u64 && frame.payload[4] == 0x4444555566667777u64 && frame.payload[5] == 0x5555666677778888u64
+            && frame.payload[6] == 0x6666777788889999u64 && frame.payload[7] == index {
         true -> (blocks? next(gate, peer, clock, index)),
         _ -> (blocks? finish(gate, peer, 171u64))
-    }
+    };
+    outcome
 }
-machine release(gate: @|kernel|::Gate, index: u64, notification: u64) -> bool reaches none {
+
+machine release(
+    gate: @|kernel|::Gate,
+    index: u64,
+    notification: u64
+) -> bool8
+    reaches none
+{
     transition notification != 0u64 {
         true -> released(gate, index, notification),
         _ -> (index % 2u64 == 1u64)
     }
-    machine released(gate: @|kernel|::Gate, index: u64, notification: u64) -> bool reaches none {
+
+    machine released(
+        gate: @|kernel|::Gate,
+        index: u64,
+        notification: u64
+    ) -> bool8
+        reaches none
+    {
         let denied: u64 = |kernel|::Kernel::notify_signal(gate, notification);
         let status: u64 = |kernel|::Kernel::notify_drop(gate, notification);
         index % 2u64 == 0u64 && denied == 0xfffffffffffffff3u64 && status == 0u64
     }
 }
-machine next(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, index: u64) -> u64 reaches none requires index >= 1u64 && index <= 16u64 blocks? terminates? {
-    transition index < 16u64 {
+
+machine next(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    index: u64
+) -> u64
+    reaches none
+    requires index >= 1u64 && index <= 16u64
+    blocks?
+    terminates?
+{
+    let outcome: u64 = match index < 16u64 {
         true -> (blocks? request(gate, peer, clock, index + 1u64)),
         _ -> (blocks? finish(gate, peer, 0u64))
-    }
+    };
+    outcome
 }
-machine finish(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, result: u64) -> u64 reaches none blocks? terminates? {
+
+machine finish(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    result: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |connection_main|::close(gate, peer);
     result
 }
-machine unexpected(gate: @|kernel|::Gate, endpoint: u64) -> u64 reaches none {
+
+machine unexpected(
+    gate: @|kernel|::Gate,
+    endpoint: u64
+) -> u64
+    reaches none
+{
     let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
     171u64
 }
 
-machine unexpected_object(gate: @|kernel|::Gate, object: u64) -> u64 reaches none blocks? terminates? {
+machine unexpected_object(
+    gate: @|kernel|::Gate,
+    object: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
     171u64
 }

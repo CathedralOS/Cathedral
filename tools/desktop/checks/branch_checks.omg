@@ -1,5 +1,5 @@
 // Exercise the selected paging provider separately from the regular desktop checks.
-use {system}/arguments.omg as args;
+use {system}/arguments/arguments.omg as args;
 use workspace/workspace.omg;
 use workspace/branches.omg;
 use windows/screen.omg;
@@ -10,16 +10,18 @@ use windows/projection.omg;
 use windows/nesting.omg;
 
 public machine requested(
-) -> bool {
+) -> bool8 {
     mutable flag: [u8; 16];
-    transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+    let outcome: bool8 = match |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
         |args|::ArgumentRead::Ok { length } ->
             (length == 15 && flag[0] == 45 && flag[1] == 45 && flag[2] == 99 && flag[3] == 104 && flag[4] == 101 && flag[5] == 99 && flag[6] == 107
                 && flag[7] == 45 && flag[8] == 110 && flag[9] == 101 && flag[10] == 115 && flag[11] == 116 && flag[12] == 105 && flag[13] == 110
                 && flag[14] == 103),
         _ -> (false)
-    }
+    };
+    outcome
 }
+
 public machine verify(
 ) -> i32
     blocks?
@@ -28,7 +30,7 @@ public machine verify(
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
     mutable path: |branches|::Path;
-    transition blocks? |stock|::mount(@mutable w.library) {
+    let outcome: i32 = match blocks? |stock|::mount(@mutable w.library) {
         true -> {
             |workspace|::start(@mutable w, @mutable s);
             |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 0x100000101, a: 400, b: 300 });
@@ -41,7 +43,8 @@ public machine verify(
             code
         },
         false -> (1)
-    }
+    };
+    outcome
 }
 
 machine exercise(
@@ -60,7 +63,7 @@ machine exercise(
         },
         false -> {}
     };
-    transition {
+    let outcome: i32 = match {
         w.depth != 1 || w.io.failed -> (2),
         !descend(path, w, s, 3) -> (3),
         w.depth != 1 || w.io.failed || w.base_depth != 9 || w.levels[0].bar.view.bounds.x != 0 -> (4),
@@ -69,7 +72,7 @@ machine exercise(
         _ -> {
             |workspace|::toggle(w, false);
             |workspace|::shortcut(w, s, 2);
-            transition {
+            match {
                 !w.descend || !|branches|::down(path, w, s) -> (6),
                 w.read_only_at != 1 -> (7),
                 !w.library.ready -> protect(path, w, s),
@@ -77,8 +80,10 @@ machine exercise(
                 _ -> (0)
             }
         }
-    }
+    };
+    outcome
 }
+
 machine protect(
     path: @mutable |branches|::Path,
     w: @mutable |workspace|::Session,
@@ -87,46 +92,52 @@ machine protect(
     terminates?
 {
     |workspace|::leave(w, s, true);
-    transition {
+    let outcome: i32 = match {
         !w.close_branch || !|branches|::close(path, w, s) -> (9),
         w.base_depth != 0 || !w.refused || w.io.failed || w.levels[0].notes.app.draft[0] != 97 -> (10),
         _ -> (0)
-    }
+    };
+    outcome
 }
+
 machine descend(
     path: @mutable |branches|::Path,
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen,
     remaining: u64
-) -> bool
+) -> bool8
     terminates?
 {
-    transition remaining > 0 {
+    let outcome: bool8 = match remaining > 0 {
         true -> {
-            transition step(w, s) && step(w, s) && step(w, s) && w.descend && !w.io.failed && |branches|::down(path, w, s) && consistent(w, s) {
+            match step(w, s) && step(w, s) && step(w, s) && w.descend && !w.io.failed && |branches|::down(path, w, s) && consistent(w, s) {
                 true -> descend(path, w, s, remaining - 1),
                 false -> (false)
             }
         },
         false -> (true)
-    }
+    };
+    outcome
 }
+
 machine resize_chain(
     path: @mutable |branches|::Path,
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen
-) -> bool
+) -> bool8
     terminates?
 {
     |branches|::resize(path, w, s, |viewport|::Size { width: 1357, height: 853 });
-    transition {
+    let outcome: bool8 = match {
         _ -> (w.base_depth == 9 && w.host.width == 1357 && consistent(w, s))
-    }
+    };
+    outcome
 }
+
 machine step(
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen
-) -> bool
+) -> bool8
     terminates?
 {
     |workspace|::shortcut(w, s, 2);
@@ -134,10 +145,11 @@ machine step(
         _ -> consistent(w, s)
     }
 }
+
 machine consistent(
     w: @|workspace|::Session,
     s: @|screen|::Screen
-) -> bool {
+) -> bool8 {
     let index: u64 = w.depth -| 1;
     let view: |viewport|::Size = s.size;
     let r: |place|::Rectangle = |workspace|::view(w);
@@ -146,49 +158,55 @@ machine consistent(
         && r.height == view.height && leased(@w.layers[index], r) && w.levels[index].bar.view.bounds.x == 0 && w.levels[index].bar.view.bounds.y == 0
         && w.levels[index].bar.view.bounds.width == view.width && w.levels[index].bar.view.bounds.height == view.height
 }
+
 machine leased(
     layer: @|projection|::Layer,
     picture: |place|::Rectangle
-) -> bool {
+) -> bool8 {
     let area: |place|::Rectangle = |projection|::area(layer);
     let outer: |place|::Rectangle = |nesting|::frame(@layer.window, area);
     inside(layer.parent, area) && inside(area, picture) && drag_limits(area) && outer.x +| outer.width <= area.width && outer.y +| outer.height <= area.height
+
     machine inside(
         parent: |place|::Rectangle,
         child: |place|::Rectangle
-    ) -> bool {
+    ) -> bool8 {
         child.x >= parent.x && child.y >= parent.y && child.x +| child.width <= parent.x +| parent.width && child.y +| child.height <= parent.y +| parent.height
     }
+
     machine drag_limits(
         area: |place|::Rectangle
-    ) -> bool {
+    ) -> bool8 {
         mutable window: |nesting|::Window;
         let frame: |place|::Rectangle = |nesting|::frame(@window, area);
-        transition |nesting|::usable(area) {
+        let outcome: bool8 = match |nesting|::usable(area) {
             true -> {
                 let x: u64 = area.x +| frame.x +| 32;
                 let y: u64 = area.y +| frame.y +| 12;
-                let started: bool = |nesting|::begin(@mutable window, area, x, y);
+                let started: bool8 = |nesting|::begin(@mutable window, area, x, y);
                 |nesting|::motion(@mutable window, area, 8192, 8192);
                 let moved: |place|::Rectangle = |nesting|::frame(@window, area);
                 _ = |nesting|::finish(@mutable window, area, 8192, 8192);
                 started && moved.x +| moved.width == area.width && moved.y +| moved.height == area.height
             },
             false -> (true)
-        }
+        };
+        outcome
     }
 }
+
 machine back(
     path: @mutable |branches|::Path,
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen,
     remaining: u64
-) -> bool
+) -> bool8
     terminates?
 {
-    transition {
+    let outcome: bool8 = match {
         remaining == 0 -> (true),
         !|branches|::up(path, w, s, false) || w.depth != 3 -> (false),
         _ -> back(path, w, s, remaining - 1)
-    }
+    };
+    outcome
 }

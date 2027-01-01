@@ -37,6 +37,7 @@ public NotesProvider satisfies |entry|::Program {
             true -> blocks? round(gate, clock, 0u64),
             _ -> (1u64)
         }
+
         machine round(
             gate: @|kernel|::Gate,
             clock: u64,
@@ -51,12 +52,13 @@ public NotesProvider satisfies |entry|::Program {
                 _ -> finish(gate)
             }
         }
+
         machine run_one(
             gate: @|kernel|::Gate,
             clock: u64,
             idx: u64,
-            retire_owner: bool,
-            full_document: bool
+            retire_owner: bool8,
+            full_document: bool8
         ) -> u64
             requires idx < 3u64
             reaches none
@@ -66,12 +68,14 @@ public NotesProvider satisfies |entry|::Program {
             let initial_budget: |common|::Budgets = |common|::snapshot_budgets(gate);
             let exercise_status: u64 = blocks? exercise(gate, clock, retire_owner, full_document);
             let final_budget: |common|::Budgets = |common|::snapshot_budgets(gate);
-            transition {
+            let outcome: u64 = match {
                 exercise_status != 0u64 -> (|common|::fail_code(gate, SUITE, exercise_status, idx, exercise_status)),
                 !|common|::budgets_equal(@initial_budget, @final_budget) -> (|common|::fail_code(gate, SUITE, 2u64, idx, 2u64)),
                 _ -> blocks? round(gate, clock, idx + 1u64)
-            }
+            };
+            outcome
         }
+
         machine finish(
             gate: @|kernel|::Gate
         ) -> u64
@@ -87,8 +91,8 @@ public NotesProvider satisfies |entry|::Program {
 machine exercise(
     gate: @|kernel|::Gate,
     clock: u64,
-    retire_owner: bool,
-    full_document: bool
+    retire_owner: bool8,
+    full_document: bool8
 ) -> u64
     reaches none
     blocks?
@@ -102,11 +106,12 @@ machine exercise(
         true -> blocks? serve(gate, clock, retire_owner, full_document, @mutable owner, @mutable child, @mutable storage),
         _ -> blocks? |application|::finish(gate, @mutable child, @mutable owner, @mutable storage, status)
     }
+
     machine serve(
         gate: @|kernel|::Gate,
         clock: u64,
-        retire_owner: bool,
-        full_document: bool,
+        retire_owner: bool8,
+        full_document: bool8,
         owner: @mutable |conn_main|::Peer,
         child: @mutable |admission|::Admitted,
         storage: @mutable |server_main|::Server
@@ -125,8 +130,8 @@ machine exercise(
 machine loop_step(
     gate: @|kernel|::Gate,
     clock: u64,
-    retire_owner: bool,
-    full_document: bool,
+    retire_owner: bool8,
+    full_document: bool8,
     owner: @mutable |conn_main|::Peer,
     child: @mutable |admission|::Admitted,
     storage_server: @mutable |server_main|::Server,
@@ -137,7 +142,7 @@ machine loop_step(
     terminates?
 {
     let server_event: |common|::MuxEvent = blocks? |common|::wait_servers(gate, clock, @mutable child.listener, true, storage_server, false, 0u64);
-    transition server_event {
+    let outcome: u64 = match server_event {
         |common|::MuxEvent::Client0 { frame } ->
             blocks? handle_control_request(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, frame),
         |common|::MuxEvent::Client1 { frame } -> {
@@ -152,7 +157,7 @@ machine loop_step(
                 scenario_state.polls,
                 frame
             );
-            transition status == 0u64 {
+            match status == 0u64 {
                 true -> blocks? loop_step(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
                 _ -> (status)
             }
@@ -160,14 +165,15 @@ machine loop_step(
         |common|::MuxEvent::Failed0 { code } -> (|common|::fail_code(gate, SUITE, 22u64, code, 22u64)),
         |common|::MuxEvent::Failed1 { code } -> (|common|::fail_code(gate, SUITE, 23u64, code, 23u64)),
         _ -> (24u64)
-    }
+    };
+    outcome
 }
 
 machine handle_control_request(
     gate: @|kernel|::Gate,
     clock: u64,
-    retire_owner: bool,
-    full_document: bool,
+    retire_owner: bool8,
+    full_document: bool8,
     owner: @mutable |conn_main|::Peer,
     child: @mutable |admission|::Admitted,
     storage_server: @mutable |server_main|::Server,
@@ -183,10 +189,9 @@ machine handle_control_request(
         true -> {
             scenario_state.color = words[7];
         },
-        false -> {
-        }
+        false -> {}
     };
-    transition {
+    let outcome: u64 = match {
         frame.bytes != 64u64 -> (25u64),
         words[0u64] == |services|::ACQUIRE ->
             blocks? reply_acquire(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, @words),
@@ -208,12 +213,14 @@ machine handle_control_request(
                 [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
             ),
         _ -> (|common|::fail_code(gate, SUITE, 26u64, words[0u64], 26u64))
-    }
+    };
+    outcome
+
     machine reply_plain(
         gate: @|kernel|::Gate,
         clock: u64,
-        retire_owner: bool,
-        full_document: bool,
+        retire_owner: bool8,
+        full_document: bool8,
         owner: @mutable |conn_main|::Peer,
         child: @mutable |admission|::Admitted,
         storage_server: @mutable |server_main|::Server,
@@ -230,11 +237,12 @@ machine handle_control_request(
             _ -> (27u64)
         }
     }
+
     machine reply_acquire(
         gate: @|kernel|::Gate,
         clock: u64,
-        retire_owner: bool,
-        full_document: bool,
+        retire_owner: bool8,
+        full_document: bool8,
         owner: @mutable |conn_main|::Peer,
         child: @mutable |admission|::Admitted,
         storage_server: @mutable |server_main|::Server,
@@ -251,11 +259,12 @@ machine handle_control_request(
             _ -> (result)
         }
     }
+
     machine handle_poll(
         gate: @|kernel|::Gate,
         clock: u64,
-        retire_owner: bool,
-        full_document: bool,
+        retire_owner: bool8,
+        full_document: bool8,
         owner: @mutable |conn_main|::Peer,
         child: @mutable |admission|::Admitted,
         storage_server: @mutable |server_main|::Server,
@@ -266,7 +275,7 @@ machine handle_control_request(
         terminates?
     {
         scenario_state.polls = scenario_state.polls +% 1u64;
-        transition {
+        let outcome: u64 = match {
             scenario_state.polls == 1u64 ->
                 blocks? reply_plain(
                     gate,
@@ -304,13 +313,15 @@ machine handle_control_request(
                     [0u64, 77u64, 640u64, 480u64, 0u64, 2u64, 6u64, 1u64]
                 ),
             _ -> (31u64)
-        }
+        };
+        outcome
     }
+
     machine handle_surface(
         gate: @|kernel|::Gate,
         clock: u64,
-        retire_owner: bool,
-        full_document: bool,
+        retire_owner: bool8,
+        full_document: bool8,
         owner: @mutable |conn_main|::Peer,
         child: @mutable |admission|::Admitted,
         storage_server: @mutable |server_main|::Server,
@@ -334,11 +345,12 @@ machine handle_control_request(
             [0u64, sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
         )
     }
+
     machine handle_image(
         gate: @|kernel|::Gate,
         clock: u64,
-        retire_owner: bool,
-        full_document: bool,
+        retire_owner: bool8,
+        full_document: bool8,
         owner: @mutable |conn_main|::Peer,
         child: @mutable |admission|::Admitted,
         storage_server: @mutable |server_main|::Server,
@@ -351,15 +363,17 @@ machine handle_control_request(
     {
         scenario_state.images = scenario_state.images +% 1u64;
         let obj: u64 = child.listener.object;
-        transition obj != 0u64 && (blocks? |common|::object_any_nonzero(gate, obj)) {
+        let condition: bool8 = obj != 0u64 && (blocks? |common|::object_any_nonzero(gate, obj));
+        transition condition {
             true -> blocks? check_img(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, words),
             _ -> (32u64)
         }
+
         machine check_img(
             gate: @|kernel|::Gate,
             clock: u64,
-            retire_owner: bool,
-            full_document: bool,
+            retire_owner: bool8,
+            full_document: bool8,
             owner: @mutable |conn_main|::Peer,
             child: @mutable |admission|::Admitted,
             storage_server: @mutable |server_main|::Server,
@@ -372,9 +386,9 @@ machine handle_control_request(
         {
             let w: u64 = words[5u64];
             let h: u64 = words[6u64];
-            let toolbar: bool = w == 240u64 && h == 16u64 && words[3] == 10u64 && words[4] == 2u64;
-            let text: bool = w == 240u64 && h == 48u64 && words[3] == 10u64 && words[4] == 20u64;
-            let valid_dims: bool = text || (w == 20u64 && h == 16u64) || toolbar;
+            let toolbar: bool8 = w == 240u64 && h == 16u64 && words[3] == 10u64 && words[4] == 2u64;
+            let text: bool8 = w == 240u64 && h == 48u64 && words[3] == 10u64 && words[4] == 20u64;
+            let valid_dims: bool8 = text || (w == 20u64 && h == 16u64) || toolbar;
             transition {
                 !valid_dims -> (33u64),
                 toolbar && scenario_state.store.saves == 0u64 ->
@@ -403,26 +417,26 @@ machine handle_control_request(
 machine after_save(
     gate: @|kernel|::Gate,
     clock: u64,
-    retire_owner: bool,
-    full_document: bool,
+    retire_owner: bool8,
+    full_document: bool8,
     owner: @mutable |conn_main|::Peer,
     child: @mutable |admission|::Admitted,
     storage_server: @mutable |server_main|::Server,
     scenario_state: @mutable State,
-    text: bool
+    text: bool8
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    transition {
+    let outcome: u64 = match {
         !text -> (33u64),
         scenario_state.store.phase in |notes_store|::Phase::Done -> {
-            let complete: bool = match full_document {
+            let complete: bool8 = match full_document {
                 true -> scenario_state.polls == 14u64 && scenario_state.store.reads == 3u64,
                 false -> scenario_state.polls == 13u64 && scenario_state.store.reads == 2u64
             };
-            let clean: bool = complete && scenario_state.color == 0x27664au64 && (blocks? |notes_store|::survey(gate, clock, owner, full_document, 2, 0, 0));
+            let clean: bool8 = complete && scenario_state.color == 0x27664au64 && (blocks? |notes_store|::survey(gate, clock, owner, full_document, 2, 0, 0));
             match clean {
                 true -> 0u64,
                 false -> 51u64
@@ -432,14 +446,15 @@ machine after_save(
         retire_owner -> (0u64),
         !(blocks? |notes_store|::survey(gate, clock, owner, full_document, 1, |kernel|::IO_ERROR, 1)) -> (37u64),
         _ -> blocks? notes_idle_check(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state)
-    }
+    };
+    outcome
 }
 
 machine notes_idle_check(
     gate: @|kernel|::Gate,
     clock: u64,
-    retire_owner: bool,
-    full_document: bool,
+    retire_owner: bool8,
+    full_document: bool8,
     owner: @mutable |conn_main|::Peer,
     child: @mutable |admission|::Admitted,
     storage_server: @mutable |server_main|::Server,
@@ -449,17 +464,18 @@ machine notes_idle_check(
     blocks?
     terminates?
 {
-    let initial: bool = scenario_state.polls == 1u64 && scenario_state.images == 3u64;
-    let uncertain: bool = |notes_store|::retry(@scenario_state.store, scenario_state.polls +| 1u64, full_document);
+    let initial: bool8 = scenario_state.polls == 1u64 && scenario_state.images == 3u64;
+    let uncertain: bool8 = |notes_store|::retry(@scenario_state.store, scenario_state.polls +| 1u64, full_document);
     transition initial || uncertain {
         true -> blocks? do_idle(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
         _ -> (34u64)
     }
+
     machine do_idle(
         gate: @|kernel|::Gate,
         clock: u64,
-        retire_owner: bool,
-        full_document: bool,
+        retire_owner: bool8,
+        full_document: bool8,
         owner: @mutable |conn_main|::Peer,
         child: @mutable |admission|::Admitted,
         storage_server: @mutable |server_main|::Server,
@@ -487,11 +503,12 @@ machine notes_idle_check(
             _ -> (35u64)
         }
     }
+
     machine wake_next(
         gate: @|kernel|::Gate,
         clock: u64,
-        retire_owner: bool,
-        full_document: bool,
+        retire_owner: bool8,
+        full_document: bool8,
         owner: @mutable |conn_main|::Peer,
         child: @mutable |admission|::Admitted,
         storage_server: @mutable |server_main|::Server,

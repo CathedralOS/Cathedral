@@ -6,25 +6,26 @@ use {aml}/objects/object_references.omg;
 use {aml}/namespace/name_text.omg;
 use {execution}/names/execution_names.omg;
 use {omega}/language/core/authority/process_authority.omg as proc;
-use {system}/arguments.omg as args;
-use {system}/console.omg;
+use {system}/arguments/arguments.omg as args;
+use {system}/console/console.omg;
 
 data Indices [copy] {
     cells: [u64; 8];
     count: u64;
 }
+
 machine arguments(
     out: @mutable Indices,
     at: u64,
     first_arg: u64
-) -> bool
+) -> bool8
     requires at <= 8
     reaches |proc|::ProcessArguments
     terminates by 8 - at
 {
     mutable arg: [u8; 3];
     let value: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(first_arg +% at, @mutable arg[..]);
-    transition value {
+    let outcome: bool8 = match value {
         |args|::ArgumentRead::End -> true,
         |args|::ArgumentRead::Ok { length } ->
             match at < 8 && length > 0 && length <= 2 {
@@ -32,7 +33,7 @@ machine arguments(
                 true -> {
                     let first: u64 = digit(arg[0]);
                     let second: u64 = digit(arg[1]);
-                    transition {
+                    match {
                         first > 9 -> false,
                         length == 2 && second > 9 -> false,
                         _ -> {
@@ -40,7 +41,7 @@ machine arguments(
                                 1 -> first,
                                 _ -> first * 10 + second
                             };
-                            transition index < 64 {
+                            match index < 64 {
                                 false -> false,
                                 true -> {
                                     out.cells[at] = index;
@@ -53,8 +54,10 @@ machine arguments(
                 }
             },
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine digit(
     byte: u8
 ) -> u64 {
@@ -63,6 +66,7 @@ machine digit(
         false -> 10
     }
 }
+
 machine select(
     space: @|model|::Namespace,
     object: u64,
@@ -72,7 +76,7 @@ machine select(
     requires at <= 8
     terminates by 8 - at
 {
-    transition at < indices.count && at < 8 {
+    let dispatch_result: |model|::ReferenceState = match at < indices.count && at < 8 {
         false -> |model|::ReferenceState {
                 outcome: |model|::Outcome::Success,
                 object: object,
@@ -81,13 +85,15 @@ machine select(
             },
         true -> {
             let child: |model|::ReferenceState = |object_references|::package_element(space, object, indices.cells[at], 64);
-            transition child.outcome == |model|::Outcome::Success {
+            match child.outcome == |model|::Outcome::Success {
                 true -> select(space, child.object, indices, at + 1),
                 false -> child
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine reference(
     space: @|model|::Namespace,
     name: |model|::Path,
@@ -96,14 +102,16 @@ machine reference(
     reaches |proc|::StandardOutput
 {
     let found: |model|::Lookup = |execution_names|::execution_lookup(space, name, scope);
-    transition found.outcome == |model|::Outcome::Success {
+    let dispatch_result: i32 = match found.outcome == |model|::Outcome::Success {
         false -> {
             |console|::Console::write_line("Unresolved package name");
             4
         },
         true -> show_name(found.path)
-    }
+    };
+    dispatch_result
 }
+
 // A method Package can retain the stable ID of its named object. Report the
 // surviving declaration even if the caller originally used an alias.
 machine bound_name(
@@ -113,20 +121,22 @@ machine bound_name(
     reaches |proc|::StandardOutput
 {
     let found: |model|::Lookup = |namespace|::primary_name(space, object, 0);
-    match found.outcome == |model|::Outcome::Success {
+    let dispatch_result: i32 = match found.outcome == |model|::Outcome::Success {
         true -> show_name(found.path),
         false -> {
             |console|::Console::write_line("Unresolved package name");
             4
         }
-    }
+    };
+    dispatch_result
 }
+
 machine show_name(
     path: |model|::Path
 ) -> i32
     reaches |proc|::StandardOutput
 {
-    transition |name_text|::format(path) {
+    let outcome: i32 = match |name_text|::format(path) {
         |name_text|::TextResult::Text { length, bytes } ->
             match length <= 256 {
                 true -> {
@@ -137,5 +147,6 @@ machine show_name(
                 false -> 4
             },
         _ -> 4
-    }
+    };
+    outcome
 }

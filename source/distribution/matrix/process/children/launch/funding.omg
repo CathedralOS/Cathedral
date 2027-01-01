@@ -21,6 +21,7 @@ use lifecycle/reservations.omg as child_reservations;
 use launch/transport_funding.omg;
 
 public const LOCAL: u64 = 5u64;
+
 public machine begin(
     context: @mutable |shared_state|::State,
     needed: [u64; 5]
@@ -29,6 +30,7 @@ public machine begin(
         true -> retained(context, needed),
         _ -> (|kernel|::BUSY)
     }
+
     machine retained(
         context: @mutable |shared_state|::State,
         needed: [u64; 5]
@@ -40,16 +42,19 @@ public machine begin(
         0u64
     }
 }
+
 public machine cancel(
     context: @mutable |shared_state|::State
 ) {
     context.funding_work[LOCAL].cancelled = true;
 }
+
 public machine ready(
     context: @|shared_state|::State
-) -> bool {
+) -> bool8 {
     context.funding_work[LOCAL].phase == |funding|::Phase::Finished
 }
+
 public machine take(
     context: @mutable |shared_state|::State
 ) -> u64 {
@@ -58,6 +63,7 @@ public machine take(
     context.funding_work[LOCAL] = empty;
     status
 }
+
 // Owner/setup admission still uses a synchronous wrapper. It shares the same
 // request owner and receiver, so it cannot consume a child's retained reply.
 public machine ensure(
@@ -75,6 +81,7 @@ public machine ensure(
         true -> blocks? waiting(gate, context),
         _ -> (status)
     }
+
     machine waiting(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -89,6 +96,7 @@ public machine ensure(
             _ -> (|kernel|::IO_ERROR)
         }
     }
+
     machine polled(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -100,11 +108,13 @@ public machine ensure(
     {
         blocks? |connection|::step(gate, context, now);
         blocks? step(gate, context);
-        transition ready(context) {
+        let condition: bool8 = ready(context);
+        transition condition {
             true -> take(context),
             _ -> blocks? parked(gate, context, now)
         }
     }
+
     machine parked(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -118,6 +128,7 @@ public machine ensure(
         blocks? waiting(gate, context)
     }
 }
+
 public machine fund(
     context: @mutable |shared_state|::State,
     slot: u64,
@@ -126,10 +137,12 @@ public machine fund(
 ) -> |present_submission|::Submission
     requires slot <= 4u64
 {
-    transition |geometry|::zeros_from(@words, 6u64) && context.slots[slot].live && context.reservations[slot] != 0u64 {
+    let outcome: |present_submission|::Submission = match |geometry|::zeros_from(@words, 6u64) && context.slots[slot].live && context.reservations[slot] != 0u64 {
         true -> offered(context, slot, ticket, words),
         _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
-    }
+    };
+    outcome
+
     machine offered(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -138,12 +151,14 @@ public machine fund(
     ) -> |present_submission|::Submission
         requires slot <= 4u64
     {
-        transition context.funding[slot] {
+        let outcome: |present_submission|::Submission = match context.funding[slot] {
             |resources_funding|::Funding::Growable { grant } ->
                 checked(context, slot, ticket, words, |resources_funding|::increased(grant, [words[1], words[2], words[3], words[4], words[5]])),
             _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
-        }
+        };
+        outcome
     }
+
     machine checked(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -153,11 +168,13 @@ public machine fund(
     ) -> |present_submission|::Submission
         requires slot <= 4u64
     {
-        transition increase {
+        let outcome: |present_submission|::Submission = match increase {
             |resources_funding|::Increase::Granted { grant } -> retained(context, slot, ticket, words, grant),
             _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::NO_MEMORY) })
-        }
+        };
+        outcome
     }
+
     machine retained(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -167,11 +184,13 @@ public machine fund(
     ) -> |present_submission|::Submission
         requires slot <= 4u64
     {
-        transition context.funding_work[slot].phase == |funding|::Phase::Idle {
+        let outcome: |present_submission|::Submission = match context.funding_work[slot].phase == |funding|::Phase::Idle {
             true -> held(context, slot, ticket, words, grant),
             _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::BUSY) })
-        }
+        };
+        outcome
     }
+
     machine held(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -182,11 +201,13 @@ public machine fund(
         requires slot <= 4u64
     {
         let status: u64 = hold(context, slot, ticket);
-        transition status == 0u64 {
+        let outcome: |present_submission|::Submission = match status == 0u64 {
             true -> started(context, slot, words, grant, ticket),
             _ -> (|present_submission|::Submission::Answer { words: error(status) })
-        }
+        };
+        outcome
     }
+
     machine started(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -206,6 +227,7 @@ public machine fund(
         |present_submission|::Submission::Pending
     }
 }
+
 machine hold(
     context: @mutable |shared_state|::State,
     slot: u64,
@@ -213,11 +235,13 @@ machine hold(
 ) -> u64
     requires slot <= 4u64
 {
-    transition context.slots[slot].listener.peer.pipeline {
+    let outcome: u64 = match context.slots[slot].listener.peer.pipeline {
         true -> (|responses|::retain(context, slot, ticket)),
         _ -> (0u64)
-    }
+    };
+    outcome
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -228,6 +252,7 @@ public machine step(
 {
     blocks? visit(gate, context, 0u64);
 }
+
 machine visit(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -242,6 +267,7 @@ machine visit(
         true -> blocks? one(gate, context, index),
         _ -> done()
     }
+
     machine one(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -258,26 +284,29 @@ machine visit(
         }
     }
 }
+
 machine current(
     context: @|shared_state|::State,
     index: u64
-) -> bool
+) -> bool8
     requires index <= 5u64
 {
     transition index < 5u64 {
         true -> child(context, index),
         _ -> (!context.funding_work[index].cancelled)
     }
+
     machine child(
         context: @|shared_state|::State,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index <= 4u64
     {
         context.slots[index].live && !context.retire_after_present[index] && context.reservations[index] == context.funding_work[index].reservation
             && |deferred|::matches(@context.slots[index].listener, context.funding_work[index].ticket)
     }
 }
+
 machine advance(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -290,15 +319,16 @@ machine advance(
 {
     let phase: |funding|::Phase = context.funding_work[index].phase;
     let slots_needed: u64 = context.funding_work[index].needed[3];
-    transition {
+    match {
         phase == |funding|::Phase::Idle -> done(),
         phase == |funding|::Phase::Finished -> blocks? finish(gate, context, index),
         phase == |funding|::Phase::Waiting || phase == |funding|::Phase::WaitingSlots -> receive(gate, context, index, phase == |funding|::Phase::WaitingSlots),
         !current(context, index) -> completed(context, index, |kernel|::DENIED),
         phase == |funding|::Phase::Slots -> blocks? request(gate, context, index, [0u64, 0u64, 0u64, slots_needed, 0u64], true),
         _ -> blocks? cover(gate, context, index)
-    }
+    };
 }
+
 machine cover(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -314,10 +344,11 @@ machine cover(
     let needed: [u64; 5] = context.funding_work[index].needed;
     let owed: [u64; 5] = |transport_funding|::owed(context, needed);
     let spare: |main|::Spare = |main|::spare(gate);
-    transition spare {
+    match spare {
         |main|::Spare::Known { amounts } -> blocks? short(gate, context, index, |resources_funding|::shortfall(amounts, owed)),
         |main|::Spare::Failed { code } -> completed(context, index, code)
-    }
+    };
+
     machine short(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -329,18 +360,20 @@ machine cover(
         blocks?
         terminates?
     {
-        transition |resources_funding|::nothing(delta) {
+        let condition: bool8 = |resources_funding|::nothing(delta);
+        transition condition {
             true -> funded(gate, context, index, false),
             _ -> blocks? request(gate, context, index, delta, false)
         }
     }
 }
+
 machine request(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     index: u64,
     delta: [u64; 5],
-    slots: bool
+    slots: bool8
 )
     reaches none
     requires index <= 5u64
@@ -351,6 +384,7 @@ machine request(
         true -> blocks? submitted(gate, context, index, delta, slots),
         _ -> refused_root(gate, context, index, delta)
     }
+
     machine refused_root(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -363,12 +397,13 @@ machine request(
         |report|::funding_shortfall(gate, delta);
         completed(context, index, |kernel|::NO_MEMORY);
     }
+
     machine submitted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         index: u64,
         delta: [u64; 5],
-        slots: bool
+        slots: bool8
     )
         reaches none
         requires index <= 5u64
@@ -382,12 +417,13 @@ machine request(
             _ -> completed(context, index, status)
         }
     }
+
     machine pending(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         index: u64,
         delta: [u64; 5],
-        slots: bool
+        slots: bool8
     )
         reaches none
         requires index <= 5u64
@@ -398,6 +434,7 @@ machine request(
             _ -> waiting(context, index)
         }
     }
+
     machine waiting(
         context: @mutable |shared_state|::State,
         index: u64
@@ -406,6 +443,7 @@ machine request(
     {
         context.funding_work[index].phase = |funding|::Phase::Waiting;
     }
+
     machine waiting_slots(
         context: @mutable |shared_state|::State,
         index: u64
@@ -415,11 +453,12 @@ machine request(
         context.funding_work[index].phase = |funding|::Phase::WaitingSlots;
     }
 }
+
 machine receive(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     index: u64,
-    slots: bool
+    slots: bool8
 )
     reaches none
     requires index <= 5u64
@@ -428,28 +467,30 @@ machine receive(
         true -> received(gate, context, index, slots),
         _ -> done()
     }
+
     machine received(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         index: u64,
-        slots: bool
+        slots: bool8
     )
         reaches none
         requires index <= 5u64
     {
         let words: [u64; 8] = |connection|::take_funding(context);
-        transition {
+        match {
             !current(context, index) -> completed(context, index, |kernel|::DENIED),
             words[0] != 0u64 -> completed(context, index, words[0]),
             _ -> funded(gate, context, index, slots)
-        }
+        };
     }
 }
+
 machine funded(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     index: u64,
-    retried: bool
+    retried: bool8
 )
     reaches none
     requires index <= 5u64
@@ -458,11 +499,12 @@ machine funded(
         true -> growing(gate, context, index, retried),
         _ -> completed(context, index, 0u64)
     }
+
     machine growing(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         slot: u64,
-        retried: bool
+        retried: bool8
     )
         reaches none
         requires slot <= 4u64
@@ -474,6 +516,7 @@ machine funded(
             _ -> completed(context, slot, |kernel|::NO_MEMORY)
         }
     }
+
     machine granted(
         context: @mutable |shared_state|::State,
         slot: u64
@@ -483,6 +526,7 @@ machine funded(
         context.funding[slot] = |resources_funding|::Funding::Growable { grant: context.funding_work[slot].grant };
         completed(context, slot, 0u64);
     }
+
     machine slots(
         context: @mutable |shared_state|::State,
         slot: u64
@@ -492,6 +536,7 @@ machine funded(
         context.funding_work[slot].phase = |funding|::Phase::Slots;
     }
 }
+
 machine completed(
     context: @mutable |shared_state|::State,
     index: u64,
@@ -502,6 +547,7 @@ machine completed(
     context.funding_work[index].status = status;
     context.funding_work[index].phase = |funding|::Phase::Finished;
 }
+
 machine finish(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -516,6 +562,7 @@ machine finish(
         true -> blocks? child(gate, context, index),
         _ -> done()
     }
+
     machine child(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -531,6 +578,7 @@ machine finish(
             _ -> blocks? reply(gate, context, slot)
         }
     }
+
     machine reply(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -547,16 +595,19 @@ machine finish(
         let status: u64 = blocks? |responses|::send(gate, context, slot, work.ticket, error(work.status));
     }
 }
+
 public machine pending(
     context: @|shared_state|::State
-) -> bool {
+) -> bool8 {
     context.funding_work[0].phase != |funding|::Phase::Idle || context.funding_work[1].phase != |funding|::Phase::Idle || context.funding_work[2].phase != |funding|::Phase::Idle
         || context.funding_work[3].phase != |funding|::Phase::Idle || context.funding_work[4].phase != |funding|::Phase::Idle || context.funding_work[5].phase != |funding|::Phase::Idle
 }
+
 machine error(
     code: u64
 ) -> [u64; 8] {
     [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
 }
+
 machine done() {
 }

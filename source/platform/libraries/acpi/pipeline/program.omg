@@ -19,9 +19,9 @@ use {aml}/operators/object_conversions.omg;
 use {integer_helpers}/integers.omg;
 
 public data Program [copy] {
-    loaded: bool;
-    initialized_for_width: bool;
-    device_initialization_started: bool;
+    loaded: bool8;
+    initialized_for_width: bool8;
+    device_initialization_started: bool8;
     initial_size: |integers|::IntegerSize;
     source: [u8; 1024];
     length: u64;
@@ -37,6 +37,7 @@ public data Prepared {
     offset: u64;
     program: Program;
 }
+
 // Capture the entire initialized array by value. Later mutation of the caller's
 // array cannot replace bytes behind retained spans in this program snapshot.
 public machine prepare_program(
@@ -55,7 +56,7 @@ public machine prepare_program(
     program.unit = unit;
     program.store.space = observed.load.space;
     program.definitions = observed.definitions;
-    transition observed.load.outcome == |model|::Outcome::Success {
+    let dispatch_result: Prepared = match observed.load.outcome == |model|::Outcome::Success {
         false -> Prepared {
                 outcome: observed.load.outcome,
                 offset: observed.load.offset,
@@ -64,7 +65,7 @@ public machine prepare_program(
         true -> {
             let initial: u64 = program.store.space.object_count;
             let status: |model|::Outcome = |field_members|::capture(@input, length, unit, @mutable program.store, @mutable program.wide_members, 0, initial);
-            transition status == |model|::Outcome::Success {
+            match status == |model|::Outcome::Success {
                 true -> {
                     program.loaded = true;
                     program.sources = |table_sources|::first(unit, length);
@@ -83,8 +84,10 @@ public machine prepare_program(
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 // No replacement-source or reload parameter exists. All methods in this initial
 // wrapper must refer to this one retained unit. Multi-unit dispatch stays absent.
 public machine run_program(
@@ -98,6 +101,7 @@ public machine run_program(
     let result: |engine|::ExecutionResult = run_program_limited(program, path, arguments, count, size, budget, 64, 16384);
     result
 }
+
 // Result quotas are per public call and shared by the whole reachable graph.
 // Invalid quota requests fail before method execution or argument allocation.
 public machine run_program_limited(
@@ -133,6 +137,7 @@ public machine run_program_with_table(
         false -> |engine|::admission_failure(valid)
     }
 }
+
 machine run_selected(
     program: @mutable Program,
     path: |model|::Path,
@@ -145,7 +150,7 @@ machine run_selected(
     snapshot: @[u8],
     range: |table_locations|::MemoryRange
 ) -> |engine|::ExecutionResult {
-    let valid: bool = |result_graph|::limits_valid(result_objects, result_bytes);
+    let valid: bool8 = |result_graph|::limits_valid(result_objects, result_bytes);
     transition {
         !program.loaded || (program.initialized_for_width && program.initial_size != size) ->
             (|engine|::ExecutionResult {
@@ -188,6 +193,7 @@ machine run_selected(
             }),
         _ -> execute(program, path, arguments, count, size, budget, result_objects, result_bytes, snapshot, range)
     }
+
     machine execute(
         program: @mutable Program,
         path: |model|::Path,
@@ -201,10 +207,10 @@ machine run_selected(
         range: |table_locations|::MemoryRange
     ) -> |engine|::ExecutionResult {
         let selected: |model|::Outcome = |field_members|::select(@mutable program.store, @program.wide_members, size, 0);
-        transition selected == |model|::Outcome::Success {
+        let dispatch_result: |engine|::ExecutionResult = match selected == |model|::Outcome::Success {
             true -> {
                 let result: |engine|::ExecutionResult = |table_execution|::run(program, path, arguments, count, size, budget, snapshot, range);
-                transition result.outcome == |execution_model|::ExecutionOutcome::Success && result.has_value {
+                match result.outcome == |execution_model|::ExecutionOutcome::Success && result.has_value {
                     true -> returned(program, result, result_objects, result_bytes),
                     _ -> (result)
                 }
@@ -214,8 +220,10 @@ machine run_selected(
                 failed.outcome = |execution_model|::ExecutionOutcome::InvalidState;
                 failed
             }
-        }
+        };
+        dispatch_result
     }
+
     machine returned(
         program: @Program,
         result: |engine|::ExecutionResult,
@@ -228,6 +236,7 @@ machine run_selected(
             _ -> rejected(result, |execution_model|::ExecutionOutcome::Uninitialized)
         }
     }
+
     machine graph(
         program: @Program,
         result: |engine|::ExecutionResult,
@@ -249,6 +258,7 @@ machine run_selected(
             |result_graph|::GraphResult::Failure { reason } -> failure(result, reason)
         }
     }
+
     machine failure(
         result: |engine|::ExecutionResult,
         reason: |object_conversions|::ConversionFailure
@@ -257,6 +267,7 @@ machine run_selected(
         let rejected: |engine|::ExecutionResult = reject_result(result, outcome);
         rejected
     }
+
     machine rejected(
         result: |engine|::ExecutionResult,
         outcome: |execution_model|::ExecutionOutcome
@@ -265,6 +276,7 @@ machine run_selected(
         rejected
     }
 }
+
 // Match the existing generic execution admission outcomes. The standalone
 // GraphResult retains finer byte/source failure distinctions for direct callers.
 machine result_failure(
@@ -277,6 +289,7 @@ machine result_failure(
         _ -> (|execution_model|::ExecutionOutcome::InvalidState)
     }
 }
+
 machine reject_result(
     result: |engine|::ExecutionResult,
     outcome: |execution_model|::ExecutionOutcome

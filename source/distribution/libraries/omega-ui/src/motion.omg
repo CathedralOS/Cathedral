@@ -1,6 +1,5 @@
 use types.omg;
 
-
 /*
 A host advances this store once per frame using elapsed milliseconds. Controls
 retarget stable IDs while rebuilding the view; rebuilding twice never advances
@@ -25,56 +24,132 @@ public data MotionValue {
 public data UiMotion {
     values: [MotionValue; 64];
     count: i32;
-    animating: bool;
-    reduced: bool;
+    animating: bool8;
+    reduced: bool8;
 }
 
-public machine target(animation: @mutable UiMotion, identifier: i32, target: i32, duration: i32) -> i32 terminates? {
+public machine target(
+    animation: @mutable UiMotion,
+    identifier: i32,
+    target: i32,
+    duration: i32
+) -> i32
+    terminates?
+{
     let bounded: i32 = |types|::clamp_i32(target, 0, 1000);
-    transition { _ -> find(animation, identifier, bounded, |types|::clamp_i32(duration, 1, 1000), 0) }
-    machine find(animation: @mutable UiMotion, identifier: i32, target: i32, duration: i32, index: i32) -> i32 terminates? {
+    let outcome: i32 = match {
+        _ -> find(animation, identifier, bounded, |types|::clamp_i32(duration, 1, 1000), 0)
+    };
+    outcome
+
+    machine find(
+        animation: @mutable UiMotion,
+        identifier: i32,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        terminates?
+    {
         transition index >= 0 && index < animation.count && index < 64 {
             true -> compare(animation, identifier, target, duration, index),
             _ -> append(animation, identifier, target, duration)
         }
     }
-    machine compare(animation: @mutable UiMotion, identifier: i32, target: i32, duration: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
+
+    machine compare(
+        animation: @mutable UiMotion,
+        identifier: i32,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
         transition animation.values[index].identifier == identifier {
             true -> retarget(animation, target, duration, index),
             _ -> find(animation, identifier, target, duration, index + 1)
         }
     }
-    machine retarget(animation: @mutable UiMotion, target: i32, duration: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
+
+    machine retarget(
+        animation: @mutable UiMotion,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
         let identifier: i32 = animation.values[index].identifier;
         transition animation.values[index].unseen_frames > 120 {
             true -> store(animation, identifier, target, duration, index),
             _ -> seen(animation, target, duration, index)
         }
     }
-    machine seen(animation: @mutable UiMotion, target: i32, duration: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
+
+    machine seen(
+        animation: @mutable UiMotion,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
         animation.values[index].unseen_frames = 0;
         transition animation.reduced {
             true -> snap(animation, target, duration, index),
             _ -> update(animation, target, duration, index)
         }
     }
-    machine snap(animation: @mutable UiMotion, target: i32, duration: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
-        animation.values[index] = MotionValue { identifier: animation.values[index].identifier, start: target, target: target, current: target, elapsed: duration, duration: duration, unseen_frames: 0 };
+
+    machine snap(
+        animation: @mutable UiMotion,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
+        animation.values[index] = MotionValue {
+            identifier: animation.values[index].identifier,
+            start: target,
+            target: target,
+            current: target,
+            elapsed: duration,
+            duration: duration,
+            unseen_frames: 0
+        };
         target
     }
-    machine update(animation: @mutable UiMotion, target: i32, duration: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
+
+    machine update(
+        animation: @mutable UiMotion,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
         transition animation.values[index].target != target {
             true -> changed(animation, target, duration, index),
             _ -> (animation.values[index].current)
         }
     }
-    machine changed(animation: @mutable UiMotion, target: i32, duration: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
+
+    machine changed(
+        animation: @mutable UiMotion,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
         animation.values[index].start = animation.values[index].current;
         animation.values[index].target = target;
         animation.values[index].elapsed = 0;
@@ -82,27 +157,70 @@ public machine target(animation: @mutable UiMotion, identifier: i32, target: i32
         animation.animating = true;
         animation.values[index].current
     }
-    machine append(animation: @mutable UiMotion, identifier: i32, target: i32, duration: i32) -> i32 terminates? {
+
+    machine append(
+        animation: @mutable UiMotion,
+        identifier: i32,
+        target: i32,
+        duration: i32
+    ) -> i32
+        terminates?
+    {
         let index: i32 = animation.count;
         transition index >= 0 && index < 64 {
             true -> store(animation, identifier, target, duration, index),
             _ -> recycle(animation, identifier, target, duration, 0)
         }
     }
-    machine store(animation: @mutable UiMotion, identifier: i32, target: i32, duration: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
-        animation.values[index] = MotionValue { identifier: identifier, start: target, target: target, current: target, elapsed: duration, duration: duration, unseen_frames: 0 };
+
+    machine store(
+        animation: @mutable UiMotion,
+        identifier: i32,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
+        animation.values[index] = MotionValue {
+            identifier: identifier,
+            start: target,
+            target: target,
+            current: target,
+            elapsed: duration,
+            duration: duration,
+            unseen_frames: 0
+        };
         animation.count = |types|::max_i32(animation.count, index + 1);
         target
     }
-    machine recycle(animation: @mutable UiMotion, identifier: i32, target: i32, duration: i32, index: i32) -> i32 terminates? {
+
+    machine recycle(
+        animation: @mutable UiMotion,
+        identifier: i32,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        terminates?
+    {
         transition index >= 0 && index < 64 {
             true -> retired(animation, identifier, target, duration, index),
             _ -> (target)
         }
     }
-    machine retired(animation: @mutable UiMotion, identifier: i32, target: i32, duration: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
+
+    machine retired(
+        animation: @mutable UiMotion,
+        identifier: i32,
+        target: i32,
+        duration: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
         transition animation.values[index].unseen_frames > 120 {
             true -> store(animation, identifier, target, duration, index),
             _ -> recycle(animation, identifier, target, duration, index + 1)
@@ -110,17 +228,41 @@ public machine target(animation: @mutable UiMotion, identifier: i32, target: i32
     }
 }
 
-public machine advance(animation: @mutable UiMotion, elapsed_ms: i32) -> bool terminates? {
+public machine advance(
+    animation: @mutable UiMotion,
+    elapsed_ms: i32
+) -> bool8
+    terminates?
+{
     animation.animating = false;
-    transition { _ -> next(animation, |types|::clamp_i32(elapsed_ms, 0, 1000), 0, false) }
-    machine next(animation: @mutable UiMotion, elapsed_ms: i32, index: i32, changed: bool) -> bool terminates? {
+    let outcome: bool8 = match {
+        _ -> next(animation, |types|::clamp_i32(elapsed_ms, 0, 1000), 0, false)
+    };
+    outcome
+
+    machine next(
+        animation: @mutable UiMotion,
+        elapsed_ms: i32,
+        index: i32,
+        changed: bool8
+    ) -> bool8
+        terminates?
+    {
         transition index >= 0 && index < animation.count && index < 64 {
             true -> step(animation, elapsed_ms, index, changed),
             _ -> (changed)
         }
     }
-    machine step(animation: @mutable UiMotion, elapsed_ms: i32, index: i32, changed: bool) -> bool
-    requires index >= 0 && index < 64 terminates? {
+
+    machine step(
+        animation: @mutable UiMotion,
+        elapsed_ms: i32,
+        index: i32,
+        changed: bool8
+    ) -> bool8
+        requires index >= 0 && index < 64
+        terminates?
+    {
         animation.values[index].unseen_frames = |types|::min_i32(|types|::add_i32(animation.values[index].unseen_frames, 1), 121);
         let duration: i32 = |types|::clamp_i32(animation.values[index].duration, 1, 1000);
         let elapsed: i32 = |types|::min_i32(|types|::add_i32(animation.values[index].elapsed, elapsed_ms), duration);
@@ -130,37 +272,87 @@ public machine advance(animation: @mutable UiMotion, elapsed_ms: i32) -> bool te
             _ -> next(animation, elapsed_ms, index + 1, changed)
         }
     }
-    machine settle(animation: @mutable UiMotion, elapsed_ms: i32, index: i32, changed: bool, elapsed: i32) -> bool
-    requires index >= 0 && index < 64 terminates? {
+
+    machine settle(
+        animation: @mutable UiMotion,
+        elapsed_ms: i32,
+        index: i32,
+        changed: bool8,
+        elapsed: i32
+    ) -> bool8
+        requires index >= 0 && index < 64
+        terminates?
+    {
         let old: i32 = animation.values[index].current;
         let current: i32 = animation.values[index].target;
         animation.values[index].current = current;
         animation.values[index].elapsed = elapsed;
-        transition { _ -> next(animation, elapsed_ms, index + 1, changed || current != old) }
+        transition {
+            _ -> next(animation, elapsed_ms, index + 1, changed || current != old)
+        }
     }
-    machine interpolate(animation: @mutable UiMotion, elapsed_ms: i32, index: i32, changed: bool, duration: i32, elapsed: i32) -> bool
-    requires index >= 0 && index < 64 && duration > 0 terminates? {
+
+    machine interpolate(
+        animation: @mutable UiMotion,
+        elapsed_ms: i32,
+        index: i32,
+        changed: bool8,
+        duration: i32,
+        elapsed: i32
+    ) -> bool8
+        requires index >= 0 && index < 64 && duration > 0
+        terminates?
+    {
         let remaining: i32 = |types|::mul_i32(|types|::sub_i32(duration, elapsed), 1000) / duration;
         let eased: i32 = |types|::sub_i32(1000, |types|::mul_i32(|types|::mul_i32(remaining, remaining), remaining) / 1000000);
         let old: i32 = animation.values[index].current;
-        let current: i32 = |types|::add_i32(animation.values[index].start, |types|::mul_i32(|types|::sub_i32(animation.values[index].target, animation.values[index].start), eased) / 1000);
+        let current: i32 = |types|::add_i32(
+            animation.values[index].start,
+            |types|::mul_i32(|types|::sub_i32(animation.values[index].target, animation.values[index].start), eased) / 1000
+        );
         animation.values[index].current = current;
         animation.values[index].elapsed = elapsed;
         animation.animating = animation.animating || current != animation.values[index].target;
-        transition { _ -> next(animation, elapsed_ms, index + 1, changed || current != old) }
+        transition {
+            _ -> next(animation, elapsed_ms, index + 1, changed || current != old)
+        }
     }
 }
 
-public machine read(animation: @UiMotion, identifier: i32, fallback: i32) -> i32 terminates? {
-    transition { _ -> find(animation, identifier, fallback, 0) }
-    machine find(animation: @UiMotion, identifier: i32, fallback: i32, index: i32) -> i32 terminates? {
+public machine read(
+    animation: @UiMotion,
+    identifier: i32,
+    fallback: i32
+) -> i32
+    terminates?
+{
+    transition {
+        _ -> find(animation, identifier, fallback, 0)
+    }
+
+    machine find(
+        animation: @UiMotion,
+        identifier: i32,
+        fallback: i32,
+        index: i32
+    ) -> i32
+        terminates?
+    {
         transition index >= 0 && index < animation.count && index < 64 {
             true -> compare(animation, identifier, fallback, index),
             _ -> (fallback)
         }
     }
-    machine compare(animation: @UiMotion, identifier: i32, fallback: i32, index: i32) -> i32
-    requires index >= 0 && index < 64 terminates? {
+
+    machine compare(
+        animation: @UiMotion,
+        identifier: i32,
+        fallback: i32,
+        index: i32
+    ) -> i32
+        requires index >= 0 && index < 64
+        terminates?
+    {
         transition animation.values[index].identifier == identifier {
             true -> (animation.values[index].current),
             _ -> find(animation, identifier, fallback, index + 1)

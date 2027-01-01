@@ -33,6 +33,7 @@ public machine execute(
     transition command {
         _ -> blocks? done_with(gate, context, now, command)
     }
+
     machine done_with(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -47,6 +48,7 @@ public machine execute(
         |jobs|::Step::Done { completion: completion }
     }
 }
+
 machine run_command(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -57,15 +59,17 @@ machine run_command(
     blocks?
     terminates?
 {
-    transition command {
+    let outcome: |operations|::Completion = match command {
         |operations|::Command::ReadBackground -> blocks? reading(gate, context, now),
         |operations|::Command::AdmitBackground -> blocks? admitting(gate, context, now),
         |operations|::Command::PlaceBackground -> (placed(context)),
         |operations|::Command::RecordBackground -> (recording(gate)),
         |operations|::Command::StopBackground -> blocks? stopping(gate, context),
         _ -> (|jobs|::completed(command, 0u64))
-    }
+    };
+    outcome
 }
+
 // The object configuration found, or the one named Background in the realm.
 machine reading(
     gate: @|kernel|::Gate,
@@ -83,6 +87,7 @@ machine reading(
         true -> blocks? loading(gate, context, now, known),
         _ -> blocks? searching(gate, context, now, parent, background_name)
     }
+
     machine searching(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -96,11 +101,13 @@ machine reading(
     {
         let name: [u64; 4] = background_name;
         let object: u64 = blocks? |listing|::find(gate, context, now, parent, @name);
-        transition object != 0u64 {
+        let outcome: |operations|::Completion = match object != 0u64 {
             true -> blocks? loading(gate, context, now, object),
             _ -> (|jobs|::completed(|operations|::Command::ReadBackground, |listing|::MISSING))
-        }
+        };
+        outcome
     }
+
     machine loading(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -113,11 +120,13 @@ machine reading(
     {
         context.background_object = object;
         let outcome: |shared_storage|::Outcome = blocks? |storage|::read_object(gate, context, now, object, 0u64);
-        transition outcome.words[0] == 0u64 && outcome.attachment != 0u64 {
+        let dispatch_result: |operations|::Completion = match outcome.words[0] == 0u64 && outcome.attachment != 0u64 {
             true -> (loaded(context, outcome)),
             _ -> blocks? unread(gate, outcome)
-        }
+        };
+        dispatch_result
     }
+
     machine loaded(
         context: @mutable |shared_state|::State,
         outcome: |shared_storage|::Outcome
@@ -126,6 +135,7 @@ machine reading(
         context.image_length = outcome.words[4];
         |jobs|::completed(|operations|::Command::ReadBackground, 0u64)
     }
+
     machine unread(
         gate: @|kernel|::Gate,
         outcome: |shared_storage|::Outcome
@@ -135,12 +145,14 @@ machine reading(
         terminates?
     {
         blocks? release(gate, outcome.attachment);
-        transition outcome.words[0] == 0u64 {
+        let dispatch_result: |operations|::Completion = match outcome.words[0] == 0u64 {
             true -> (|jobs|::completed(|operations|::Command::ReadBackground, |kernel|::IO_ERROR)),
             _ -> (|jobs|::completed(|operations|::Command::ReadBackground, outcome.words[0]))
-        }
+        };
+        dispatch_result
     }
 }
+
 // Presentation only, under the stock background offer; the image goes either way.
 machine admitting(
     gate: @|kernel|::Gate,
@@ -152,10 +164,12 @@ machine admitting(
     terminates?
 {
     let decision: |recipes|::OfferDecision = |recipes|::offer(|recipes|::Role::Background);
-    transition decision {
+    let outcome: |operations|::Completion = match decision {
         |recipes|::OfferDecision::Offered { offer } -> blocks? offered(gate, context, now, offer),
         |recipes|::OfferDecision::InsufficientBacking -> (|jobs|::completed(|operations|::Command::AdmitBackground, |kernel|::NO_MEMORY))
-    }
+    };
+    outcome
+
     machine offered(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -194,6 +208,7 @@ machine admitting(
         |jobs|::completed(|operations|::Command::AdmitBackground, status)
     }
 }
+
 // One rank at the bottom of the allowance, over the whole view, with no keys.
 machine placed(
     context: @mutable |shared_state|::State
@@ -205,11 +220,13 @@ machine placed(
         width: context.world.parent.width,
         height: context.world.parent.height
     };
-    transition ranged == 0u64 {
+    let outcome: |operations|::Completion = match ranged == 0u64 {
         true -> (|jobs|::completed(|operations|::Command::PlaceBackground, |level|::place(@mutable context.world, SLOT, whole, 0u64))),
         _ -> (|jobs|::completed(|operations|::Command::PlaceBackground, ranged))
-    }
+    };
+    outcome
 }
+
 machine recording(
     gate: @|kernel|::Gate
 ) -> |operations|::Completion
@@ -218,6 +235,7 @@ machine recording(
     |report|::background_admitted(gate);
     |jobs|::completed(|operations|::Command::RecordBackground, 0u64)
 }
+
 machine stopping(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -229,6 +247,7 @@ machine stopping(
     blocks? |child_retirement|::reclaim(gate, context, SLOT);
     |jobs|::completed(|operations|::Command::StopBackground, 0u64)
 }
+
 machine release(
     gate: @|kernel|::Gate,
     handle: u64
@@ -241,6 +260,7 @@ machine release(
         true -> blocks? releasing(gate, handle),
         _ -> done()
     }
+
     machine releasing(
         gate: @|kernel|::Gate,
         handle: u64
@@ -252,5 +272,6 @@ machine release(
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
     }
 }
+
 machine done() {
 }

@@ -51,8 +51,8 @@ public machine plan(
     size: u64,
     request: Request
 ) -> RoutePlan {
-    let valid_page: bool = |pages|::start_valid(page, size, false);
-    let valid_request: bool = request_valid(request, size);
+    let valid_page: bool8 = |pages|::start_valid(page, size, false);
+    let valid_request: bool8 = request_valid(request, size);
     transition valid_page && valid_request {
         true -> begin(path, allocations, page, size, request),
         _ ->
@@ -69,6 +69,7 @@ public machine plan(
                 outcome: Outcome::InvalidInput
             })
     }
+
     machine begin(
         path: @CapturedPath,
         allocations: @AllocationInputs,
@@ -95,23 +96,26 @@ public machine plan(
         RoutePlan { edits: edits, outcome: outcome }
     }
 }
+
 machine request_valid(
     request: Request,
     size: u64
-) -> bool {
+) -> bool8 {
     transition request {
         Request::Map { frame, flags, parent_flags } -> frame_valid(frame, size),
         Request::SetParent { level, table_flags } -> (level >= 2 && level <= 4),
         _ -> (true)
     }
+
     machine frame_valid(
         frame: u64,
         size: u64
-    ) -> bool {
-        let valid: bool = |pages|::start_valid(frame, size, true);
+    ) -> bool8 {
+        let valid: bool8 = |pages|::start_valid(frame, size, true);
         valid
     }
 }
+
 machine target_index(
     size: u64,
     request: Request
@@ -120,6 +124,7 @@ machine target_index(
         Request::SetParent { level, table_flags } -> parent(level),
         _ -> leaf(size)
     }
+
     machine leaf(
         size: u64
     ) -> u8 {
@@ -129,6 +134,7 @@ machine target_index(
             _ -> (3)
         }
     }
+
     machine parent(
         level: u8
     ) -> u8 {
@@ -138,6 +144,7 @@ machine target_index(
         }
     }
 }
+
 machine route(
     path: @CapturedPath,
     allocations: @AllocationInputs,
@@ -147,12 +154,14 @@ machine route(
     target: u8
 ) -> Outcome {
     let leaf: u8 = target_index(size, Request::Translate);
-    transition {
+    let outcome: Outcome = match {
         target > leaf -> (Outcome::ParentHugePage),
         target == leaf && is_parent_request(request) -> (Outcome::ParentHugePage),
         target == 0 -> complete(edits, size, request, 0),
         _ -> first(path, allocations, edits, size, request, target)
-    }
+    };
+    outcome
+
     machine first(
         path: @CapturedPath,
         allocations: @AllocationInputs,
@@ -167,6 +176,7 @@ machine route(
             _ -> (result)
         }
     }
+
     machine second(
         path: @CapturedPath,
         allocations: @AllocationInputs,
@@ -180,6 +190,7 @@ machine route(
             _ -> descend_second(path, allocations, edits, size, request, target)
         }
     }
+
     machine descend_second(
         path: @CapturedPath,
         allocations: @AllocationInputs,
@@ -194,6 +205,7 @@ machine route(
             _ -> (result)
         }
     }
+
     machine third(
         path: @CapturedPath,
         allocations: @AllocationInputs,
@@ -207,6 +219,7 @@ machine route(
             _ -> descend_third(path, allocations, edits, size, request)
         }
     }
+
     machine descend_third(
         path: @CapturedPath,
         allocations: @AllocationInputs,
@@ -220,6 +233,7 @@ machine route(
             _ -> (result)
         }
     }
+
     machine complete(
         edits: @mutable Edits,
         size: u64,
@@ -232,14 +246,16 @@ machine route(
         result
     }
 }
+
 machine is_parent_request(
     request: Request
-) -> bool {
+) -> bool8 {
     transition request {
         Request::SetParent { level, table_flags } -> (true),
         _ -> (false)
     }
 }
+
 machine parent_step(
     path: @CapturedPath,
     allocations: @AllocationInputs,
@@ -255,6 +271,7 @@ machine parent_step(
         Request::Map { frame, flags, parent_flags } -> mapping(path, allocations, edits, index, word, parent_flags),
         _ -> existing(path, edits, index, word)
     }
+
     machine mapping(
         path: @CapturedPath,
         allocations: @AllocationInputs,
@@ -273,6 +290,7 @@ machine parent_step(
             _ -> (Outcome::ChildFailure { child: child })
         }
     }
+
     machine existing(
         path: @CapturedPath,
         edits: @mutable Edits,
@@ -282,20 +300,21 @@ machine parent_step(
         requires index >= 0 && index <= 2
     {
         let address: u64 = |page_entries|::address(word);
-        let present: bool = (word & 1) != 0;
-        let huge: bool = (word & 128) != 0;
+        let present: bool8 = (word & 1) != 0;
+        let huge: bool8 = (word & 128) != 0;
         transition {
             !present -> (Outcome::ParentNotMapped),
             huge -> (Outcome::ParentHugePage),
             _ -> ready_child(path, edits, index, address, false)
         }
     }
+
     machine ready_child(
         path: @CapturedPath,
         edits: @mutable Edits,
         index: u8,
         address: u64,
-        zero: bool
+        zero: bool8
     ) -> Outcome
         requires index >= 0 && index <= 2
     {
@@ -303,6 +322,7 @@ machine parent_step(
         result
     }
 }
+
 machine allocation(
     allocations: @AllocationInputs,
     edits: @mutable Edits,
@@ -313,6 +333,7 @@ machine allocation(
         true -> consume(allocations, edits, count),
         _ -> (|mapping_plans|::FrameSupply::Unavailable)
     }
+
     machine consume(
         allocations: @AllocationInputs,
         edits: @mutable Edits,
@@ -325,19 +346,21 @@ machine allocation(
         supplied
     }
 }
+
 machine record_word(
     edits: @mutable Edits,
     index: u8,
     word: u64,
-    write: bool
+    write: bool8
 )
     requires index >= 0 && index <= 3
 {
     edits.words[index] = word;
-    transition write {
+    match write {
         true -> record(edits, index),
         _ -> {}
-    }
+    };
+
     machine record(
         edits: @mutable Edits,
         index: u8
@@ -347,12 +370,13 @@ machine record_word(
         edits.write_mask = edits.write_mask | ((1 as u8) << index);
     }
 }
+
 machine child_ready(
     path: @CapturedPath,
     edits: @mutable Edits,
     index: u8,
     address: u64,
-    zero: bool
+    zero: bool8
 ) -> Outcome
     requires index >= 0 && index <= 2
 {
@@ -361,6 +385,7 @@ machine child_ready(
         true -> cleared(edits, next, address),
         _ -> capture(path, edits, next, address)
     }
+
     machine cleared(
         edits: @mutable Edits,
         next: u8,
@@ -373,6 +398,7 @@ machine child_ready(
         edits.zero_mask = edits.zero_mask | ((1 as u8) << next);
         Outcome::Continue
     }
+
     machine capture(
         path: @CapturedPath,
         edits: @mutable Edits,
@@ -388,6 +414,7 @@ machine child_ready(
         }
     }
 }
+
 machine finish(
     edits: @mutable Edits,
     size: u64,
@@ -402,6 +429,7 @@ machine finish(
     record_word(edits, index, leaf.word, leaf.write);
     Outcome::Leaf { leaf: leaf }
 }
+
 machine leaf_decision(
     word: u64,
     size: u64,
@@ -414,6 +442,7 @@ machine leaf_decision(
         Request::SetParent { level, table_flags } -> updating(word, 4096, table_flags),
         _ -> translating(word, size)
     }
+
     machine mapping(
         word: u64,
         size: u64,
@@ -423,6 +452,7 @@ machine leaf_decision(
         mutable result: |mapping_plans|::LeafPlan = |mapping_plans|::map_leaf(word, frame, size, flags);
         result
     }
+
     machine unmapping(
         word: u64,
         size: u64
@@ -430,6 +460,7 @@ machine leaf_decision(
         mutable result: |mapping_plans|::LeafPlan = |mapping_plans|::unmap_leaf(word, size);
         result
     }
+
     machine updating(
         word: u64,
         size: u64,
@@ -438,6 +469,7 @@ machine leaf_decision(
         mutable result: |mapping_plans|::LeafPlan = |mapping_plans|::update_leaf_flags(word, size, flags);
         result
     }
+
     machine translating(
         word: u64,
         size: u64

@@ -40,9 +40,9 @@ public data DriverState {
     svc_rx: u64;
     svc_tx: u64;
     dma_writer: |rmem|::Writer;
-    dma_attached: bool;
-    dma_running: bool;
-    has_service_ring: bool;
+    dma_attached: bool8;
+    dma_running: bool8;
+    has_service_ring: bool8;
     service_ring: |rmem|::Reader;
     service_ring_pages: u64;
     next_bdl: u64;
@@ -54,7 +54,7 @@ public data DriverState {
 
 machine is_err(
     v: u64
-) -> bool
+) -> bool8
     reaches none
 {
     v >= |kernel|::ERROR_BASE
@@ -123,7 +123,8 @@ machine stage_dma_handle(
     {
         let b: u64 = (mem_h >>(i * 8u64)) & 0xFFu64;
         let rc: u64 = blocks? dev_write8(gate, dev_h, |regs|::REG_DMA_HANDLE_0 + i, b);
-        transition is_err(rc) {
+        let condition: bool8 = is_err(rc);
+        transition condition {
             true -> (rc),
             _ -> blocks? step(gate, dev_h, mem_h, i + 1u64)
         }
@@ -139,7 +140,8 @@ machine attach_dma_handle(
     blocks?
 {
     let s1: u64 = blocks? stage_dma_handle(gate, dev_h, mem_h);
-    transition is_err(s1) {
+    let condition: bool8 = is_err(s1);
+    transition condition {
         true -> (s1),
         _ -> blocks? dev_write8(gate, dev_h, |regs|::REG_CMD, |regs|::CMD_ATTACH_DMA)
     }
@@ -276,7 +278,8 @@ machine sync_civ(
     blocks?
 {
     let raw: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_CIV);
-    transition is_err(raw) {
+    let condition: bool8 = is_err(raw);
+    transition condition {
         true -> done(),
         _ -> apply_civ(st, raw & |regs|::BDL_MASK)
     }
@@ -330,7 +333,8 @@ machine run_stale_dma_proof(
 {
     // Detach primary DMA ring first.
     let d0: u64 = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_CMD, |regs|::CMD_DETACH_DMA);
-    transition is_err(d0) {
+    let condition: bool8 = is_err(d0);
+    transition condition {
         true -> (d0),
         _ -> blocks? check_detached(gate, st)
     }
@@ -346,7 +350,8 @@ machine run_stale_dma_proof(
         st.dma_running = false;
         let sr0: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_SR);
         let pin0: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_DMA_PINNED_PAGES);
-        transition is_err(sr0) || is_err(pin0) || (sr0 & |regs|::PO_SR_DCH) == 0u64 || pin0 != 0u64 {
+        let condition: bool8 = is_err(sr0) || is_err(pin0) || (sr0 & |regs|::PO_SR_DCH) == 0u64 || pin0 != 0u64;
+        transition condition {
             true -> (|uabi|::IO_ERROR),
             _ -> blocks? alloc_probe(gate, st)
         }
@@ -359,10 +364,11 @@ machine run_stale_dma_proof(
         reaches none
         blocks?
     {
-        transition blocks? |rmem|::allocate(gate, |regs|::DMA_RING_PAGES) {
+        let outcome: u64 = match blocks? |rmem|::allocate(gate, |regs|::DMA_RING_PAGES) {
             |rmem|::Allocation::Failed { code } -> (code),
             |rmem|::Allocation::Ready { writer } -> blocks? attach_probe(gate, st, writer)
-        }
+        };
+        outcome
     }
 
     machine attach_probe(
@@ -375,7 +381,8 @@ machine run_stale_dma_proof(
     {
         mutable pw: |rmem|::Writer = probe;
         let a1: u64 = blocks? attach_dma_handle(gate, st.dev_handle, pw.handle);
-        transition is_err(a1) {
+        let condition: bool8 = is_err(a1);
+        transition condition {
             true -> blocks? fail_rel(gate, @mutable pw, a1),
             _ -> blocks? verify_pin_and_release(gate, st, @mutable pw)
         }
@@ -411,7 +418,7 @@ machine run_stale_dma_proof(
         let pin_after_det: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_DMA_PINNED_PAGES);
         // Attempting to start RPBM while detached MUST be refused!
         let bad_run: u64 = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_CR, |regs|::PO_CR_RPBM);
-        let ok: bool = pin_before == |regs|::DMA_RING_PAGES && rel_rc == 0u64 && pin_after_rel == |regs|::DMA_RING_PAGES && !is_err(det_rc) && !is_err(sr_after)
+        let ok: bool8 = pin_before == |regs|::DMA_RING_PAGES && rel_rc == 0u64 && pin_after_rel == |regs|::DMA_RING_PAGES && !is_err(det_rc) && !is_err(sr_after)
             && (sr_after & |regs|::PO_SR_DCH) != 0u64 && pin_after_det == 0u64 && bad_run == |uabi|::INVALID_ARGUMENT;
         transition ok {
             true -> blocks? reattach_primary(gate, st),
@@ -427,7 +434,7 @@ machine run_stale_dma_proof(
         blocks?
     {
         let rc: u64 = blocks? attach_dma_handle(gate, st.dev_handle, st.dma_writer.handle);
-        transition is_err(rc) {
+        let outcome: u64 = match is_err(rc) {
             true -> (rc),
             _ -> {
                 st.dma_attached = true;
@@ -436,7 +443,8 @@ machine run_stale_dma_proof(
                 st.last_civ = 0u64;
                 0u64
             }
-        }
+        };
+        outcome
     }
 }
 
@@ -449,7 +457,8 @@ public machine run_driver(
 {
     // 1. Acquire exclusive AC'97 leased device handle (fails closed if not granted).
     let dev_h: u64 = blocks? |kernel|::Kernel::device_op(gate, DEV_OP_HANDLE, 0u64, 0u64, 0u64);
-    transition is_err(dev_h) {
+    let condition: bool8 = is_err(dev_h);
+    transition condition {
         true -> (dev_h),
         _ -> blocks? init_hw(gate, dev_h)
     }
@@ -463,7 +472,8 @@ public machine run_driver(
         terminates?
     {
         let r0: u64 = blocks? dev_write8(gate, dev_h, |regs|::REG_CMD, |regs|::CMD_RESET);
-        transition is_err(r0) {
+        let condition: bool8 = is_err(r0);
+        transition condition {
             true -> (r0),
             _ -> blocks? alloc_dma(gate, dev_h)
         }
@@ -477,10 +487,11 @@ public machine run_driver(
         blocks?
         terminates?
     {
-        transition blocks? |rmem|::allocate(gate, |regs|::DMA_RING_PAGES) {
+        let outcome: u64 = match blocks? |rmem|::allocate(gate, |regs|::DMA_RING_PAGES) {
             |rmem|::Allocation::Failed { code } -> (code),
             |rmem|::Allocation::Ready { writer } -> blocks? setup_dma(gate, dev_h, writer)
-        }
+        };
+        outcome
     }
 
     machine setup_dma(
@@ -494,7 +505,8 @@ public machine run_driver(
     {
         let zrc: u64 = blocks? zero_dma_pages(gate, @dma_writer);
         let arc: u64 = blocks? attach_dma_handle(gate, dev_h, dma_writer.handle);
-        transition zrc != 0u64 || is_err(arc) {
+        let condition: bool8 = zrc != 0u64 || is_err(arc);
+        transition condition {
             true -> blocks? fail_setup(gate, dev_h, dma_writer),
             _ -> blocks? connect_service(gate, dev_h, dma_writer)
         }
@@ -524,10 +536,11 @@ public machine run_driver(
         blocks?
         terminates?
     {
-        transition |rt|::start(gate) {
+        let outcome: u64 = match |rt|::start(gate) {
             |rt|::Startup::Ready { environment } -> blocks? check_env(gate, dev_h, dma_writer, @environment),
             _ -> blocks? fail_setup(gate, dev_h, dma_writer)
-        }
+        };
+        outcome
     }
 
     machine check_env(
@@ -603,7 +616,8 @@ public machine run_driver(
     {
         mutable pkt: [u64; 10];
         let rc: u64 = blocks? |kernel|::Kernel::shared_receive(gate, st.svc_rx, @mutable pkt);
-        transition is_err(rc) {
+        let condition: bool8 = is_err(rc);
+        transition condition {
             true -> (0u64),
             _ -> blocks? handle_setup(gate, st, @pkt)
         }
@@ -696,6 +710,7 @@ public machine run_driver(
             true -> blocks? rel_one(gate, mem_h),
             _ -> done()
         }
+
         machine rel_one(
             gate: @|kernel|::Gate,
             mem_h: u64
@@ -705,6 +720,7 @@ public machine run_driver(
         {
             _ = blocks? |kernel|::Kernel::memory_release(gate, mem_h);
         }
+
         machine done()
             reaches none
         {
@@ -721,7 +737,8 @@ public machine run_driver(
     {
         mutable words: [u64; 8];
         let rc: u64 = blocks? |kernel|::Kernel::receive(gate, st.svc_rx, @mutable words);
-        transition is_err(rc) {
+        let condition: bool8 = is_err(rc);
+        transition condition {
             true -> (0u64),
             _ -> blocks? dispatch_cmd(gate, st, @words)
         }
@@ -845,10 +862,12 @@ public machine run_driver(
     )
         reaches none
     {
-        transition st.dma_running && !is_err(sr) && (sr & |regs|::PO_SR_DCH) != 0u64 {
+        let condition: bool8 = st.dma_running && !is_err(sr) && (sr & |regs|::PO_SR_DCH) != 0u64;
+        transition condition {
             true -> inc_ur(st),
             _ -> done()
         }
+
         machine inc_ur(
             st: @mutable DriverState
         )
@@ -856,6 +875,7 @@ public machine run_driver(
         {
             st.hw_underruns = st.hw_underruns +% 1u64;
         }
+
         machine done()
             reaches none
         {
@@ -871,11 +891,12 @@ public machine run_driver(
     {
         // Start hardware DMA once 2 periods are staged (or restart if halted after LVBCI).
         let sr: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_SR);
-        let halted: bool = !is_err(sr) && (sr & |regs|::PO_SR_DCH) != 0u64;
+        let halted: bool8 = !is_err(sr) && (sr & |regs|::PO_SR_DCH) != 0u64;
         transition (st.periods_submitted >= 2u64 && !st.dma_running) || (st.dma_running && halted) {
             true -> blocks? do_start(gate, st),
             _ -> done()
         }
+
         machine do_start(
             gate: @|kernel|::Gate,
             st: @mutable DriverState
@@ -884,11 +905,13 @@ public machine run_driver(
             blocks?
         {
             let rc: u64 = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_CR, |regs|::PO_CR_RPBM);
-            transition !is_err(rc) {
+            let condition: bool8 = !is_err(rc);
+            transition condition {
                 true -> mark_run(st),
                 _ -> done()
             }
         }
+
         machine mark_run(
             st: @mutable DriverState
         )
@@ -896,6 +919,7 @@ public machine run_driver(
         {
             st.dma_running = true;
         }
+
         machine done()
             reaches none
         {
@@ -992,6 +1016,7 @@ public machine run_driver(
             true -> blocks? do_rel_sr(gate, st),
             _ -> done()
         }
+
         machine do_rel_sr(
             gate: @|kernel|::Gate,
             st: @mutable DriverState
@@ -1002,6 +1027,7 @@ public machine run_driver(
             st.has_service_ring = false;
             _ = blocks? |rmem|::release_reader(gate, @mutable st.service_ring);
         }
+
         machine done()
             reaches none
         {

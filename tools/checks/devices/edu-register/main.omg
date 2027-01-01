@@ -17,9 +17,9 @@ use routing/pinned_routing.omg;
 use routing/pinned_link_objects.omg;
 use namespace/static_name_checks.omg;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
-use {system}/arguments.omg as args;
-use {system}/console.omg;
-use {system}/filesystem.omg as fs;
+use {system}/arguments/arguments.omg as args;
+use {system}/console/console.omg;
+use {system}/filesystem/filesystem.omg as fs;
 use {arch}/board/pci/edu.omg;
 use {facts}/pc/qemu_edu.omg as device;
 use {omega}/language/core/math/nat.omg;
@@ -30,51 +30,53 @@ public machine entry()
     crashes? Trap
     terminates?
 {
-    let base: bool = match |edu|::bar0(0x11e81234, 0x80000000, 0x100000) {
+    let base: bool8 = match |edu|::bar0(0x11e81234, 0x80000000, 0x100000) {
         |edu|::Bar::Assigned { base } -> base == 0x80000000,
         _ -> false
     };
-    let valid: bool = base && absent(0x123411e8, 0x80000000, 0x100000) && absent(0x11e81234, 0, 0x100000) && absent(0x11e81234, 0x80080000, 0x100000)
+    let valid: bool8 = base && absent(0x123411e8, 0x80000000, 0x100000) && absent(0x11e81234, 0, 0x100000) && absent(0x11e81234, 0x80080000, 0x100000)
         && absent(0x11e81234, 0x80000004, 0x100000) && absent(0x11e81234, 0x80000001, 0x100000) && absent(0x11e81234, 0x80000000, 4096) && |edu|::intx_command(0x0545) == 0x0142
         && |edu|::intx_command(0) == 2 && |device|::identifies(0x010000ed) && !|device|::identifies(0x010001ed) && page_matches(0) && !|edu|::permits_read(4, 1)
         && !|edu|::permits_write(4, 2) && !|edu|::permits_read(0, 8) && !|edu|::permits_write(0x60, 8) && !|edu|::permits_read(0x100004, 4) && !|edu|::permits_write(
         0xffffffffffffffff,
         4
     );
-    let input_ok: bool = blocks? firmware_input();
-    transition valid && |gcd_descriptors|::check() && |method_spans|::check() && |memory_ranges|::check() && |static_name_checks|::check() && |cache_checks|::check()
+    let input_ok: bool8 = blocks? firmware_input();
+    match valid && |gcd_descriptors|::check() && |method_spans|::check() && |memory_ranges|::check() && |static_name_checks|::check() && |cache_checks|::check()
             && |intx|::check() && |pin_selection|::check() && input_ok && |firmware_table|::check() && |madt_bounds|::check() && |root_bounds|::check()
             && |firmware_routes|::check() && |routing_table|::check() {
         true -> {},
         false -> {
             crash Trap;
         }
-    }
+    };
 }
 
 machine absent(
     id: u32,
     bar: u32,
     size: u64
-) -> bool {
-    match |edu|::bar0(id, bar, size) {
+) -> bool8 {
+    let outcome: bool8 = match |edu|::bar0(id, bar, size) {
         |edu|::Bar::Unavailable -> true,
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine page_matches(
     offset: u64
-) -> bool
+) -> bool8
     terminates by (offset, 4096u64) -> |nat|::Nat::BoundedDistance
 {
-    let read: bool = offset == 0 || offset == 4 || offset == 0x24;
-    let write: bool = offset == 4 || offset == 0x60 || offset == 0x64;
-    transition {
+    let read: bool8 = offset == 0 || offset == 4 || offset == 0x24;
+    let write: bool8 = offset == 4 || offset == 0x60 || offset == 0x64;
+    let outcome: bool8 = match {
         offset >= 4096 -> true,
         |edu|::permits_read(offset, 4) != read || |edu|::permits_write(offset, 4) != write -> false,
         _ -> page_matches(offset + 1)
-    }
+    };
+    outcome
 }
 
 data Fixture [copy] {
@@ -91,14 +93,16 @@ machine decimal_argument(
     reaches |proc_auth|::ProcessArguments
 {
     mutable text: [u8; 10];
-    transition |args|::ProcessArgumentReader::read_argument(index, @mutable text[..]) {
+    let outcome: u64 = match |args|::ProcessArgumentReader::read_argument(index, @mutable text[..]) {
         |args|::ArgumentRead::Ok { length } ->
             match length > 0 && length <= 10 {
                 true -> digits(@text[0..length], 0, 0),
                 false -> 0x100000000
             },
         _ -> 0x100000000
-    }
+    };
+    outcome
+
     machine digits(
         text: @[u8],
         at: u64,
@@ -107,28 +111,29 @@ machine decimal_argument(
         requires at <= text.length && value <= 0xffffffff
         terminates by text.length - at
     {
-        transition {
+        let outcome: u64 = match {
             at == text.length -> value,
             text[at] < 48 || text[at] > 57 -> 0x100000000,
             _ -> {
                 let n: u64 = value * 10 + ((text[at] as u64) - 48);
-                transition n <= 0xffffffff {
+                match n <= 0xffffffff {
                     true -> digits(text, at + 1, n),
                     false -> 0x100000000
                 }
             }
-        }
+        };
+        outcome
     }
 }
 
 machine firmware_input(
-) -> bool
+) -> bool8
     blocks?
     reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardInput
     terminates?
 {
     mutable flag: [u8; 32];
-    transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+    let outcome: bool8 = match |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
         |args|::ArgumentRead::End -> |pinned_link_objects|::computed(),
         |args|::ArgumentRead::Ok { length } ->
             match {
@@ -152,7 +157,7 @@ machine firmware_input(
                     let device: u64 = decimal_argument(2);
                     let pin: u64 = decimal_argument(3);
                     let expected: u64 = decimal_argument(4);
-                    transition device < 32 && pin < 4 && expected <= 0xffffffff {
+                    match device < 32 && pin < 4 && expected <= 0xffffffff {
                         true -> {
                             mutable input: [u8; 16385];
                             blocks? read_fixture(@mutable input, 0, Fixture::Endpoint { device: device as u8, pin: pin as u8, expected: expected as u32 })
@@ -163,20 +168,21 @@ machine firmware_input(
                 _ -> false
             },
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine read_fixture(
     input: @mutable [u8; 16385],
     at: u64,
     fixture: Fixture
-) -> bool
+) -> bool8
     requires at <= 16385
     blocks?
     reaches |proc_auth|::StandardInput
     terminates?
 {
-    transition at < 16385 {
+    let outcome: bool8 = match at < 16385 {
         true ->
             match blocks? |console|::Console::read_stdin_bytes(@mutable input[at..16385]) {
                 |fs|::IoResult::Ok { count } ->
@@ -205,7 +211,8 @@ machine read_fixture(
                 _ -> false
             },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine copy_table(
@@ -217,13 +224,13 @@ machine copy_table(
     requires at <= length && length <= 4096
     terminates by length - at
 {
-    transition at < length {
+    match at < length {
         true -> {
-            data [at] = input[at];
+            data[at] = input[at];
             copy_table(input, data, length, at + 1)
         },
         false -> {}
-    }
+    };
 }
 
 machine endpoint(
@@ -231,9 +238,10 @@ machine endpoint(
     device: u8,
     pin: u8,
     expected: u32
-) -> bool {
-    match |endpoint|::interrupt(input, device, pin) {
+) -> bool8 {
+    let outcome: bool8 = match |endpoint|::interrupt(input, device, pin) {
         |link_current|::Current::Interrupt { gsi } -> gsi == expected,
         _ -> false
-    }
+    };
+    outcome
 }

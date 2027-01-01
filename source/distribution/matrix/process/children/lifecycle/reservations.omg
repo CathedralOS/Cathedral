@@ -22,6 +22,7 @@ public machine retire_reservation(
         true -> release_one(gate, context, slot, launch),
         _ -> (0u64)
     }
+
     machine release_one(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -37,6 +38,7 @@ public machine retire_reservation(
             _ -> reported(gate, slot, released)
         }
     }
+
     machine parked(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -48,6 +50,7 @@ public machine retire_reservation(
         context.releasing[slot] = launch;
         status
     }
+
     machine reported(
         gate: @|kernel|::Gate,
         slot: u64,
@@ -60,6 +63,7 @@ public machine retire_reservation(
         status
     }
 }
+
 // Release untracked descendant reservations returned when a child host exits.
 // Skip reservations tracked in our slots (even after reaping), live or static
 // launches, and returned reservations whose frames are still charged.
@@ -69,23 +73,25 @@ public machine sweep_returned(
 )
     reaches none
 {
-    let ignored: bool = sweep_returned_busy(gate, context);
+    let ignored: bool8 = sweep_returned_busy(gate, context);
 }
+
 public machine sweep_returned_busy(
     gate: @|kernel|::Gate,
     context: @|shared_state|::State
-) -> bool
+) -> bool8
     reaches none
 {
     sweeping(gate, context, 0u64, 0u64, false)
 }
+
 machine sweeping(
     gate: @|kernel|::Gate,
     context: @|shared_state|::State,
     index: u64,
     attempts: u64,
-    saw_busy: bool
-) -> bool
+    saw_busy: bool8
+) -> bool8
     reaches none
     requires index <= RETURNED_LAUNCHES && attempts <= RETURNED_LAUNCHES
     terminates by attempts -> |nat|::Nat::IncreasingTo(32u64)
@@ -95,23 +101,26 @@ machine sweeping(
         true -> candidate(gate, context, index, attempts, launch, saw_busy),
         _ -> (saw_busy)
     }
+
     machine candidate(
         gate: @|kernel|::Gate,
         context: @|shared_state|::State,
         index: u64,
         attempts: u64,
         launch: u64,
-        saw_busy: bool
-    ) -> bool
+        saw_busy: bool8
+    ) -> bool8
         reaches none
         requires index < RETURNED_LAUNCHES && attempts < RETURNED_LAUNCHES
         terminates by attempts -> |nat|::Nat::IncreasingTo(32u64)
     {
-        transition tracked(context, launch, 0u64) {
+        let outcome: bool8 = match tracked(context, launch, 0u64) {
             true -> sweeping(gate, context, index + 1u64, attempts + 1u64, saw_busy),
             _ -> released_at(gate, context, index, attempts, |task_main|::release(gate, launch), saw_busy)
-        }
+        };
+        outcome
     }
+
     // Releasing shifts subsequent entries down to this same index.
     machine released_at(
         gate: @|kernel|::Gate,
@@ -119,24 +128,25 @@ machine sweeping(
         index: u64,
         attempts: u64,
         status: u64,
-        saw_busy: bool
-    ) -> bool
+        saw_busy: bool8
+    ) -> bool8
         reaches none
         requires index < RETURNED_LAUNCHES && attempts < RETURNED_LAUNCHES
         terminates by attempts -> |nat|::Nat::IncreasingTo(32u64)
     {
-        let next_busy: bool = saw_busy || status == |kernel|::BUSY;
+        let next_busy: bool8 = saw_busy || status == |kernel|::BUSY;
         transition status == 0u64 {
             true -> sweeping(gate, context, index, attempts + 1u64, next_busy),
             _ -> sweeping(gate, context, index + 1u64, attempts + 1u64, next_busy)
         }
     }
 }
+
 machine tracked(
     context: @|shared_state|::State,
     launch: u64,
     slot: u64
-) -> bool
+) -> bool8
     requires slot <= 5u64
     terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
 {
@@ -144,11 +154,12 @@ machine tracked(
         true -> checked(context, launch, slot),
         _ -> (false)
     }
+
     machine checked(
         context: @|shared_state|::State,
         launch: u64,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot <= 4u64
         terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
     {
@@ -158,8 +169,10 @@ machine tracked(
         }
     }
 }
+
 // Upper bound on launches a single process can hold.
 const RETURNED_LAUNCHES: u64 = 32u64;
+
 public machine settle(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -172,6 +185,7 @@ public machine settle(
     settle_slot(gate, context, 3u64);
     settle_slot(gate, context, 4u64);
     maybe_sweep(gate, context);
+
     machine maybe_sweep(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -182,6 +196,7 @@ public machine settle(
             true -> swept(gate, context),
             _ -> done()
         }
+
         machine swept(
             gate: @|kernel|::Gate,
             context: @mutable |shared_state|::State
@@ -192,6 +207,7 @@ public machine settle(
         }
     }
 }
+
 machine settle_slot(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -201,10 +217,11 @@ machine settle_slot(
     requires slot <= 4u64
 {
     let releasing: u64 = context.releasing[slot];
-    transition releasing != 0u64 {
+    match releasing != 0u64 {
         true -> settling(gate, context, slot, |task_main|::release(gate, releasing)),
         _ -> done()
-    }
+    };
+
     machine settling(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -219,6 +236,7 @@ machine settle_slot(
             _ -> released(gate, context, slot, status)
         }
     }
+
     machine released(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -232,6 +250,7 @@ machine settle_slot(
         unreleased(gate, slot, status);
     }
 }
+
 // Log unexpected release errors to the console.
 machine unreleased(
     gate: @|kernel|::Gate,
@@ -254,11 +273,13 @@ public machine cancel_launch(
 )
     requires slot <= 4u64
 {
-    transition context.launch.phase != 0u64 && (|bounds|::child_slot(context.launch.slot) == slot || (|bounds|::child_slot(context.launch.requester) == slot
-            && !context.launch.handoff)) {
+    let condition: bool8 = context.launch.phase != 0u64 && (|bounds|::child_slot(context.launch.slot) == slot || (|bounds|::child_slot(context.launch.requester) == slot
+        && !context.launch.handoff));
+    transition condition {
         true -> cancelled(context),
         _ -> done()
     }
+
     machine cancelled(
         context: @mutable |shared_state|::State
     ) {

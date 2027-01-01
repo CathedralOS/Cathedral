@@ -15,11 +15,13 @@ public data Path {
     parents: |pages|::Stack;
     children: |pages|::Stack;
 }
+
 public machine pending(
     path: @Path
-) -> bool {
+) -> bool8 {
     path.parents.top.pending
 }
+
 public machine finish(
     path: @mutable Path
 ) {
@@ -33,19 +35,19 @@ public machine down(
     path: @mutable Path,
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen
-) -> bool
+) -> bool8
     terminates?
 {
     w.descend = false;
-    let fresh: bool = path.children.top.address == 0;
-    let keys: bool = w.seat.withheld_at != 0;
-    let read_only: bool = w.read_only_at != 0;
-    let absent: bool = w.levels[2].bar.owner.no_app_storage || w.levels[2].omit_child_storage;
-    let dirty: bool = !|workspace|::local_clean(w, 0);
-    transition |pages|::Pages::push(@mutable path.parents, w, dirty) {
+    let fresh: bool8 = path.children.top.address == 0;
+    let keys: bool8 = w.seat.withheld_at != 0;
+    let read_only: bool8 = w.read_only_at != 0;
+    let absent: bool8 = w.levels[2].bar.owner.no_app_storage || w.levels[2].omit_child_storage;
+    let dirty: bool8 = !|workspace|::local_clean(w, 0);
+    let outcome: bool8 = match |pages|::Pages::push(@mutable path.parents, w, dirty) {
         true -> {
             mutable next: |workspace|::Session;
-            let ready: bool = match fresh {
+            let ready: bool8 = match fresh {
                 true -> {
                     |stock|::copy_images(@w.library, @mutable next.library);
                     next.base_depth = w.base_depth +| 3;
@@ -68,7 +70,7 @@ public machine down(
                 },
                 false -> {}
             };
-            transition ready && !next.io.failed {
+            match ready && !next.io.failed {
                 true -> {
                     $w = next;
                     w.deeper_pending = path.children.top.pending;
@@ -89,8 +91,10 @@ public machine down(
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 // A host resize changes the outer lease first. Walk the parked owners
 // without switching their selected apps, then reissue each grant on the
 // way back. Never infer a larger lease from the new host dimensions.
@@ -107,6 +111,7 @@ public machine resize(
         true -> |workspace|::resize(w, s, size),
         false -> ascend(path, w, s, size, target)
     }
+
     machine ascend(
         path: @mutable Path,
         w: @mutable |workspace|::Session,
@@ -116,10 +121,10 @@ public machine resize(
     )
         terminates?
     {
-        transition {
+        match {
             w.base_depth == 0 -> {
                 |workspace|::resize(w, s, size);
-                transition {
+                match {
                     _ -> restore(path, w, s, target)
                 }
             },
@@ -127,12 +132,13 @@ public machine resize(
             _ -> {
                 w.refused = true;
                 let old: |viewport|::Size = w.host;
-                transition {
+                match {
                     _ -> |workspace|::resize(w, s, old)
                 }
             }
-        }
+        };
     }
+
     machine restore(
         path: @mutable Path,
         w: @mutable |workspace|::Session,
@@ -141,26 +147,27 @@ public machine resize(
     )
         terminates?
     {
-        transition {
+        match {
             w.base_depth >= target -> {},
             path.children.top.address != 0 && down(path, w, s) -> restore(path, w, s, target),
             _ -> {
                 w.refused = true;
             }
-        }
+        };
     }
 }
+
 machine suspend_page(
     path: @mutable Path,
     w: @mutable |workspace|::Session
-) -> bool
+) -> bool8
     terminates?
 {
-    let dirty: bool = !|workspace|::local_clean(w, 0);
-    transition path.parents.top.address != 0 && |pages|::Pages::push(@mutable path.children, w, dirty) {
+    let dirty: bool8 = !|workspace|::local_clean(w, 0);
+    let outcome: bool8 = match path.parents.top.address != 0 && |pages|::Pages::push(@mutable path.children, w, dirty) {
         true -> {
             mutable parent: |workspace|::Session;
-            transition |pages|::Pages::pop(@mutable path.parents, @mutable parent) {
+            match |pages|::Pages::pop(@mutable path.parents, @mutable parent) {
                 true -> {
                     $w = parent;
                     w.deeper_pending = path.children.top.pending;
@@ -173,21 +180,23 @@ machine suspend_page(
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 public machine up(
     path: @mutable Path,
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen,
-    keep: bool
-) -> bool
+    keep: bool8
+) -> bool8
     terminates?
 {
-    let dirty: bool = !|workspace|::local_clean(w, 0);
-    transition path.parents.top.address != 0 && (!keep || |pages|::Pages::push(@mutable path.children, w, dirty)) {
+    let dirty: bool8 = !|workspace|::local_clean(w, 0);
+    let outcome: bool8 = match path.parents.top.address != 0 && (!keep || |pages|::Pages::push(@mutable path.children, w, dirty)) {
         true -> {
             mutable parent: |workspace|::Session;
-            transition |pages|::Pages::pop(@mutable path.parents, @mutable parent) {
+            match |pages|::Pages::pop(@mutable path.parents, @mutable parent) {
                 true -> {
                     $w = parent;
                     match !keep {
@@ -208,8 +217,10 @@ public machine up(
             }
         },
         false -> (false)
-    }
+    };
+    outcome
 }
+
 public machine collect(
     path: @mutable Path,
     w: @mutable |workspace|::Session
@@ -220,7 +231,7 @@ public machine collect(
             w.deeper_pending = false;
         },
         false -> {}
-    }
+    };
 }
 
 // Ascend only as far as each owner consents. F12 must not discard a
@@ -229,20 +240,21 @@ public machine close(
     path: @mutable Path,
     w: @mutable |workspace|::Session,
     s: @mutable |screen|::Screen
-) -> bool
+) -> bool8
     terminates?
 {
-    let all: bool = w.to_picker;
+    let all: bool8 = w.to_picker;
     w.close_branch = false;
-    transition {
+    let outcome: bool8 = match {
         !up(path, w, s, false) -> (false),
         !all -> (true),
         _ -> {
             |workspace|::leave(w, s, true);
-            transition w.close_branch {
+            match w.close_branch {
                 true -> close(path, w, s),
                 false -> (true)
             }
         }
-    }
+    };
+    outcome
 }

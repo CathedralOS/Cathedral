@@ -20,7 +20,7 @@ machine retire(
 ) -> |execution|::ExecutionOutcome {
     let name: |model|::PathResult = |names|::declared(@input[..], frame.end, frame.pc, frame.scope);
     let backing: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[0]);
-    transition {
+    let dispatch_result: |execution|::ExecutionOutcome = match {
         name.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(name.outcome),
         backing.outcome != |execution|::ExecutionOutcome::Success -> backing.outcome,
         _ -> {
@@ -32,9 +32,9 @@ machine retire(
                 frame.size,
                 op.operands[1]
             );
-            let variable: bool = op.opcode == 0x5b13;
-            let bit_index: bool = variable || op.opcode == 0x8d;
-            transition {
+            let variable: bool8 = op.opcode == 0x5b13;
+            let bit_index: bool8 = variable || op.opcode == 0x8d;
+            match {
                 index.outcome != |execution|::ExecutionOutcome::Success -> index.outcome,
                 !bit_index && index.slot.number >= 256 -> |execution|::ExecutionOutcome::Bounds,
                 _ -> {
@@ -53,15 +53,17 @@ machine retire(
                                 }
                             }
                     };
-                    transition width.outcome == |execution|::ExecutionOutcome::Success {
+                    match width.outcome == |execution|::ExecutionOutcome::Success {
                         true -> install(input, store, frame, name, backing, start, width.slot.number, variable),
                         false -> width.outcome
                     }
                 }
             }
         }
-    }
+    };
+    dispatch_result
 }
+
 machine install(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -70,11 +72,11 @@ machine install(
     source: |execution|::ValueResult,
     start: u64,
     width: u64,
-    variable: bool
+    variable: bool8
 ) -> |execution|::ExecutionOutcome {
     mutable staged: |model|::ObjectStore = $store;
     let backing: |execution|::OperandResult = buffer_source(input, @mutable staged, frame, source);
-    transition backing.operand {
+    let dispatch_result: |execution|::ExecutionOutcome = match backing.operand {
         |execution|::Operand::Object { object_id } -> {
             let made: |byte_storage|::ByteResult = |byte_storage|::create_field(
                 input,
@@ -86,7 +88,7 @@ machine install(
                 width,
                 variable
             );
-            transition made.outcome {
+            match made.outcome {
                 |byte_storage|::ByteOutcome::Bounds -> |execution|::ExecutionOutcome::Bounds,
                 |byte_storage|::ByteOutcome::Success -> {
                     let status: |model|::Outcome = match frame.declarations {
@@ -97,7 +99,7 @@ machine install(
                         },
                         _ -> |namespace|::bind_created(@mutable staged.space, |control|::method_scope(frame), name.value, made.object)
                     };
-                    transition status {
+                    match status {
                         |model|::Outcome::Success -> {
                             $store = staged;
                             // A new nearer name can shadow a cached lookup on the next loop iteration.
@@ -114,7 +116,8 @@ machine install(
             }
         },
         _ -> backing.outcome
-    }
+    };
+    dispatch_result
 }
 
 machine buffer_source(
@@ -123,7 +126,7 @@ machine buffer_source(
     frame: @|execution|::Frame,
     source: |execution|::ValueResult
 ) -> |execution|::OperandResult {
-    transition source.value {
+    let outcome: |execution|::OperandResult = match source.value {
         |model|::Value::Buffer { buffer_storage } -> object(source.object),
         |model|::Value::Integer { number } -> materialize(store, |convert|::from_integer(frame.size, number, |convert|::ConversionTarget::Buffer)),
         |model|::Value::String { string_storage } -> {
@@ -142,23 +145,25 @@ machine buffer_source(
         |model|::Value::FieldUnit { binding, declaration, field } -> failure(|execution|::ExecutionOutcome::UnresolvedRegion),
         |model|::Value::OperationRegion { space, base, length, scope } -> failure(|execution|::ExecutionOutcome::UnresolvedRegion),
         _ -> failure(|execution|::ExecutionOutcome::UnsupportedValue)
-    }
+    };
+    outcome
 }
+
 machine materialize(
     store: @mutable |model|::ObjectStore,
     value: |convert|::ImplicitResult
 ) -> |execution|::OperandResult {
-    transition value {
+    let dispatch_result: |execution|::OperandResult = match value {
         |convert|::ImplicitResult::Failure { reason } -> failure(|named_store|::conversion_outcome(reason)),
         |convert|::ImplicitResult::Buffer { length, bytes } -> {
             let id: u64 = store.space.object_count;
-            transition id < 64 && length <= 256 {
+            match id < 64 && length <= 256 {
                 true -> {
                     let buffer: |model|::Value = |model|::Value::Buffer {
                         buffer_storage: |model|::BufferStorage::Owned { buffer_owner: id }
                     };
                     let result: |model|::Read = |namespace|::allocate_mut(@mutable store.space, buffer);
-                    transition result.outcome == |model|::Outcome::Success {
+                    match result.outcome == |model|::Outcome::Success {
                         true -> {
                             store.bytes.blocks[id] = |model|::ByteBlock { initialized: true, length: length, bytes: bytes };
                             object(id)
@@ -170,8 +175,10 @@ machine materialize(
             }
         },
         _ -> failure(|execution|::ExecutionOutcome::InvalidState)
-    }
+    };
+    dispatch_result
 }
+
 machine failure(
     reason: |execution|::ExecutionOutcome
 ) -> |execution|::OperandResult {
@@ -180,6 +187,7 @@ machine failure(
         operand: |execution|::Operand::Uninitialized
     }
 }
+
 machine object(
     id: u64
 ) -> |execution|::OperandResult {

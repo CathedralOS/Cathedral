@@ -10,17 +10,44 @@ use {runtime}/kernel.omg;
 use {runtime}/admission/main.omg as admission_main;
 use {protocol}/services.omg;
 
-public machine deferred(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64) -> u64 reaches none blocks? terminates? {
+public machine deferred(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.probe_rollback && context.slots[0].listener.ready && context.slots[1].listener.ready && context.slots[2].listener.ready {
         true -> blocks? exhausted(gate, context, now),
         _ -> (0u64)
     }
-    machine exhausted(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64) -> u64 reaches none blocks? terminates? {
+
+    machine exhausted(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::State,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         context.probe_rollback = false;
- blocks? check(gate, context, now, |kernel|::NO_MEMORY)
+        blocks? check(gate, context, now, |kernel|::NO_MEMORY)
     }
 }
-public machine check(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, expected: u64) -> u64 reaches none blocks? terminates? {
+
+public machine check(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    now: u64,
+    expected: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable resources: [u64; 8];
     mutable notifications: [u64; 8];
     let first: u64 = |kernel|::Kernel::resource_budget(gate, @mutable resources);
@@ -30,42 +57,108 @@ public machine check(gate: @|kernel|::Gate, context: @mutable |main|::State, now
         _ -> (|kernel|::IO_ERROR)
     }
 }
-machine attempt(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, expected: u64, resources: [u64; 8], notifications: [u64; 8], round: u64) -> u64
-    reaches none requires round <= 16u64 blocks? terminates? {
+
+machine attempt(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::State,
+    now: u64,
+    expected: u64,
+    resources: [u64; 8],
+    notifications: [u64; 8],
+    round: u64
+) -> u64
+    reaches none
+    requires round <= 16u64
+    blocks?
+    terminates?
+{
     transition round < 16u64 {
         true -> blocks? attempted(gate, context, now, expected, resources, notifications, round),
         _ -> (0u64)
     }
-    machine attempted(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, expected: u64, resources: [u64; 8], notifications: [u64; 8], round: u64) -> u64
-        reaches none requires round < 16u64 blocks? terminates? {
+
+    machine attempted(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::State,
+        now: u64,
+        expected: u64,
+        resources: [u64; 8],
+        notifications: [u64; 8],
+        round: u64
+    ) -> u64
+        reaches none
+        requires round < 16u64
+        blocks?
+        terminates?
+    {
         let launch: u64 = |task_main|::launch(gate, 0u64);
         mutable scratch: |admission_main|::Admitted;
         let loans: [u64; 14];
-        let status: u64 = blocks? |admission_main|::admit(gate, @mutable scratch, launch, 0u64, @loans, 0u64,
-            |services|::INTERACTION, context.clock, 300u64, false);
+        let status: u64 = blocks? |admission_main|::admit(
+            gate,
+            @mutable scratch,
+            launch,
+            0u64,
+            @loans,
+            0u64,
+            |services|::INTERACTION,
+            context.clock,
+            300u64,
+            false
+        );
         transition status == expected {
             true -> blocks? unchanged(gate, context, now, expected, resources, notifications, round),
             _ -> (|kernel|::IO_ERROR)
         }
     }
-    machine unchanged(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, expected: u64, resources: [u64; 8], notifications: [u64; 8], round: u64) -> u64
-        reaches none requires round < 16u64 blocks? terminates? {
+
+    machine unchanged(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::State,
+        now: u64,
+        expected: u64,
+        resources: [u64; 8],
+        notifications: [u64; 8],
+        round: u64
+    ) -> u64
+        reaches none
+        requires round < 16u64
+        blocks?
+        terminates?
+    {
         mutable after_resources: [u64; 8];
         mutable after_notifications: [u64; 8];
         let first: u64 = |kernel|::Kernel::resource_budget(gate, @mutable after_resources);
         let second: u64 = |kernel|::Kernel::notification_budget(gate, @mutable after_notifications);
-        transition first == 0u64 && second == 0u64 && same(resources, after_resources, 0u64) && same(notifications, after_notifications, 0u64) {
+        let condition: bool8 = first == 0u64 && second == 0u64 && same(resources, after_resources, 0u64) && same(notifications, after_notifications, 0u64);
+        transition condition {
             true -> blocks? attempt(gate, context, now, expected, resources, notifications, round + 1u64),
             _ -> (|kernel|::IO_ERROR)
         }
     }
 }
-machine same(a: [u64; 8], b: [u64; 8], index: u64) -> bool requires index <= 8u64 terminates by index -> |nat|::Nat::IncreasingTo(8u64) {
+
+machine same(
+    a: [u64; 8],
+    b: [u64; 8],
+    index: u64
+) -> bool8
+    requires index <= 8u64
+    terminates by index -> |nat|::Nat::IncreasingTo(8u64)
+{
     transition index < 8u64 {
         true -> compared(a, b, index),
         _ -> (true)
     }
-    machine compared(a: [u64; 8], b: [u64; 8], index: u64) -> bool requires index < 8u64 terminates by index -> |nat|::Nat::IncreasingTo(8u64) {
+
+    machine compared(
+        a: [u64; 8],
+        b: [u64; 8],
+        index: u64
+    ) -> bool8
+        requires index < 8u64
+        terminates by index -> |nat|::Nat::IncreasingTo(8u64)
+    {
         transition a[index] == b[index] {
             true -> same(a, b, index + 1u64),
             _ -> (false)

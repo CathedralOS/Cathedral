@@ -16,6 +16,7 @@ machine write_msg(
     let byte_count: u64 = min_u64(bytes.length, 256u64);
     copy_bytes(@mutable message_buffer, bytes, byte_count, 0u64);
     let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @message_buffer, byte_count);
+
     machine min_u64(
         a: u64,
         b: u64
@@ -28,6 +29,7 @@ machine write_msg(
             _ -> (b)
         }
     }
+
     machine copy_bytes(
         destination: @mutable [u8; 256],
         source: @[u8],
@@ -43,6 +45,7 @@ machine write_msg(
             _ -> done()
         }
     }
+
     machine step(
         destination: @mutable [u8; 256],
         source: @[u8],
@@ -56,6 +59,7 @@ machine write_msg(
         destination[byte_index] = source[byte_index];
         copy_bytes(destination, source, byte_count, byte_index + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -126,7 +130,7 @@ machine u64_from_le(
 machine bytes8_eq(
     a: @[u8; 8],
     b: @[u8; 8]
-) -> bool
+) -> bool8
     reaches none
 {
     a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64] && a[4u64] == b[4u64] && a[5u64] == b[5u64] && a[6u64] == b[6u64]
@@ -216,13 +220,15 @@ public machine run(
         mutable lookup_buffer: [u8; 8];
         let second_lookup: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @second_key[..], @mutable lookup_buffer[..]);
         let third_lookup: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @third_key[..], @mutable lookup_buffer[..]);
-        transition is_not_found(second_lookup) && is_not_found(third_lookup) {
+        let condition: bool8 = is_not_found(second_lookup) && is_not_found(third_lookup);
+        transition condition {
             true -> blocks? write_next(gate, clock, vol, engine, 0u64),
             _ -> (24u64)
         }
+
         machine is_not_found(
             g: |eng|::GetOutcome
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition g {
@@ -250,16 +256,16 @@ public machine run(
         mutable third_value_bytes: [u8; 8];
         let second_lookup: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @second_key[..], @mutable second_value_bytes[..]);
         let third_lookup: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @third_key[..], @mutable third_value_bytes[..]);
-        transition len1 == 8u64 && is_found8(second_lookup) && is_found8(third_lookup) && bytes8_eq(first_value_bytes, @second_value_bytes) && bytes8_eq(
-                first_value_bytes,
-                @third_value_bytes
-            ) {
+        let outcome: u64 = match len1 == 8u64 && is_found8(second_lookup) && is_found8(third_lookup) && bytes8_eq(first_value_bytes, @second_value_bytes)
+                && bytes8_eq(first_value_bytes, @third_value_bytes) {
             true -> blocks? write_next(gate, clock, vol, engine, u64_from_le(first_value_bytes)),
             _ -> (25u64)
-        }
+        };
+        outcome
+
         machine is_found8(
             g: |eng|::GetOutcome
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition g {
@@ -299,7 +305,8 @@ public machine run(
         terminates?
     {
         let b: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition is_tx_ok(b) {
+        let condition: bool8 = is_tx_ok(b);
+        transition condition {
             true -> blocks? put_three(gate, clock, vol, engine, old, next),
             _ -> (27u64)
         }
@@ -324,13 +331,15 @@ public machine run(
         let first_put_outcome: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @first_key[..], @encoded_value[..]);
         let second_put_outcome: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @second_key[..], @encoded_value[..]);
         let third_put_outcome: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @third_key[..], @encoded_value[..]);
-        transition is_put_ok(first_put_outcome) && is_put_ok(second_put_outcome) && is_put_ok(third_put_outcome) {
+        let condition: bool8 = is_put_ok(first_put_outcome) && is_put_ok(second_put_outcome) && is_put_ok(third_put_outcome);
+        transition condition {
             true -> blocks? commit_tx(gate, clock, vol, engine, old),
             _ -> (28u64)
         }
+
         machine is_put_ok(
             p: |eng|::PutOutcome
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition p {
@@ -353,7 +362,8 @@ public machine run(
         terminates?
     {
         let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
-        transition is_tx_ok(c) {
+        let condition: bool8 = is_tx_ok(c);
+        transition condition {
             true -> blocks? after_commit(gate, old),
             _ -> (29u64)
         }
@@ -372,6 +382,7 @@ public machine run(
             true -> blocks? park_boot1(gate),
             _ -> finish_boot2(gate)
         }
+
         machine park_boot1(
             gate: @|kernel|::Gate
         ) -> u64
@@ -383,6 +394,7 @@ public machine run(
             write_msg(gate, @msg[..]);
             blocks? idle_forever(gate)
         }
+
         machine finish_boot2(
             gate: @|kernel|::Gate
         ) -> u64
@@ -396,7 +408,7 @@ public machine run(
 
     machine is_tx_ok(
         t: |eng|::TxOutcome
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition t {

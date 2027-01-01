@@ -52,10 +52,12 @@ public machine begin(
     // Earlier owner/setup work may have waited. Accept against a fresh clock,
     // then retain that deadline; queueing must never extend it.
     let tick: |time|::Tick = |time|::read(gate, context.clock);
-    transition tick {
+    let outcome: |present_submission|::Submission = match tick {
         |time|::Tick::Read { value } -> current(gate, context, value, requester, incarnation, words, purpose),
         |time|::Tick::Failed { code } -> (|present_submission|::Submission::Answer { words: error(code) })
-    }
+    };
+    outcome
+
     machine current(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -68,11 +70,13 @@ public machine begin(
         reaches none
         requires requester <= 4u64
     {
-        transition |geometry|::zeros_from(@words, 3u64) {
+        let outcome: |present_submission|::Submission = match |geometry|::zeros_from(@words, 3u64) {
             true -> deciding(gate, context, now, requester, incarnation, words[1], words[2], purpose),
             _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
-        }
+        };
+        outcome
     }
+
     machine deciding(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -94,15 +98,17 @@ public machine begin(
             supported_imports: |services|::SLOT_IMPORTS
         };
         // Executables and their new realms belong to this matrix's first source.
-        let approved: bool = purpose.delegated && |authority|::delegated(context, requester, incarnation, object, purpose.revision);
+        let approved: bool8 = purpose.delegated && |authority|::delegated(context, requester, incarnation, object, purpose.revision);
         let facts: |admission|::Facts = |authority|::facts(context, requester, bound.status == 0u64 && bound.source == 0u64, approved);
         let decision: |admission|::Decision = |admission|::admit(@asked, @facts);
-        transition decision {
+        let outcome: |present_submission|::Submission = match decision {
             |admission|::Decision::Admitted { slot } -> targeted(gate, context, now, requester, incarnation, object, withhold, bound.scope, slot, purpose),
             |admission|::Decision::TargetRefused { slot, reason } -> (|present_submission|::Submission::Answer { words: refused(gate, code_of(reason)) }),
             |admission|::Decision::Refused { reason } -> (|present_submission|::Submission::Answer { words: refused(gate, code_of(reason)) })
-        }
+        };
+        outcome
     }
+
     machine targeted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -118,11 +124,13 @@ public machine begin(
         reaches none
         requires requester <= 4u64
     {
-        transition slot < 5u64 {
+        let outcome: |present_submission|::Submission = match slot < 5u64 {
             true -> retained(gate, context, now, requester, incarnation, object, withhold, stamp, slot, purpose),
             _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
-        }
+        };
+        outcome
     }
+
     machine retained(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -140,11 +148,13 @@ public machine begin(
     {
         let ticket: |server_main|::Ticket = |server_main|::ticket(@context.slots[requester].listener);
         let status: u64 = hold(context, requester, ticket);
-        transition status == 0u64 {
+        let outcome: |present_submission|::Submission = match status == 0u64 {
             true -> reading(gate, context, now, requester, incarnation, object, withhold, stamp, slot, ticket, purpose),
             _ -> (|present_submission|::Submission::Answer { words: error(status) })
-        }
+        };
+        outcome
     }
+
     machine reading(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -163,11 +173,13 @@ public machine begin(
     {
         let source: u64 = |authority|::storage_slot(requester, purpose);
         let status: u64 = |reads|::begin(context, now, source, object, purpose.revision, stamp);
-        transition status == 0u64 {
+        let outcome: |present_submission|::Submission = match status == 0u64 {
             true -> started(gate, context, now, requester, incarnation, object, withhold, slot, ticket, purpose),
             _ -> (|present_submission|::Submission::Answer { words: error(status) })
-        }
+        };
+        outcome
     }
+
     machine started(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -202,6 +214,7 @@ public machine begin(
         arm_launch_delay(gate, context, now, slot);
         |present_submission|::Submission::Pending
     }
+
     machine arm_launch_delay(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -210,11 +223,13 @@ public machine begin(
     )
         reaches none
     {
-        transition |probe|::has(context.probe.flags, |probe|::FLAG_LAUNCH_DELAY) && slot == 2u64 {
+        let condition: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_LAUNCH_DELAY) && slot == 2u64;
+        transition condition {
             true -> held(gate, context, now),
             _ -> done()
         }
     }
+
     machine held(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -227,6 +242,7 @@ public machine begin(
         |probe|::sample0(gate, @lbl[..]);
     }
 }
+
 machine hold(
     context: @mutable |shared_state|::State,
     slot: u64,
@@ -234,11 +250,13 @@ machine hold(
 ) -> u64
     requires slot <= 4u64
 {
-    transition context.slots[slot].listener.peer.pipeline {
+    let outcome: u64 = match context.slots[slot].listener.peer.pipeline {
         true -> (|responses|::retain(context, slot, ticket)),
         _ -> (0u64)
-    }
+    };
+    outcome
 }
+
 public machine step(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State
@@ -256,6 +274,7 @@ public machine step(
         context.launch.phase == |handoff|::PHASE -> blocks? handing_off(gate, context),
         _ -> done()
     }
+
     machine progress(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -264,18 +283,20 @@ public machine step(
         blocks?
         terminates?
     {
-        let valid: bool = |authority|::valid(context);
+        let valid: bool8 = |authority|::valid(context);
         invalidate(context, valid);
         let requester: u64 = |bounds|::child_slot(context.launch.requester);
-        transition |reads|::ready(context) && !context.presentation_work.active && !context.answers[requester].active {
+        let condition: bool8 = |reads|::ready(context) && !context.presentation_work.active && !context.answers[requester].active;
+        transition condition {
             true -> blocks? maybe_release_read(gate, context, valid),
             _ -> done()
         }
     }
+
     machine maybe_release_read(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -286,10 +307,11 @@ public machine step(
             _ -> blocks? current(gate, context, valid)
         }
     }
+
     machine check_read_hold(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -301,25 +323,28 @@ public machine step(
             |time|::Tick::Failed { code } -> blocks? current(gate, context, valid)
         }
     }
+
     machine check_read_tick(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool,
+        valid: bool8,
         now: u64
     )
         reaches none
         blocks?
         terminates?
     {
-        transition |time|::reached(now, context.probe.launch_hold_until) {
+        let condition: bool8 = |time|::reached(now, context.probe.launch_hold_until);
+        transition condition {
             true -> blocks? released_read(gate, context, valid),
             _ -> done()
         }
     }
+
     machine released_read(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -330,10 +355,11 @@ public machine step(
         |probe|::sample0(gate, @lbl[..]);
         blocks? current(gate, context, valid);
     }
+
     machine current(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -346,10 +372,11 @@ public machine step(
             |time|::Tick::Failed { code } -> blocks? failed(gate, context, image.attachment, code)
         }
     }
+
     machine checked(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool,
+        valid: bool8,
         image: |storage|::Outcome,
         now: u64
     )
@@ -364,6 +391,7 @@ public machine step(
             _ -> blocks? planned(gate, context, image, now)
         }
     }
+
     machine failed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -378,6 +406,7 @@ public machine step(
         let words: [u64; 8] = refused(gate, code);
         blocks? |completion|::answer(gate, context, words, false);
     }
+
     machine planned(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -396,7 +425,7 @@ public machine step(
             descendants: policy.descendants
         };
         let target_slot: u64 = |bounds|::child_slot(context.launch.slot);
-        let desktop: bool = context.desktop && target_slot >= 1u64 && target_slot <= 3u64;
+        let desktop: bool8 = context.desktop && target_slot >= 1u64 && target_slot <= 3u64;
         let plan: |shared_admission|::Plan = blocks? |resources|::prepare(
             gate,
             image.attachment,
@@ -411,6 +440,7 @@ public machine step(
             _ -> blocks? failed(gate, context, image.attachment, plan.status)
         }
     }
+
     machine request_funding(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -427,6 +457,7 @@ public machine step(
             _ -> blocks? failed(gate, context, image.attachment, status)
         }
     }
+
     machine retained(
         context: @mutable |shared_state|::State,
         image: |storage|::Outcome,
@@ -436,6 +467,7 @@ public machine step(
         context.launch.plan = plan;
         context.launch.phase = 4u64;
     }
+
     machine funded(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -444,28 +476,30 @@ public machine step(
         blocks?
         terminates?
     {
-        let valid: bool = |authority|::valid(context);
+        let valid: bool8 = |authority|::valid(context);
         cancel_funding(context, valid);
         let requester: u64 = |bounds|::child_slot(context.launch.requester);
-        let available: bool = |funding|::ready(context);
+        let available: bool8 = |funding|::ready(context);
         transition available && !context.presentation_work.active && !context.answers[requester].active {
             true -> blocks? ready(gate, context, valid),
             _ -> done()
         }
     }
+
     machine cancel_funding(
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     ) {
         transition valid {
             true -> done(),
             _ -> |funding|::cancel(context)
         }
     }
+
     machine ready(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -481,6 +515,7 @@ public machine step(
             _ -> blocks? timed(gate, context, image)
         }
     }
+
     machine timed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -496,6 +531,7 @@ public machine step(
             |time|::Tick::Failed { code } -> blocks? failed(gate, context, image.attachment, code)
         }
     }
+
     machine admitted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -512,6 +548,7 @@ public machine step(
             _ -> blocks? failed(gate, context, image.attachment, prepared.status)
         }
     }
+
     machine admitting(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -540,6 +577,7 @@ public machine step(
             _ -> |completion|::retire(context, status, false)
         }
     }
+
     machine trace_admitted(
         gate: @|kernel|::Gate,
         flags: u64,
@@ -548,11 +586,13 @@ public machine step(
     )
         reaches none
     {
-        transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
+        let condition: bool8 = |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE);
+        transition condition {
             true -> emit_admitted(gate, slot, rev),
             _ -> done()
         }
     }
+
     machine emit_admitted(
         gate: @|kernel|::Gate,
         slot: u64,
@@ -563,6 +603,7 @@ public machine step(
         let lbl: [u8; 22] = "stored-launch-admitted";
         |probe|::sample2(gate, @lbl[..], slot, rev);
     }
+
     machine constructing(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -573,7 +614,7 @@ public machine step(
     {
         // Publication fences slot retirement. The pending bundle has no served
         // listener, so waiting for that fence cannot expose an unbound child.
-        let valid: bool = |authority|::constructed(context);
+        let valid: bool8 = |authority|::constructed(context);
         invalidate(context, valid);
         let requester: u64 = |bounds|::child_slot(context.launch.requester);
         // A STOP or departed listener may already own this bundle's collection.
@@ -585,10 +626,11 @@ public machine step(
             _ -> done()
         }
     }
+
     machine construction_turn(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -600,6 +642,7 @@ public machine step(
             _ -> cancelling_construction(gate, context, slot)
         }
     }
+
     machine cancelling_construction(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -617,6 +660,7 @@ public machine step(
             |retirement|::Retirement::Failed { code } -> retirement_failed(gate, context, code)
         }
     }
+
     machine retirement_failed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -627,6 +671,7 @@ public machine step(
         context.launch.failure = code;
         |report|::launch_refused(gate, code);
     }
+
     machine observe(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -635,12 +680,13 @@ public machine step(
         blocks?
         terminates?
     {
-        let held: bool = |observation|::defer_construction(gate, context);
+        let held: bool8 = |observation|::defer_construction(gate, context);
         transition held {
             true -> done(),
             _ -> blocks? observed(gate, context)
         }
     }
+
     machine observed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -657,6 +703,7 @@ public machine step(
             |pending|::Progress::Ready -> blocks? constructed(gate, context)
         }
     }
+
     machine constructed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -665,11 +712,13 @@ public machine step(
         blocks?
         terminates?
     {
-        transition |authority|::constructed(context) {
+        let condition: bool8 = |authority|::constructed(context);
+        transition condition {
             true -> blocks? approved(gate, context),
             _ -> |completion|::retire(context, |kernel|::DENIED, false)
         }
     }
+
     machine approved(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -679,15 +728,16 @@ public machine step(
         terminates?
     {
         let slot: u64 = |bounds|::child_slot(context.launch.slot);
-        let login: bool = context.login && !context.entered && |bounds|::child_slot(context.launch.requester) == 0u64 && slot == 1u64;
+        let login: bool8 = context.login && !context.entered && |bounds|::child_slot(context.launch.requester) == 0u64 && slot == 1u64;
         |report|::launch_stage(gate, slot, 0u64, 0u64);
         |report|::budget(gate);
-        transition {
+        match {
             login -> |handoff|::begin(context),
             |probe|::has(context.probe.flags, |probe|::FLAG_BINDING_DELAY) && slot == 2u64 -> start_binding_probe(gate, context),
             _ -> blocks? bound(gate, context, false)
-        }
+        };
     }
+
     machine start_binding_probe(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -700,6 +750,7 @@ public machine step(
             |time|::Tick::Failed { code } -> |completion|::retire(context, code, false)
         }
     }
+
     machine armed_binding_probe(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -714,6 +765,7 @@ public machine step(
         let lbl: [u8; 16] = "launch-bind-held";
         |probe|::sample0(gate, @lbl[..]);
     }
+
     machine binding_probe(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -722,34 +774,36 @@ public machine step(
         blocks?
         terminates?
     {
-        let valid: bool = |authority|::constructed(context);
+        let valid: bool8 = |authority|::constructed(context);
         let tick: |time|::Tick = |time|::read(gate, context.clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? binding_probe_tick(gate, context, valid, value),
             |time|::Tick::Failed { code } -> |completion|::retire(context, code, false)
         }
     }
+
     machine binding_probe_tick(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool,
+        valid: bool8,
         now: u64
     )
         reaches none
         blocks?
         terminates?
     {
-        transition {
+        match {
             context.probe.binding_reply_dropped && |time|::reached(now, context.probe.binding_deadline) -> blocks? binding_probe_timeout(gate, context),
             context.probe.binding_reply_dropped -> done(),
             !|time|::reached(now, context.probe.binding_hold_until) -> done(),
             _ -> blocks? binding_probe_released(gate, context, valid)
-        }
+        };
     }
+
     machine binding_probe_released(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        valid: bool
+        valid: bool8
     )
         reaches none
         blocks?
@@ -758,12 +812,13 @@ public machine step(
         context.probe.binding_hold_until = 0u64;
         let lbl: [u8; 20] = "launch-bind-released";
         |probe|::sample0(gate, @lbl[..]);
-        transition {
+        match {
             !valid -> |completion|::retire(context, |kernel|::DENIED, false),
             |probe|::has(context.probe.flags, |probe|::FLAG_BINDING_DROP_REPLY) -> drop_binding_reply(gate, context),
             _ -> blocks? bound(gate, context, false)
-        }
+        };
     }
+
     machine drop_binding_reply(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -774,6 +829,7 @@ public machine step(
         let lbl: [u8; 25] = "launch-bind-reply-dropped";
         |probe|::sample0(gate, @lbl[..]);
     }
+
     machine binding_probe_timeout(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -789,6 +845,7 @@ public machine step(
         let ignored: |storage|::Outcome = blocks? |binding|::retired(gate, context, 2u64, |kernel|::TIMED_OUT);
         |completion|::retire(context, |kernel|::TIMED_OUT, false);
     }
+
     machine handing_off(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State
@@ -797,16 +854,17 @@ public machine step(
         blocks?
         terminates?
     {
-        let ready: bool = |handoff|::advance(gate, context);
+        let ready: bool8 = |handoff|::advance(gate, context);
         transition ready {
             true -> blocks? bound(gate, context, true),
             _ -> done()
         }
     }
+
     machine bound(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        login: bool
+        login: bool8
     )
         reaches none
         blocks?
@@ -817,12 +875,13 @@ public machine step(
         let slot: u64 = |bounds|::child_slot(context.launch.slot);
         let object: u64 = context.launch.object;
         let prepared: |storage|::Prepared = context.launch.binding;
-        let fail_bind: bool = |probe|::has(context.probe.flags, |probe|::FLAG_LAUNCH_BIND_FAIL) && !context.probe.stage_fail_used && slot == 2u64;
+        let fail_bind: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_LAUNCH_BIND_FAIL) && !context.probe.stage_fail_used && slot == 2u64;
         transition fail_bind {
             true -> stage_failed(gate, context, 3u64, login),
             _ -> blocks? binding_install(gate, context, requester, incarnation, slot, object, prepared, login)
         }
     }
+
     machine binding_install(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -831,7 +890,7 @@ public machine step(
         slot: u64,
         object: u64,
         prepared: |storage|::Prepared,
-        login: bool
+        login: bool8
     )
         reaches none
         requires requester <= 4u64 && slot <= 4u64
@@ -844,6 +903,7 @@ public machine step(
             _ -> |completion|::retire(context, status, login)
         }
     }
+
     machine bind_ok(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -851,7 +911,7 @@ public machine step(
         incarnation: u64,
         slot: u64,
         object: u64,
-        login: bool
+        login: bool8
     )
         reaches none
         requires requester <= 4u64 && slot <= 4u64
@@ -861,6 +921,7 @@ public machine step(
         trace_bind_committed(gate, context.probe.flags, slot, context.launch.revision);
         blocks? placed(gate, context, requester, incarnation, slot, object, login);
     }
+
     machine trace_bind_committed(
         gate: @|kernel|::Gate,
         flags: u64,
@@ -869,11 +930,13 @@ public machine step(
     )
         reaches none
     {
-        transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
+        let condition: bool8 = |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE);
+        transition condition {
             true -> emit_bind(gate, slot, rev),
             _ -> done()
         }
     }
+
     machine emit_bind(
         gate: @|kernel|::Gate,
         slot: u64,
@@ -884,11 +947,12 @@ public machine step(
         let lbl: [u8; 21] = "launch-bind-committed";
         |probe|::sample2(gate, @lbl[..], slot, rev);
     }
+
     machine stage_failed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
         stage: u64,
-        login: bool
+        login: bool8
     )
         reaches none
     {
@@ -897,6 +961,7 @@ public machine step(
         |probe|::sample1(gate, @lbl[..], stage);
         |completion|::retire(context, |kernel|::IO_ERROR, login);
     }
+
     machine install(
         context: @mutable |shared_state|::State,
         slot: u64,
@@ -905,11 +970,13 @@ public machine step(
     ) -> u64
         requires slot <= 4u64
     {
-        transition (context.launch.plan.mask & |services|::STORAGE) != 0u64 {
+        let outcome: u64 = match (context.launch.plan.mask & |services|::STORAGE) != 0u64 {
             true -> (|binding|::install(context, slot, object, prepared)),
             _ -> (0u64)
-        }
+        };
+        outcome
     }
+
     machine placed(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -917,19 +984,20 @@ public machine step(
         incarnation: u64,
         slot: u64,
         object: u64,
-        login: bool
+        login: bool8
     )
         reaches none
         requires requester <= 4u64 && slot <= 4u64
         blocks?
         terminates?
     {
-        let fail_place: bool = |probe|::has(context.probe.flags, |probe|::FLAG_LAUNCH_PLACE_FAIL) && !context.probe.stage_fail_used && slot == 2u64;
+        let fail_place: bool8 = |probe|::has(context.probe.flags, |probe|::FLAG_LAUNCH_PLACE_FAIL) && !context.probe.stage_fail_used && slot == 2u64;
         transition fail_place {
             true -> stage_failed(gate, context, 4u64, login),
             _ -> blocks? placing(gate, context, requester, incarnation, slot, object, login)
         }
     }
+
     machine placing(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
@@ -937,7 +1005,7 @@ public machine step(
         incarnation: u64,
         slot: u64,
         object: u64,
-        login: bool
+        login: bool8
     )
         reaches none
         requires requester <= 4u64 && slot <= 4u64
@@ -951,12 +1019,13 @@ public machine step(
         }
     }
 }
+
 // A placement failure queues cleanup; the exact launch request stays retained.
 machine placed_answer(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     words: [u64; 8],
-    login: bool
+    login: bool8
 )
     reaches none
     blocks?
@@ -967,6 +1036,7 @@ machine placed_answer(
         _ -> |completion|::retire(context, words[0], login)
     }
 }
+
 // The shared workspace transaction has committed or restored its old scene.
 // Only now record success, or retain refusal until the new child is collected.
 public machine presented(
@@ -992,12 +1062,13 @@ public machine presented(
             let incarnation: u64 = context.slots[slot].listener.incarnation;
             let realm: u64 = |listing|::realm(context);
             let program: u64 = context.launch.object;
-            let issued: bool = |files|::issue(@mutable context.browser_grant, slot, incarnation, realm, program);
+            let issued: bool8 = |files|::issue(@mutable context.browser_grant, slot, incarnation, realm, program);
         },
         false -> {}
     };
     blocks? placed_answer(gate, context, words, false);
 }
+
 // The sealed executable belongs to the launch while its funding reply waits.
 public machine discard(
     gate: @|kernel|::Gate,
@@ -1011,14 +1082,16 @@ public machine discard(
     context.launch.image = 0u64;
     blocks? |exchange|::release(gate, image);
 }
+
 machine invalidate(
     context: @mutable |shared_state|::State,
-    valid: bool
+    valid: bool8
 ) {
     transition valid {
         true -> done(),
         _ -> cancelled(context)
     }
+
     machine cancelled(
         context: @mutable |shared_state|::State
     ) {
@@ -1026,6 +1099,7 @@ machine invalidate(
         |reads|::cancel(context);
     }
 }
+
 // [LAUNCH_STATUS, receipt] -> [0, state] for the requester's own receipt.
 public machine status(
     context: @|shared_state|::State,
@@ -1037,6 +1111,7 @@ public machine status(
 {
     |launches|::query(@context.observations, requester, incarnation, receipt)
 }
+
 // The refusal goes to the console, where a proof can read why.
 machine refused(
     gate: @|kernel|::Gate,
@@ -1047,6 +1122,7 @@ machine refused(
     |report|::launch_refused(gate, code);
     error(code)
 }
+
 machine code_of(
     reason: |admission|::Refusal
 ) -> u64 {
@@ -1058,6 +1134,7 @@ machine code_of(
         |admission|::Refusal::AppPositionsFull -> (|kernel|::NO_MEMORY)
     }
 }
+
 machine error(
     code: u64
 ) -> [u64; 8] {
@@ -1065,5 +1142,6 @@ machine error(
     words[0] = code;
     words
 }
+
 machine done() {
 }

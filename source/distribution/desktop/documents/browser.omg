@@ -59,14 +59,14 @@ public data Session {
 
 public machine handles(
     op: u64
-) -> bool {
+) -> bool8 {
     op == LIST || op == ITEM || op == REQUEST || op == STATUS || op == WITHDRAW
 }
 
 public machine supports(
     flags: u64,
     verb: u64
-) -> bool {
+) -> bool8 {
     verb >= OPEN && verb <= DELETE && ((flags >>(verb & 7)) & 1) != 0
 }
 
@@ -74,7 +74,8 @@ public machine encode(
     epoch: u64,
     e: Entry
 ) -> [u64; 8] {
-    match e.id != 0 && e.revision != 0 && e.length > 0 && e.length <= 24 && e.parent <= 0xffffffffffff && e.kind >= PROGRAM && e.kind <= EXECUTABLE {
+    let outcome: [u64; 8] = match e.id != 0 && e.revision != 0 && e.length > 0 && e.length <= 24 && e.parent <= 0xffffffffffff && e.kind >= PROGRAM
+            && e.kind <= EXECUTABLE {
         true -> {
             let details: u64 = e.kind | (e.length << 8) | (e.parent << 16);
             mutable reply: [u64; 8] = [0, epoch, e.id, e.revision, details, 0, 0, 0];
@@ -82,7 +83,8 @@ public machine encode(
             reply
         },
         false -> [1, 0, 0, 0, 0, 0, 0, 0]
-    }
+    };
+    outcome
 }
 
 public machine decode(
@@ -92,8 +94,8 @@ public machine decode(
     let kind: u64 = frame[4] & 255;
     let size: u64 = (frame[4] >> 8) & 255;
     mutable entry_value: Entry;
-    transition frame[0] == 0 && frame[1] != 0 && frame[2] != 0 && frame[3] != 0 && kind >= PROGRAM && kind <= EXECUTABLE && size > 0 && size <= 24
-            && unpack(frame, @mutable entry_value.name, 0, 0) == size {
+    let outcome: Entry = match frame[0] == 0 && frame[1] != 0 && frame[2] != 0 && frame[3] != 0 && kind >= PROGRAM && kind <= EXECUTABLE && size > 0
+            && size <= 24 && unpack(frame, @mutable entry_value.name, 0, 0) == size {
         true -> {
             entry_value.id = frame[2];
             entry_value.revision = frame[3];
@@ -103,7 +105,8 @@ public machine decode(
             entry_value
         },
         false -> (empty)
-    }
+    };
+    outcome
 }
 
 public machine request(
@@ -135,16 +138,15 @@ machine pack(
     terminates by i -> |nat|::Nat::IncreasingTo(24u64)
 {
     let k: u64 = 5 +| i / 8;
-    transition i < n && i < 24 && i < name.length && k < 8 {
+    match i < n && i < 24 && i < name.length && k < 8 {
         true -> {
             frame[k] = frame[k] | ((name[i] as u64) << ((i % 8) * 8));
-            transition {
+            match {
                 _ -> pack(frame, name, n, i + 1)
             }
         },
-        false -> {
-        }
-    }
+        false -> {}
+    };
 }
 
 // Require printable ASCII and canonical zero padding on the wire. The
@@ -158,27 +160,28 @@ machine unpack(
     terminates by i -> |nat|::Nat::IncreasingTo(24u64)
 {
     let k: u64 = 5 +| i / 8;
-    transition i < 24 && k < 8 {
+    let outcome: u64 = match i < 24 && k < 8 {
         true -> {
             let ch: u64 = (frame[k] >>((i % 8) * 8)) & 255;
-            transition {
+            match {
                 ch == 0 -> unpack(frame, name, i + 1, n),
                 ch < 32 || ch > 126 || n != i -> (25),
                 _ -> {
                     name[i] = ch as u8;
-                    transition {
+                    match {
                         _ -> unpack(frame, name, i + 1, i + 1)
                     }
                 }
             }
         },
         false -> (n)
-    }
+    };
+    outcome
 }
 
 public machine finish(
     s: @mutable Session,
-    success: bool
+    success: bool8
 ) {
     match s.request.pending {
         true -> {
@@ -190,9 +193,8 @@ public machine finish(
             let empty: Intent;
             s.intent = empty;
         },
-        false -> {
-        }
-    }
+        false -> {}
+    };
 }
 
 public machine revoke(
@@ -212,8 +214,8 @@ public machine serve(
     let epoch: u64 = s.catalogue.epoch;
     let count: u64 = s.catalogue.count;
     let i: u64 = frame[2];
-    let tail: bool = frame[3] == 0 && frame[4] == 0 && frame[5] == 0 && frame[6] == 0 && frame[7] == 0;
-    transition {
+    let tail: bool8 = frame[3] == 0 && frame[4] == 0 && frame[5] == 0 && frame[6] == 0 && frame[7] == 0;
+    let dispatch_result: [u64; 8] = match {
         epoch == 0 || count > 48 -> (fail),
         frame[0] == LIST && frame[1] == 0 && i == 0 && tail -> ([0, epoch, count, s.catalogue.flags, 0, 0, 0, 0]),
         frame[0] == ITEM && frame[1] == epoch && i < count && i < 48 && tail -> encode(epoch, s.catalogue.items[i]),
@@ -224,7 +226,7 @@ public machine serve(
         },
         frame[0] == REQUEST && frame[1] == epoch && supports(s.catalogue.flags, i) && !s.request.pending -> {
             let intent: Intent = parse(frame);
-            transition intent.verb != 0 && valid(@s.catalogue, intent) && |consent|::begin(@mutable s.request) {
+            match intent.verb != 0 && valid(@s.catalogue, intent) && |consent|::begin(@mutable s.request) {
                 true -> {
                     s.outcome = PENDING;
                     s.intent = intent;
@@ -234,7 +236,8 @@ public machine serve(
             }
         },
         _ -> (fail)
-    }
+    };
+    dispatch_result
 }
 
 machine parse(
@@ -246,21 +249,22 @@ machine parse(
     intent.verb = frame[2];
     intent.id = frame[3];
     intent.revision = frame[4];
-    transition {
+    let outcome: Intent = match {
         intent.verb == MOVE && frame[6] == 0 && frame[7] == 0 -> {
             intent.destination = frame[5];
             intent
         },
         intent.verb == MOVE -> (empty),
         _ -> {
-            let named: bool = intent.verb >= CREATE && intent.verb <= COPY;
+            let named: bool8 = intent.verb >= CREATE && intent.verb <= COPY;
             intent.length = unpack(frame, @mutable intent.name, 0, 0);
-            transition intent.length <= 24 && named == (intent.length != 0) {
+            match intent.length <= 24 && named == (intent.length != 0) {
                 true -> (intent),
                 false -> (empty)
             }
         }
-    }
+    };
+    outcome
 }
 
 public machine find(
@@ -270,6 +274,7 @@ public machine find(
     transition {
         _ -> scan(c, id, 0)
     }
+
     machine scan(
         c: @Catalogue,
         id: u64,
@@ -289,10 +294,10 @@ public machine find(
 public machine valid(
     c: @Catalogue,
     a: Intent
-) -> bool {
+) -> bool8 {
     let e: Entry = find(c, a.id);
-    let create: bool = a.verb == CREATE || a.verb == MKDIR;
-    transition {
+    let create: bool8 = a.verb == CREATE || a.verb == MKDIR;
+    let outcome: bool8 = match {
         c.epoch == 0 || c.epoch != a.epoch || c.count > 48 || !supports(c.flags, a.verb) -> (false),
         a.id == 0 -> (create && a.revision == 0),
         e.id != a.id || e.revision == 0 || e.revision != a.revision -> (false),
@@ -304,5 +309,6 @@ public machine valid(
             folder.kind == FOLDER && a.destination != e.id
         },
         _ -> (e.kind == FOLDER || e.kind == TEXT || e.kind == EXECUTABLE)
-    }
+    };
+    outcome
 }

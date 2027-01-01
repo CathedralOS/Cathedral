@@ -11,7 +11,7 @@ use provider.omg;
 public machine supervise(
     gate: @|kernel|::Gate,
     session: @mutable |admission|::Session
-) -> bool
+) -> bool8
     reaches none
     blocks?
     terminates?
@@ -24,7 +24,7 @@ public machine supervise(
     machine check_provider(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -40,14 +40,14 @@ public machine supervise(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         mutable task_exit_words: [u64; 8];
         let task_wait_status: u64 = |kernel|::Kernel::task_try_wait(gate, session.storage.child, @mutable task_exit_words);
-        let dead: bool = task_wait_status < |kernel|::ERROR_BASE;
+        let dead: bool8 = task_wait_status < |kernel|::ERROR_BASE;
         transition {
             dead -> blocks? replace_provider(gate, session, true),
             task_wait_status == |kernel|::WOULD_BLOCK || task_wait_status == |kernel|::TIMED_OUT -> blocks? check_matrix_status(gate, session, now),
@@ -59,7 +59,7 @@ public machine supervise(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -87,7 +87,7 @@ public machine supervise(
         now: u64,
         storage_status: u64,
         retired: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -103,23 +103,24 @@ public machine supervise(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
-        transition {
+        let outcome: bool8 = match {
             session.storage_watch.has_pending -> blocks? poll_pending(gate, session, now),
             |time|::reached(now, session.storage_watch.next_probe) -> blocks? start_probe(gate, session, now),
             _ -> (true)
-        }
+        };
+        outcome
     }
 
     machine poll_pending(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -136,12 +137,13 @@ public machine supervise(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
-        transition |time|::reached(now, session.storage_watch.pending_deadline) {
+        let condition: bool8 = |time|::reached(now, session.storage_watch.pending_deadline);
+        transition condition {
             true -> blocks? replace_provider(gate, session, false),
             _ -> (true)
         }
@@ -151,7 +153,7 @@ public machine supervise(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -168,7 +170,7 @@ public machine supervise(
     machine mark_healthy(
         session: @mutable |admission|::Session,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         session.storage_watch.has_pending = false;
@@ -179,15 +181,15 @@ public machine supervise(
     machine replace_provider(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
-        dead: bool
-    ) -> bool
+        dead: bool8
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
         blocks? |provider|::retire(gate, @mutable session.storage);
         maybe_log_stalled(gate, dead);
-        let first_storage_grant_revoked: bool = blocks? |control|::owner(
+        let first_storage_grant_revoked: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -202,7 +204,7 @@ public machine supervise(
                 0u64
             ]
         );
-        let second_storage_grant_revoked: bool = blocks? |control|::owner(
+        let second_storage_grant_revoked: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -225,7 +227,7 @@ public machine supervise(
 
     machine maybe_log_stalled(
         gate: @|kernel|::Gate,
-        dead: bool
+        dead: bool8
     )
         reaches none
     {
@@ -233,6 +235,7 @@ public machine supervise(
             true -> log_stalled(gate),
             _ -> done()
         }
+
         machine log_stalled(
             gate: @|kernel|::Gate
         )
@@ -241,6 +244,7 @@ public machine supervise(
             let msg: [u8; 66] = "Cathedral matrix desktop: stalled storage cancelled and collected\n";
             |protocol|::write_line(gate, @msg[..]);
         }
+
         machine done()
             reaches none
         {
@@ -250,7 +254,7 @@ public machine supervise(
     machine check_budget(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
@@ -265,7 +269,7 @@ public machine supervise(
     machine mark_offline(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         session.storage_watch.offline = true;
@@ -277,7 +281,7 @@ public machine supervise(
     machine restart_and_regrant(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session
-    ) -> bool
+    ) -> bool8
         requires session.storage_watch.restarts < |protocol|::MAX_RESTARTS
         reaches none
         blocks?
@@ -294,12 +298,12 @@ public machine supervise(
     machine regrant(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
         terminates?
     {
-        let g0: bool = blocks? |control|::owner(
+        let g0: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -314,7 +318,7 @@ public machine supervise(
                 0u64
             ]
         );
-        let g1: bool = blocks? |control|::owner(
+        let g1: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -329,7 +333,7 @@ public machine supervise(
                 0u64
             ]
         );
-        let gi: bool = blocks? |control|::owner(
+        let gi: bool8 = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -344,7 +348,7 @@ public machine supervise(
     machine finish_regrant(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let msg: [u8; 69] = "Cathedral matrix desktop: storage replaced; explicit grants restored\n";
@@ -359,7 +363,7 @@ public machine supervise(
     machine fail_replacement(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         session.storage_watch.offline = true;

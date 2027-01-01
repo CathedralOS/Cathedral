@@ -7,47 +7,12 @@ use {uefi}/paths/device_paths.omg as paths;
 use {uefi}/text/strings.omg;
 
 const PATH: [u8; 36] = [
-    0xa0,
-    0xb0,
-    6,
-    0,
-    10,
-    11,
-    0xa1,
-    0xb1,
-    8,
-    0,
-    20,
-    21,
-    22,
-    23,
-    0x7f,
-    1,
-    4,
-    0,
-    0xa2,
-    0xb2,
-    6,
-    0,
-    30,
-    31,
-    0xa3,
-    0xb3,
-    8,
-    0,
-    40,
-    41,
-    42,
-    43,
-    0x7f,
-    0xff,
-    4,
-    0
+    0xa0, 0xb0, 6, 0, 10, 11, 0xa1, 0xb1, 8, 0, 20, 21, 22, 23, 0x7f, 1, 4, 0, 0xa2, 0xb2, 6, 0, 30, 31, 0xa3, 0xb3, 8, 0, 40, 41, 42, 43, 0x7f, 0xff, 4, 0
 ];
 
 machine check(
-) -> bool {
-    let full: bool = match |paths|::inspect(@PATH[..], 0, |paths|::Mode::Exact) {
+) -> bool8 {
+    let full: bool8 = match |paths|::inspect(@PATH[..], 0, |paths|::Mode::Exact) {
         |paths|::Extent::Found { next, nodes, instances, last } -> next == 36 && nodes == 5 && instances == 2 && last,
         _ -> false
     };
@@ -65,13 +30,15 @@ machine check(
 machine instance(
     at: u64,
     after: u64,
-    final_part: bool
-) -> bool {
-    transition |paths|::inspect(@PATH[..], at, |paths|::Mode::Instance) {
+    final_part: bool8
+) -> bool8 {
+    let outcome: bool8 = match |paths|::inspect(@PATH[..], at, |paths|::Mode::Instance) {
         |paths|::Extent::Found { next, nodes, instances, last } -> next == after && nodes == 2 && instances == 1 && last == final_part,
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine data(
     at: u64,
     major: u8,
@@ -79,63 +46,70 @@ machine data(
     after: u64,
     first: u8,
     last: u8
-) -> bool {
-    transition |paths|::node(@PATH[..], at) {
+) -> bool8 {
+    let outcome: bool8 = match |paths|::node(@PATH[..], at) {
         |paths|::Node::Found { header, payload, next, kind } ->
             kind == |paths|::Kind::Data && next == after && header.major_type.raw == major && header.sub_type.raw == minor && payload < next && next <= 36
                 && PATH[payload] == first && PATH[next - 1] == last,
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine end_node(
     at: u64,
     expected: |paths|::Kind
-) -> bool {
-    transition |paths|::node(@PATH[..], at) {
+) -> bool8 {
+    let outcome: bool8 = match |paths|::node(@PATH[..], at) {
         |paths|::Node::Found { kind, next, payload,.. } -> kind == expected && next == payload,
         _ -> false
-    }
+    };
+    outcome
 }
 
 machine prefixes(
     size: u64
-) -> bool
+) -> bool8
     requires size <= 36
     terminates by 36 - size
 {
-    transition {
+    let outcome: bool8 = match {
         size == 36 -> true,
         |paths|::inspect(@PATH[0..size], 0, |paths|::Mode::Prefix) in |paths|::Extent::Invalid -> prefixes(size + 1),
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine refused(
     input: @[u8],
     expected: |paths|::Error,
     at: u64
-) -> bool {
-    transition |paths|::inspect(input, 0, |paths|::Mode::Exact) {
+) -> bool8 {
+    let outcome: bool8 = match |paths|::inspect(input, 0, |paths|::Mode::Exact) {
         |paths|::Extent::Invalid { reason, offset } -> reason == expected && offset == at,
         _ -> false
-    }
+    };
+    outcome
 }
+
 machine errors(
-) -> bool {
+) -> bool8 {
     mutable changed: [u8; 36] = PATH;
     changed[2] = 7;
-    let over: bool = |paths|::node(@changed[0..6], 0) in |paths|::Node::Invalid;
+    let over: bool8 = |paths|::node(@changed[0..6], 0) in |paths|::Node::Invalid;
     changed[2] = 3;
-    let short: bool = refused(@changed[..], |paths|::Error::Length, 0);
+    let short: bool8 = refused(@changed[..], |paths|::Error::Length, 0);
     changed[2] = 0;
-    let zero: bool = refused(@changed[..], |paths|::Error::Length, 0);
+    let zero: bool8 = refused(@changed[..], |paths|::Error::Length, 0);
     changed = PATH;
     changed[16] = 5;
-    let long_end: bool = refused(@changed[..], |paths|::Error::EndNode, 14);
+    let long_end: bool8 = refused(@changed[..], |paths|::Error::EndNode, 14);
     changed[16] = 4;
     changed[15] = 2;
-    let unknown: bool = refused(@changed[..], |paths|::Error::EndNode, 14);
+    let unknown: bool8 = refused(@changed[..], |paths|::Error::EndNode, 14);
     changed[15] = 0xff;
-    let prefix: bool = match |paths|::inspect(@changed[..], 0, |paths|::Mode::Prefix) {
+    let prefix: bool8 = match |paths|::inspect(@changed[..], 0, |paths|::Mode::Prefix) {
         |paths|::Extent::Found { next, nodes, instances, last } -> next == 18 && nodes == 2 && instances == 1 && last,
         _ -> false
     };
@@ -147,7 +121,7 @@ machine errors(
 }
 
 machine long_node(
-) -> bool {
+) -> bool8 {
     mutable bytes: [u8; 261];
     bytes[0] = 1;
     bytes[1] = 4;
@@ -156,7 +130,7 @@ machine long_node(
     bytes[257] = 0x7f;
     bytes[258] = 0xff;
     bytes[259] = 4;
-    let valid: bool = match |paths|::inspect(@bytes[..], 0, |paths|::Mode::Exact) {
+    let valid: bool8 = match |paths|::inspect(@bytes[..], 0, |paths|::Mode::Exact) {
         |paths|::Extent::Found { next, nodes, instances, last } -> next == 261 && nodes == 1 && instances == 1 && last,
         _ -> false
     };
@@ -165,17 +139,17 @@ machine long_node(
 }
 
 machine file(
-) -> bool {
+) -> bool8 {
     mutable data: [u8; 15] = [0, 4, 4, 10, 0, 92, 0, 0xc3, 0xa2, 0, 0, 0x7f, 0xff, 4, 0];
     mutable out: [u16; 3];
-    let path: bool = match |paths|::file_path(@data [..], 1, @mutable out[..]) {
+    let path: bool8 = match |paths|::file_path(@data[..], 1, @mutable out[..]) {
         |paths|::FilePath::Name { result } -> result in |strings|::Inspection::Text && out[0] == 92 && out[1] == 0xa2c3 && out[2] == 0,
         _ -> false
     };
-    data [9] = 1;
-    let missing: bool = match |paths|::file_path(@data [..], 1, @mutable out[..]) {
+    data[9] = 1;
+    let missing: bool8 = match |paths|::file_path(@data[..], 1, @mutable out[..]) {
         |paths|::FilePath::Name { result } -> result in |strings|::Inspection::MissingNul,
         _ -> false
     };
-    path && missing && |paths|::file_path(@data [..], 11, @mutable out[..]) in |paths|::FilePath::OtherNode
+    path && missing && |paths|::file_path(@data[..], 11, @mutable out[..]) in |paths|::FilePath::OtherNode
 }

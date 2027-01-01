@@ -63,6 +63,7 @@ public machine integer_with_rule(
         true -> selected(input, length, unit, store, object, size, rule),
         _ -> (ConversionResult::Failure { reason: ConversionFailure::InvalidState })
     }
+
     machine selected(
         input: @[u8; 1024],
         length: u64,
@@ -75,29 +76,33 @@ public machine integer_with_rule(
         requires object < 64
     {
         let value: |model|::Value = store.space.objects[object].value;
-        transition value {
+        let outcome: ConversionResult = match value {
             |model|::Value::Integer { number } -> integer(number, size, rule),
             |model|::Value::Buffer { buffer_storage } -> bytes(input, length, unit, store, object, size, rule),
             |model|::Value::String { string_storage } -> bytes(input, length, unit, store, object, size, rule),
             |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> {
-                transition rule {
+                match rule {
                     IntegerRule::Strict -> field(input, length, unit, store, object, size),
                     IntegerRule::PinnedObject -> pinned_field(|fields|::read(input, length, unit, store, object, size), size)
                 }
             },
             _ -> (ConversionResult::Failure { reason: ConversionFailure::UnsupportedValue })
-        }
+        };
+        outcome
     }
+
     machine integer(
         number: u64,
         size: |integers|::IntegerSize,
         rule: IntegerRule
     ) -> ConversionResult {
-        transition rule {
+        let outcome: ConversionResult = match rule {
             IntegerRule::Strict -> ConversionResult::Integer { number: |integers|::normalize(size, number) },
             IntegerRule::PinnedObject -> ConversionResult::Integer { number: number }
-        }
+        };
+        outcome
     }
+
     machine bytes(
         input: @[u8; 1024],
         length: u64,
@@ -113,6 +118,7 @@ public machine integer_with_rule(
             _ -> storage_failure(snapshot.outcome)
         }
     }
+
     machine convert(
         snapshot: |byte_storage|::ByteRead,
         size: |integers|::IntegerSize,
@@ -123,6 +129,7 @@ public machine integer_with_rule(
             |byte_storage|::ByteKind::Buffer -> buffer_integer(@snapshot.bytes, snapshot.length, size, rule)
         }
     }
+
     machine string_integer(
         snapshot: |byte_storage|::ByteRead,
         size: |integers|::IntegerSize,
@@ -132,6 +139,7 @@ public machine integer_with_rule(
         let result: |integers|::IntegerResult = |string_numbers|::string_to_integer(size, @snapshot.bytes, snapshot.length, profile);
         numeric_result(result)
     }
+
     machine string_profile(
         rule: IntegerRule
     ) -> |string_numbers|::ParseProfile {
@@ -140,6 +148,7 @@ public machine integer_with_rule(
             IntegerRule::PinnedObject -> |string_numbers|::ParseProfile::PinnedAscii
         }
     }
+
     machine buffer_integer(
         bytes: @[u8; 256],
         count: u64,
@@ -150,6 +159,7 @@ public machine integer_with_rule(
         let result: |integers|::IntegerResult = |conversions|::buffer_to_integer(size, bytes, count, empty);
         numeric_result(result)
     }
+
     machine empty_policy(
         rule: IntegerRule
     ) -> |conversions|::EmptyPolicy {
@@ -158,6 +168,7 @@ public machine integer_with_rule(
             IntegerRule::PinnedObject -> |conversions|::EmptyPolicy::PinnedZero
         }
     }
+
     // Read and validate the entire field before narrowing a wide result.
     machine pinned_field(
         read: |fields|::FieldValueRead,
@@ -169,6 +180,7 @@ public machine integer_with_rule(
             |fields|::FieldValueRead::Failure { reason } -> field_failure(reason)
         }
     }
+
     machine field_failure(
         reason: |fields|::FieldReadFailure
     ) -> ConversionResult {
@@ -182,6 +194,7 @@ public machine integer_with_rule(
             |fields|::FieldReadFailure::WorkLimit -> ConversionResult::Failure { reason: ConversionFailure::WorkLimit }
         }
     }
+
     machine field(
         input: @[u8; 1024],
         length: u64,
@@ -198,6 +211,7 @@ public machine integer_with_rule(
         }
     }
 }
+
 public machine to_buffer(
     input: @[u8; 1024],
     length: u64,
@@ -212,6 +226,7 @@ public machine to_buffer(
         true -> selected(input, length, unit, store, object, size, rule),
         _ -> (ConversionResult::Failure { reason: ConversionFailure::InvalidState })
     }
+
     machine selected(
         input: @[u8; 1024],
         length: u64,
@@ -224,14 +239,16 @@ public machine to_buffer(
         requires object < 64
     {
         let value: |model|::Value = store.space.objects[object].value;
-        transition value {
+        let outcome: ConversionResult = match value {
             |model|::Value::Integer { number } -> integer(number, size),
             |model|::Value::Buffer { buffer_storage } -> byte_result(|object_access|::as_buffer(input, length, unit, store, object), false),
             |model|::Value::String { string_storage } ->
                 byte_result(|object_access|::as_string(input, length, unit, store, object), rule == BufferRule::ExplicitTerminated),
             _ -> (ConversionResult::Failure { reason: ConversionFailure::UnsupportedValue })
-        }
+        };
+        outcome
     }
+
     machine integer(
         number: u64,
         size: |integers|::IntegerSize
@@ -241,21 +258,24 @@ public machine to_buffer(
         let conversion_result: ConversionResult = bytes_result(result, output_bytes);
         conversion_result
     }
+
     machine byte_result(
         read: |object_access|::Read,
-        terminate: bool
+        terminate: bool8
     ) -> ConversionResult {
-        transition read {
+        let outcome: ConversionResult = match read {
             |object_access|::Read::Bytes { length, bytes } -> {
-                transition terminate {
+                match terminate {
                     true -> terminated_string(length, bytes),
                     _ -> ConversionResult::Bytes { length: length, bytes: bytes }
                 }
             },
             |object_access|::Read::Storage { reason } -> storage_failure(reason),
             _ -> ConversionResult::Failure { reason: ConversionFailure::InvalidState }
-        }
+        };
+        outcome
     }
+
     machine terminated_string(
         count: u64,
         bytes: [u8; 256]
@@ -265,6 +285,7 @@ public machine to_buffer(
         bytes_result(result, output_bytes)
     }
 }
+
 machine numeric_result(
     result: |integers|::IntegerResult
 ) -> ConversionResult {
@@ -274,6 +295,7 @@ machine numeric_result(
         _ -> (failure)
     }
 }
+
 machine bytes_result(
     result: |integers|::IntegerResult,
     bytes: [u8; 256]
@@ -284,6 +306,7 @@ machine bytes_result(
         _ -> (failure)
     }
 }
+
 machine numeric_failure(
     error: u8
 ) -> ConversionResult {
@@ -296,6 +319,7 @@ machine numeric_failure(
         _ -> (ConversionResult::Failure { reason: ConversionFailure::InvalidState })
     }
 }
+
 machine storage_failure(
     outcome: |byte_storage|::ByteOutcome
 ) -> ConversionResult {

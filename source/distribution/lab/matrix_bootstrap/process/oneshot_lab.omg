@@ -32,17 +32,17 @@ public machine run_oneshot_client(
         // 1. Valid sealed immutable payload.
         mutable valid_object_packet: [u64; 10];
         let valid_object_receive_status: u64 = blocks? |kernel|::Kernel::object_receive(gate, receive_endpoint, @mutable valid_object_packet);
-        let valid_object_accepted: bool = blocks? validate_sealed_obj(gate, valid_object_receive_status == 0u64, valid_object_packet[1u64], true);
+        let valid_object_accepted: bool8 = blocks? validate_sealed_obj(gate, valid_object_receive_status == 0u64, valid_object_packet[1u64], true);
 
         // 2. Corrupted sealed immutable payload (bad checksum).
         mutable corrupt_object_packet: [u64; 10];
         let corrupt_object_receive_status: u64 = blocks? |kernel|::Kernel::object_receive(gate, receive_endpoint, @mutable corrupt_object_packet);
-        let corrupt_object_rejected: bool = blocks? validate_sealed_obj(gate, corrupt_object_receive_status == 0u64, corrupt_object_packet[1u64], false);
+        let corrupt_object_rejected: bool8 = blocks? validate_sealed_obj(gate, corrupt_object_receive_status == 0u64, corrupt_object_packet[1u64], false);
 
         // 3. Mutable shared page (NOT sealed) -> object_read must return DENIED!
         mutable mutable_page_packet: [u64; 10];
         let mutable_page_receive_status: u64 = blocks? |kernel|::Kernel::shared_receive(gate, receive_endpoint, @mutable mutable_page_packet);
-        let mutable_page_rejected: bool = blocks? reject_mutable_obj(gate, mutable_page_receive_status == 0u64, mutable_page_packet[1u64]);
+        let mutable_page_rejected: bool8 = blocks? reject_mutable_obj(gate, mutable_page_receive_status == 0u64, mutable_page_packet[1u64]);
 
         _ = |kernel|::Kernel::close(gate, receive_endpoint);
         transition valid_object_accepted && corrupt_object_rejected && mutable_page_rejected {
@@ -53,10 +53,10 @@ public machine run_oneshot_client(
 
     machine validate_sealed_obj(
         gate: @|kernel|::Gate,
-        received: bool,
+        received: bool8,
         handle: u64,
-        expect_valid: bool
-    ) -> bool
+        expect_valid: bool8
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -64,31 +64,33 @@ public machine run_oneshot_client(
             true -> blocks? read_and_validate_object(gate, handle, expect_valid),
             _ -> (false)
         }
+
         machine read_and_validate_object(
             gate: @|kernel|::Gate,
             handle: u64,
-            expect_valid: bool
-        ) -> bool
+            expect_valid: bool8
+        ) -> bool8
             reaches none
             blocks?
         {
             mutable words: [u64; 8];
             let object_read_status: u64 = blocks? |kernel|::Kernel::object_read(gate, handle, 0u64, @mutable words, 8u64);
-            let valid: bool = object_read_status == 0u64 && |proto|::validate_oneshot(@words, |proto|::CONTRACT_ONESHOT_DATA);
-            let payload_ok: bool = words[3u64] == 7u64 && words[4u64] == 0x1010u64 && words[5u64] == 0x2020u64 && words[6u64] == 0x3030u64;
+            let valid: bool8 = object_read_status == 0u64 && |proto|::validate_oneshot(@words, |proto|::CONTRACT_ONESHOT_DATA);
+            let payload_ok: bool8 = words[3u64] == 7u64 && words[4u64] == 0x1010u64 && words[5u64] == 0x2020u64 && words[6u64] == 0x3030u64;
             _ = blocks? |kernel|::Kernel::memory_release(gate, handle);
-            match expect_valid {
+            let outcome: bool8 = match expect_valid {
                 true -> (valid && payload_ok),
                 _ -> (object_read_status == 0u64 && !valid)
-            }
+            };
+            outcome
         }
     }
 
     machine reject_mutable_obj(
         gate: @|kernel|::Gate,
-        received: bool,
+        received: bool8,
         handle: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -96,10 +98,11 @@ public machine run_oneshot_client(
             true -> blocks? check_object_read_denied(gate, handle),
             _ -> (false)
         }
+
         machine check_object_read_denied(
             gate: @|kernel|::Gate,
             handle: u64
-        ) -> bool
+        ) -> bool8
             reaches none
             blocks?
         {
@@ -114,13 +117,14 @@ public machine run_oneshot_client(
 public machine phase4_oneshot_immutable(
     gate: @|kernel|::Gate,
     exec_handle: u64
-) -> bool
+) -> bool8
     reaches none
     blocks?
 {
     let launch: u64 = |cmn|::reserve_child(gate, exec_handle, 0u64, 4u64, 2u64);
     let ch: |cmn|::Pair = |cmn|::make_channel_pair(gate);
-    transition |cmn|::is_ok(launch) && ch.ok {
+    let condition: bool8 = |cmn|::is_ok(launch) && ch.ok;
+    transition condition {
         true -> blocks? run_p4(gate, launch, ch.a, ch.b),
         _ -> (false)
     }
@@ -130,12 +134,13 @@ public machine phase4_oneshot_immutable(
         launch: u64,
         parent_ep: u64,
         child_ep: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
         let child: u64 = blocks? |cmn|::spawn_role_one_init(gate, launch, |cmn|::ROLE_ONESHOT_CLIENT, child_ep);
-        transition |cmn|::is_ok(child) {
+        let condition: bool8 = |cmn|::is_ok(child);
+        transition condition {
             true -> blocks? send_three(gate, launch, child, parent_ep),
             _ -> abort_p4(gate, launch, parent_ep, child_ep)
         }
@@ -146,7 +151,7 @@ public machine phase4_oneshot_immutable(
         launch: u64,
         child: u64,
         parent_ep: u64
-    ) -> bool
+    ) -> bool8
         reaches none
         blocks?
     {
@@ -162,31 +167,31 @@ public machine phase4_oneshot_immutable(
         descriptor_words[6u64] = valid_descriptor_words[6u64];
         descriptor_words[7u64] = valid_descriptor_words[7u64];
         let valid_object_handle: u64 = blocks? |kernel|::Kernel::object_create(gate, @descriptor_words, 64u64);
-        let valid_object_sent: bool = |cmn|::is_ok(valid_object_handle) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, valid_object_handle));
+        let valid_object_sent: bool8 = |cmn|::is_ok(valid_object_handle) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, valid_object_handle));
         _ = blocks? |kernel|::Kernel::memory_release(gate, valid_object_handle);
 
         // 2. Corrupted sealed immutable object (flip checksum).
         descriptor_words[7u64] = valid_descriptor_words[7u64] ^ 0xFFu64;
         let corrupt_object_handle: u64 = blocks? |kernel|::Kernel::object_create(gate, @descriptor_words, 64u64);
-        let corrupt_object_sent: bool = |cmn|::is_ok(corrupt_object_handle) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, corrupt_object_handle));
+        let corrupt_object_sent: bool8 = |cmn|::is_ok(corrupt_object_handle) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, corrupt_object_handle));
         _ = blocks? |kernel|::Kernel::memory_release(gate, corrupt_object_handle);
 
         // 3. Mutable shared page (NOT sealed!).
         let mutable_page_handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
-        let mutable_page_shared: bool = |cmn|::is_ok(mutable_page_handle) && (blocks? |kernel|::Kernel::memory_share(gate, mutable_page_handle)) == 0u64;
-        let mutable_page_written: bool = mutable_page_shared && (blocks? |kernel|::Kernel::shared_write(
+        let mutable_page_shared: bool8 = |cmn|::is_ok(mutable_page_handle) && (blocks? |kernel|::Kernel::memory_share(gate, mutable_page_handle)) == 0u64;
+        let mutable_page_written: bool8 = mutable_page_shared && (blocks? |kernel|::Kernel::shared_write(
             gate,
             mutable_page_handle,
             0u64,
             @valid_descriptor_words,
             8u64
         )) == 0u64;
-        let mutable_page_sent: bool = mutable_page_written && (blocks? |cmn|::send_shared_cap(gate, parent_ep, mutable_page_handle));
+        let mutable_page_sent: bool8 = mutable_page_written && (blocks? |cmn|::send_shared_cap(gate, parent_ep, mutable_page_handle));
         _ = blocks? |kernel|::Kernel::memory_release(gate, mutable_page_handle);
 
-        let child_exited_cleanly: bool = blocks? |cmn|::wait_child_zero(gate, child);
+        let child_exited_cleanly: bool8 = blocks? |cmn|::wait_child_zero(gate, child);
         _ = |kernel|::Kernel::close(gate, parent_ep);
-        let launch_released: bool = |kernel|::Kernel::task_release(gate, launch) == 0u64;
+        let launch_released: bool8 = |kernel|::Kernel::task_release(gate, launch) == 0u64;
         transition {
             !valid_object_sent -> fail_p4(gate, "p4: fail s1\n"),
             !corrupt_object_sent -> fail_p4(gate, "p4: fail s2\n"),
@@ -200,7 +205,7 @@ public machine phase4_oneshot_immutable(
     machine fail_p4(
         gate: @|kernel|::Gate,
         s: @[u8]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         |cmn|::log_bytes(gate, s);
@@ -212,7 +217,7 @@ public machine phase4_oneshot_immutable(
         launch: u64,
         p_ep: u64,
         c_ep: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         _ = |kernel|::Kernel::close(gate, p_ep);

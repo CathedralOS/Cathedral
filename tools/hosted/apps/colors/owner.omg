@@ -13,14 +13,14 @@ public machine query(
     state: @|local_state|::State,
     op: u64,
     expected: u64
-) -> bool {
+) -> bool8 {
     ask(s, op) && answer(s, state, op, expected)
 }
 
 machine ask(
     s: @mutable |session|::Session,
     op: u64
-) -> bool {
+) -> bool8 {
     mutable packet: [u8; 80];
     |session|::put_le64_80(@mutable packet, 0, op);
     |transport|::send(s, 1, |transport|::QUERY, @packet[0..64]) && |transport|::wake(s, 1)
@@ -29,11 +29,12 @@ machine ask(
 // After the write, go through the ordinary Wait -> Control -> Wait path.
 public machine request_loss(
     s: @mutable |session|::Session
-) -> bool {
+) -> bool8 {
     |transport|::park(s, true) && ask(s, |protocol|::LOSS) && received(s)
+
     machine received(
         s: @mutable |session|::Session
-    ) -> bool {
+    ) -> bool8 {
         let msg: |session|::SyscallOutcome = |transport|::receive(s, 0, |transport|::QUERY);
         msg.ok && msg.copyout_len == 64 && |channel|::word(@msg.copyout, 0) == |protocol|::LOSS
     }
@@ -42,7 +43,7 @@ public machine request_loss(
 public machine confirm_loss(
     s: @mutable |session|::Session,
     report: |operations|::Report
-) -> bool {
+) -> bool8 {
     let reply: [u64; 8] = |handler|::encode(report);
     mutable packet: [u8; 80];
     encode(@mutable packet, @reply, 8);
@@ -55,7 +56,7 @@ machine answer(
     state: @|local_state|::State,
     op: u64,
     expected: u64
-) -> bool {
+) -> bool8 {
     let request: |session|::SyscallOutcome = |transport|::receive(s, 0, |transport|::QUERY);
     let reply: [u64; 8] = |handler|::response(state, request.copyout_len, words(@request.copyout));
     mutable packet: [u8; 80];
@@ -71,7 +72,7 @@ machine inspect(
     s: @mutable |session|::Session,
     op: u64,
     expected: u64
-) -> bool {
+) -> bool8 {
     let report: |session|::SyscallOutcome = |transport|::receive(s, 1, |transport|::REPORT);
     let frame: [u64; 8] = words(@report.copyout);
     transition {
@@ -89,15 +90,15 @@ machine encode(
     requires remaining <= 8
     terminates by remaining
 {
-    transition remaining > 0 {
+    match remaining > 0 {
         true -> {
             |session|::put_le64_80(bytes, (remaining - 1) * 8, frame[remaining - 1]);
-            transition {
+            match {
                 _ -> encode(bytes, frame, remaining - 1)
             }
         },
         _ -> {}
-    }
+    };
 }
 
 machine words(

@@ -17,22 +17,22 @@ public machine exchange(
     d: @mutable |directory|::Directory,
     p: @mutable |op|::Exchange
 ) {
-    let listing: bool = p.frame[0] == |code|::ENTRIES;
+    let listing: bool8 = p.frame[0] == |code|::ENTRIES;
     let after: u64 = p.frame[3];
     let limit: u64 = p.receive_limit;
     let scoped: u64 = |storage|::request(scope, @mutable p.frame, b.tick);
-    let sent: bool = scoped == 0 && packet(b, p, false);
-    transition |binding|::delivered(b, @mutable p.frame, sent) {
+    let sent: bool8 = scoped == 0 && packet(b, p, false);
+    match |binding|::delivered(b, @mutable p.frame, sent) {
         true -> {
             |directory|::serve(d, p);
-            let ok: bool = packet(b, p, true);
+            let ok: bool8 = packet(b, p, true);
             match !ok || (listing && p.frame[0] == 0 && !valid(p, limit, after)) {
                 true -> failed(p),
                 false -> {}
             };
         },
         false -> failed(p)
-    }
+    };
 }
 
 machine failed(
@@ -42,11 +42,12 @@ machine failed(
     p.payload_bytes = 0;
     p.receive_limit = 0;
 }
+
 public machine valid(
     p: @|op|::Exchange,
     limit: u64,
     after: u64
-) -> bool {
+) -> bool8 {
     p.frame[1] > 0 && p.frame[1] <= 51 && p.payload_bytes == p.frame[1] * 80 && p.payload_bytes <= limit && limit <= 4080 && |entries|::valid(
         @p.payload,
         p.frame[1],
@@ -58,10 +59,10 @@ public machine valid(
 machine packet(
     b: @mutable |bus|::Bus,
     p: @mutable |op|::Exchange,
-    returning: bool
-) -> bool {
+    returning: bool8
+) -> bool8 {
     let n: u64 = p.payload_bytes;
-    transition {
+    let outcome: bool8 = match {
         n > 4080 -> (false),
         n > 0 -> {
             mutable bytes: [u8; 4080];
@@ -69,7 +70,7 @@ machine packet(
             mutable empty: [u64; 510];
             p.payload = empty;
             p.payload_bytes = 0;
-            let ok: bool = |bus|::body(b, @mutable p.frame, @mutable bytes[0..n], n, returning);
+            let ok: bool8 = |bus|::body(b, @mutable p.frame, @mutable bytes[0..n], n, returning);
             match ok {
                 true -> {
                     decode(@mutable p.payload, @bytes, n, 0);
@@ -81,8 +82,10 @@ machine packet(
         },
         returning -> |bus|::reply(b, @mutable p.frame),
         _ -> |bus|::begin(b, @mutable p.frame, true)
-    }
+    };
+    outcome
 }
+
 machine encode(
     words: @[u64; 510],
     bytes: @mutable [u8; 4080],
@@ -91,16 +94,17 @@ machine encode(
 )
     terminates by i -> |nat|::Nat::IncreasingTo(4080u64)
 {
-    transition i < n && i < 4080 {
+    match i < n && i < 4080 {
         true -> {
             bytes[i] = ((words[i / 8] >>((i % 8) * 8)) & 255) as u8;
-            transition {
+            match {
                 _ -> encode(words, bytes, n, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
+
 machine decode(
     words: @mutable [u64; 510],
     bytes: @[u8; 4080],
@@ -109,13 +113,13 @@ machine decode(
 )
     terminates by i -> |nat|::Nat::IncreasingTo(4080u64)
 {
-    transition i < n && i < 4080 {
+    match i < n && i < 4080 {
         true -> {
             words[i / 8] = words[i / 8] | ((bytes[i] as u64) << ((i % 8) * 8));
-            transition {
+            match {
                 _ -> decode(words, bytes, n, i + 1)
             }
         },
         false -> {}
-    }
+    };
 }
