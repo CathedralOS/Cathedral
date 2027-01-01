@@ -6,6 +6,14 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Boot mode dispatch
+
+[Boot modes](tools/boot/harness/modes.omg) now select profiles, markers and
+desktop options with flat matches. A dedicated profile implies a valid
+mode. Saved disk access still requires interactive or interactive-stage.
+Compared the previous dispatch strings and all 83 explicit mode names.
+The rebuilt harness passed its profile and marker self-test.
+
 ### Guest component build records
 
 The [program builder](wiki/tools/packaging/programs.md) now records the
