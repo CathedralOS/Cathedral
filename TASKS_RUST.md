@@ -6,6 +6,21 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Installed and hosted Notes input
+
+The [installed lab](source/distribution/lab/omega-harnesses/notes/main.omg)
+sent channel zero and group zero, so the input service ignored its text.
+The subsequent save failed the expected publication length at step 45.
+Both key events now use keyboard 1 and group 1. The storage expectations
+are unchanged. `omega-apps-test` passed Colors, Notes and Background and
+returned zero. The storage watch rerun also passed all three guarded boots.
+
+The hosted policy fixture now separates cursor commands from committed
+text scalars. Hosted Notes includes the channel on keyboard input. Policy
+and Notes passed on Psi and native with the resolver change under test.
+The suspension lab separately returned 23 in the independent descendant
+phase. A diagnostic rerun is in progress.
+
 ### Linux application, storage and memory verification
 
 See the [toolchain instructions](wiki/tools/boot/harness.md#omega-toolchain)
