@@ -6,6 +6,13 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Application presentation buffers
+
+[Text staging](source/distribution/applications/notes/process/presentation/text_buffer.omg)
+discards any previous private buffer before allocating a replacement and
+releases partial strips on write failure. Files, Folio and Notes each built
+as a CXE. The guest failure paths have not been fault-injected.
+
 ### Reproducible freestanding builds
 
 The [program builder](wiki/tools/packaging/programs.md) passes the selected

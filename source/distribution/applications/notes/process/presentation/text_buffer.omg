@@ -1,0 +1,66 @@
+// Notes, Files and Folio share one private image slot per connection.
+// Only a complete strip may pass the publish check in images.omg.
+use main.omg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/staging.omg;
+
+public const STRIP_BYTES: u64 = 46080u64;
+
+public machine discard(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context
+)
+    reaches none
+    blocks?
+{
+    context.text_filled = 0;
+    match context.text.handle != 0 {
+        true -> {
+            let released: u64 = blocks? |staging|::release(gate, @mutable context.text);
+        },
+        false -> {}
+    };
+}
+
+public machine begin(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context
+) -> u64
+    reaches none
+    blocks?
+{
+    blocks? discard(gate, context);
+    let allocation: |staging|::Allocation = blocks? |staging|::allocate(gate, STRIP_BYTES);
+    let status: u64 = match allocation {
+        |staging|::Allocation::Ready { buffer } -> {
+            context.text = buffer;
+            0u64
+        },
+        |staging|::Allocation::Failed { code } ->
+            match code == 0 {
+                true -> |kernel|::IO_ERROR,
+                false -> code
+            }
+    };
+    status
+}
+
+public machine finish_strip(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    complete: bool8
+) -> bool8
+    reaches none
+    blocks?
+{
+    let ready: bool8 = complete && context.text.handle != 0 && context.text.bytes == STRIP_BYTES;
+    match ready {
+        true -> {
+            context.text_filled = STRIP_BYTES;
+        },
+        false -> {
+            blocks? discard(gate, context);
+        }
+    };
+    ready
+}
