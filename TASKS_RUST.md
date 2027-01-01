@@ -6,6 +6,21 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### QEMU command and suite dispatch
+
+The [runner](tools/boot/qemu/main.omg) uses a closed CaptureMode for
+relay and suite selection. The session verifier is now explicit for
+both ordinary and pressure runs. The old numeric fallback is gone.
+The formatter and native self-test passed. Comparing the old and new
+executables with each flag alone, an unknown command and an empty
+argument matched both exit status and output on all 45 invocations.
+
+An overlapping build of the shared runner directory was refused. After
+the first build finished, the harness reused the byte-identical runner
+and passed full smoke on 7596166. OsEmu verified all 27 markers. The
+previous runner also finished the launcher replacement sequence and
+all three guard checks.
+
 ### Shared IPC and coordination
 
 The [coordination lab](source/distribution/lab/shared_ipc/process/coordination_lab.omg) had

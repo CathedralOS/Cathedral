@@ -809,9 +809,36 @@ machine run_protocol(
 
 // --- `--capture` and native QMP test suites (`--run-compositor-test`, `--run-matrix-desktop-test`) ---
 
+data CaptureMode [copy] {
+    case Relay;
+    case Compositor;
+    case MatrixFirstBoot;
+    case MatrixReopen;
+    case Pointer;
+    case Session;
+    case SessionPressure;
+    case OmegaDesktop;
+    case Witness;
+    case Colors;
+    case Hierarchy;
+    case Startup;
+    case Bootstrap;
+    case MatrixDatabase;
+    case NotesDatabase;
+    case Lifecycle;
+    case ProviderStartup;
+    case Settings;
+    case ProviderLive;
+    case LauncherRecovery;
+    case Management;
+    case DesktopAudio;
+    case DesktopLock;
+    case DesktopLiveRecovery;
+}
+
 machine run_capture_core(
     slab: @ArgSlab,
-    mode: u8,
+    mode: CaptureMode,
     out_dir: @[u8],
     timeout_ms: u64,
     allow_exit: bool8,
@@ -849,7 +876,7 @@ machine run_capture_core(
 
     machine open_listener(
         slab: @ArgSlab,
-        mode: u8,
+        mode: CaptureMode,
         out_dir: @[u8],
         timeout_ms: u64,
         allow_exit: bool8,
@@ -913,7 +940,7 @@ machine run_capture_core(
 
     machine spawn_and_accept(
         listener: |net|::ListenerSocket,
-        mode: u8,
+        mode: CaptureMode,
         out_dir: @[u8],
         timeout_ms: u64,
         allow_exit: bool8,
@@ -974,7 +1001,7 @@ machine run_capture_core(
         proc: |cp|::ChildProcess,
         err_pipe: |cp|::PipeReader,
         launched: |time|::Instant,
-        mode: u8,
+        mode: CaptureMode,
         out_dir: @[u8],
         timeout_ms: u64,
         allow_exit: bool8,
@@ -1075,7 +1102,7 @@ machine run_capture_core(
         qb: @mutable |qs|::QmpConnBuf,
         proc: |cp|::ChildProcess,
         err_pipe: |cp|::PipeReader,
-        mode: u8,
+        mode: CaptureMode,
         out_dir: @[u8],
         extra: @[u8],
         serial_s: @[u8],
@@ -1087,12 +1114,12 @@ machine run_capture_core(
         reaches |proc_auth|::StandardInput + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
         terminates?
     {
-        let outcome: i32 = match mode == 0 {
-            true -> {
+        let outcome: i32 = match mode {
+            CaptureMode::Relay -> {
                 |console|::Console::write_line("READY");
                 blocks? relay_loop(flow, qb, proc, err_pipe, log_s)
             },
-            false -> {
+            _ -> {
                 print_ready_banner(ready_tenths);
                 let ok: bool8 = blocks? run_suite_mode(@flow, qb, mode, out_dir, extra, serial_s, sbuf);
                 match ok {
@@ -1107,7 +1134,7 @@ machine run_capture_core(
     machine run_suite_mode(
         flow: @|net|::ConnectedFlow,
         qb: @mutable |qs|::QmpConnBuf,
-        mode: u8,
+        mode: CaptureMode,
         out_dir: @[u8],
         extra: @[u8],
         serial_s: @[u8],
@@ -1117,170 +1144,40 @@ machine run_capture_core(
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
         terminates?
     {
-        let outcome: bool8 = match {
-            mode == 22 -> blocks? |desktop_lock|::run(flow, qb, serial_s, out_dir, extra, sbuf),
-            mode == 23 -> blocks? |desktop_live_recovery|::run(flow, qb, serial_s, out_dir, extra, sbuf),
-            mode == 21 -> blocks? |desktop_audio|::run(flow, qb, serial_s, out_dir, extra, sbuf),
-            mode == 1 -> {
-                let n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
-                blocks? |qs|::run_compositor_suite(flow, qb, @sbuf.bytes[0..n], out_dir, extra)
+        let outcome: bool8 = match mode {
+            CaptureMode::Relay -> false,
+            CaptureMode::Compositor -> {
+                let serial_length: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
+                blocks? |qs|::run_compositor_suite(flow, qb, @sbuf.bytes[0..serial_length], out_dir, extra)
             },
-            _ ->
-                match mode == 2 {
-                    true -> {
-                        let n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
-                        blocks? |qs|::run_matrix_desktop_boot1(flow, qb, @sbuf.bytes[0..n], serial_s, out_dir, |qmp|::bytes_eq(extra, "1"))
-                    },
-                    false ->
-                        match mode == 3 {
-                            true -> blocks? |qs|::run_matrix_desktop_boot2(flow, qb, serial_s, out_dir, extra),
-                            false ->
-                                match mode == 4 {
-                                    true -> blocks? |qps|::run_pointer_suite(flow, qb, serial_s, out_dir, extra, sbuf),
-                                    false ->
-                                        match mode == 7 {
-                                            true -> blocks? |qod|::run_omega_desktop_suite(flow, qb, serial_s, out_dir, extra, sbuf),
-                                            false ->
-                                                match mode == 8 {
-                                                    true -> {
-                                                        let n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
-                                                        |qwit|::run_witness_suite(extra, @sbuf.bytes[0..n], out_dir)
-                                                    },
-                                                    false ->
-                                                        match mode == 9 {
-                                                            true -> blocks? |qcs|::run_colors_suite(flow, qb, serial_s, out_dir, extra, sbuf),
-                                                            false ->
-                                                                match mode == 10 {
-                                                                    true -> blocks? |qcs|::run_hierarchy_suite(flow, qb, serial_s, out_dir, extra, sbuf),
-                                                                    false ->
-                                                                        match mode == 11 {
-                                                                            true -> blocks? |qcs|::run_startup_suite(flow, qb, serial_s, out_dir, extra, sbuf),
-                                                                            false ->
-                                                                                match mode == 12 {
-                                                                                    true ->
-                                                                                        blocks? |qcs|::run_bootstrap_suite(
-                                                                                            flow,
-                                                                                            qb,
-                                                                                            serial_s,
-                                                                                            out_dir,
-                                                                                            extra,
-                                                                                            sbuf
-                                                                                        ),
-                                                                                    false ->
-                                                                                        match mode == 13 {
-                                                                                            true ->
-                                                                                                blocks? |qml|::run_matrix_db_suite(
-                                                                                                    flow,
-                                                                                                    qb,
-                                                                                                    serial_s,
-                                                                                                    out_dir,
-                                                                                                    extra,
-                                                                                                    sbuf
-                                                                                                ),
-                                                                                            false ->
-                                                                                                match mode == 14 {
-                                                                                                    true ->
-                                                                                                        blocks? |qml|::run_notes_db_suite(
-                                                                                                            flow,
-                                                                                                            qb,
-                                                                                                            serial_s,
-                                                                                                            out_dir,
-                                                                                                            extra,
-                                                                                                            sbuf
-                                                                                                        ),
-                                                                                                    false ->
-                                                                                                        match mode == 15 {
-                                                                                                            true ->
-                                                                                                                blocks? |qml|::run_lifecycle_suite(
-                                                                                                                    flow,
-                                                                                                                    qb,
-                                                                                                                    serial_s,
-                                                                                                                    out_dir,
-                                                                                                                    extra,
-                                                                                                                    sbuf
-                                                                                                                ),
-                                                                                                            false ->
-                                                                                                                match mode == 16 {
-                                                                                                                    true ->
-                                                                                                                        blocks? |qpset|::run_provider_startup_suite(
-                                                                                                                            flow,
-                                                                                                                            qb,
-                                                                                                                            serial_s,
-                                                                                                                            out_dir,
-                                                                                                                            extra,
-                                                                                                                            sbuf
-                                                                                                                        ),
-                                                                                                                    false ->
-                                                                                                                        match mode == 17 {
-                                                                                                                            true ->
-                                                                                                                                blocks? |qpset|::run_settings_suite(
-                                                                                                                                    flow,
-                                                                                                                                    qb,
-                                                                                                                                    serial_s,
-                                                                                                                                    out_dir,
-                                                                                                                                    extra,
-                                                                                                                                    sbuf
-                                                                                                                                ),
-                                                                                                                            false ->
-                                                                                                                                match mode == 18 {
-                                                                                                                                    true ->
-                                                                                                                                        blocks? |qrm|::run_provider_live_suite(
-                                                                                                                                            flow,
-                                                                                                                                            qb,
-                                                                                                                                            serial_s,
-                                                                                                                                            out_dir,
-                                                                                                                                            extra,
-                                                                                                                                            sbuf
-                                                                                                                                        ),
-                                                                                                                                    false ->
-                                                                                                                                        match mode == 19 {
-                                                                                                                                            true ->
-                                                                                                                                                blocks? |qrm|::run_launcher_recovery_suite(
-                                                                                                                                                    flow,
-                                                                                                                                                    qb,
-                                                                                                                                                    serial_s,
-                                                                                                                                                    out_dir,
-                                                                                                                                                    extra,
-                                                                                                                                                    sbuf
-                                                                                                                                                ),
-                                                                                                                                            false ->
-                                                                                                                                                match mode == 20 {
-                                                                                                                                                    true ->
-                                                                                                                                                        blocks? |qrm|::run_management_suite(
-                                                                                                                                                            flow,
-                                                                                                                                                            qb,
-                                                                                                                                                            serial_s,
-                                                                                                                                                            out_dir,
-                                                                                                                                                            extra,
-                                                                                                                                                            sbuf
-                                                                                                                                                        ),
-                                                                                                                                                    false ->
-                                                                                                                                                        blocks? |qps|::run_session_suite(
-                                                                                                                                                            flow,
-                                                                                                                                                            qb,
-                                                                                                                                                            serial_s,
-                                                                                                                                                            out_dir,
-                                                                                                                                                            extra,
-                                                                                                                                                            mode == 6,
-                                                                                                                                                            sbuf
-                                                                                                                                                        )
-                                                                                                                                                }
-                                                                                                                                        }
-                                                                                                                                }
-                                                                                                                        }
-                                                                                                                }
-                                                                                                        }
-                                                                                                }
-                                                                                        }
-                                                                                }
-                                                                        }
-                                                                }
-                                                        }
-                                                }
-                                        }
-                                }
-                        }
-                }
+            CaptureMode::MatrixFirstBoot -> {
+                let serial_length: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
+                blocks? |qs|::run_matrix_desktop_boot1(flow, qb, @sbuf.bytes[0..serial_length], serial_s, out_dir, |qmp|::bytes_eq(extra, "1"))
+            },
+            CaptureMode::MatrixReopen -> blocks? |qs|::run_matrix_desktop_boot2(flow, qb, serial_s, out_dir, extra),
+            CaptureMode::Pointer -> blocks? |qps|::run_pointer_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::Session -> blocks? |qps|::run_session_suite(flow, qb, serial_s, out_dir, extra, false, sbuf),
+            CaptureMode::SessionPressure -> blocks? |qps|::run_session_suite(flow, qb, serial_s, out_dir, extra, true, sbuf),
+            CaptureMode::OmegaDesktop -> blocks? |qod|::run_omega_desktop_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::Witness -> {
+                let serial_length: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
+                |qwit|::run_witness_suite(extra, @sbuf.bytes[0..serial_length], out_dir)
+            },
+            CaptureMode::Colors -> blocks? |qcs|::run_colors_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::Hierarchy -> blocks? |qcs|::run_hierarchy_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::Startup -> blocks? |qcs|::run_startup_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::Bootstrap -> blocks? |qcs|::run_bootstrap_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::MatrixDatabase -> blocks? |qml|::run_matrix_db_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::NotesDatabase -> blocks? |qml|::run_notes_db_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::Lifecycle -> blocks? |qml|::run_lifecycle_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::ProviderStartup -> blocks? |qpset|::run_provider_startup_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::Settings -> blocks? |qpset|::run_settings_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::ProviderLive -> blocks? |qrm|::run_provider_live_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::LauncherRecovery -> blocks? |qrm|::run_launcher_recovery_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::Management -> blocks? |qrm|::run_management_suite(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::DesktopAudio -> blocks? |desktop_audio|::run(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::DesktopLock -> blocks? |desktop_lock|::run(flow, qb, serial_s, out_dir, extra, sbuf),
+            CaptureMode::DesktopLiveRecovery -> blocks? |desktop_live_recovery|::run(flow, qb, serial_s, out_dir, extra, sbuf)
         };
         outcome
     }
@@ -1292,7 +1189,7 @@ machine run_capture_core(
         err_pipe: |cp|::PipeReader,
         connected: |time|::Instant,
         launch_tenths: u64,
-        mode: u8,
+        mode: CaptureMode,
         out_dir: @[u8],
         timeout_ms: u64,
         allow_exit: bool8,
@@ -1553,7 +1450,16 @@ machine run_capture(
     // argv: [0]=exe, [1]=--capture, [2]=output_dir, [3]=timeout_ms, [4]=allow_init_exit, [5]=ready_marker, [6]=--, [7]=child_exe, [8..]=args
     let outcome: i32 = match slab.count >= 8 && |qmp|::bytes_eq(arg_at(slab, 6), "--") {
         true ->
-            blocks? run_capture_core(slab, 0, arg_at(slab, 2), |qmp|::parse_u64(arg_at(slab, 3)), |qmp|::bytes_eq(arg_at(slab, 4), "1"), arg_at(slab, 5), "", 7),
+            blocks? run_capture_core(
+                slab,
+                CaptureMode::Relay,
+                arg_at(slab, 2),
+                |qmp|::parse_u64(arg_at(slab, 3)),
+                |qmp|::bytes_eq(arg_at(slab, 4), "1"),
+                arg_at(slab, 5),
+                "",
+                7
+            ),
         false -> {
             |stderr|::ErrorConsole::write_line("qemu-runner: invalid --capture arguments");
             1
@@ -1571,7 +1477,17 @@ machine run_compositor_test(
 {
     // argv: [0]=exe, [1]=--run-compositor-test, [2]=output_dir, [3]=timeout_ms, [4]=font_hex, [5]=--, [6]=child_exe, [7..]=args
     let outcome: i32 = match slab.count >= 7 && |qmp|::bytes_eq(arg_at(slab, 5), "--") {
-        true -> blocks? run_capture_core(slab, 1, arg_at(slab, 2), |qmp|::parse_u64(arg_at(slab, 3)), false, "Cathedral compositor: ready", arg_at(slab, 4), 6),
+        true ->
+            blocks? run_capture_core(
+                slab,
+                CaptureMode::Compositor,
+                arg_at(slab, 2),
+                |qmp|::parse_u64(arg_at(slab, 3)),
+                false,
+                "Cathedral compositor: ready",
+                arg_at(slab, 4),
+                6
+            ),
         false -> {
             |stderr|::ErrorConsole::write_line("qemu-runner: usage: --run-compositor-test <out-dir> <timeout-ms> <font.hex> -- <qemu...>");
             2
@@ -1598,8 +1514,8 @@ machine run_matrix_desktop_test(
                     blocks? run_capture_core(
                         slab,
                         match is_b1 {
-                            true -> 2,
-                            false -> 3
+                            true -> CaptureMode::MatrixFirstBoot,
+                            false -> CaptureMode::MatrixReopen
                         },
                         arg_at(slab, 4),
                         |qmp|::parse_u64(arg_at(slab, 5)),
@@ -1631,7 +1547,17 @@ machine run_pointer_test(
 {
     // argv: [0]=exe, [1]=--run-pointer-test, [2]=output_dir, [3]=timeout_ms, [4]=font_hex, [5]=--, [6]=child_exe, [7..]=args
     let outcome: i32 = match slab.count >= 7 && |qmp|::bytes_eq(arg_at(slab, 5), "--") {
-        true -> blocks? run_capture_core(slab, 4, arg_at(slab, 2), |qmp|::parse_u64(arg_at(slab, 3)), false, "Cathedral pointer: ready", arg_at(slab, 4), 6),
+        true ->
+            blocks? run_capture_core(
+                slab,
+                CaptureMode::Pointer,
+                arg_at(slab, 2),
+                |qmp|::parse_u64(arg_at(slab, 3)),
+                false,
+                "Cathedral pointer: ready",
+                arg_at(slab, 4),
+                6
+            ),
         false -> {
             |stderr|::ErrorConsole::write_line("qemu-runner: usage: --run-pointer-test <out-dir> <timeout-ms> <font.hex> -- <qemu...>");
             2
@@ -1653,8 +1579,8 @@ machine run_session_test(
             blocks? run_capture_core(
                 slab,
                 match |qmp|::bytes_eq(arg_at(slab, 2), "1") {
-                    true -> 6,
-                    false -> 5
+                    true -> CaptureMode::SessionPressure,
+                    false -> CaptureMode::Session
                 },
                 arg_at(slab, 3),
                 |qmp|::parse_u64(arg_at(slab, 4)),
@@ -1673,7 +1599,7 @@ machine run_session_test(
 
 machine run_desktop_suite(
     slab: @ArgSlab,
-    mode: u8
+    mode: CaptureMode
 ) -> i32
     blocks?
     reaches |proc_auth|::StandardInput + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
@@ -1709,7 +1635,8 @@ machine run_witness(
 {
     // argv: [0]=exe, [1]=--run-witness, [2]=output_dir, [3]=timeout_ms, [4]=ready_marker, [5]=kind, [6]=--, [7]=child_exe, [8..]=args
     let outcome: i32 = match slab.count >= 8 && |qmp|::bytes_eq(arg_at(slab, 6), "--") {
-        true -> blocks? run_capture_core(slab, 8, arg_at(slab, 2), |qmp|::parse_u64(arg_at(slab, 3)), true, arg_at(slab, 4), arg_at(slab, 5), 7),
+        true ->
+            blocks? run_capture_core(slab, CaptureMode::Witness, arg_at(slab, 2), |qmp|::parse_u64(arg_at(slab, 3)), true, arg_at(slab, 4), arg_at(slab, 5), 7),
         false -> {
             |stderr|::ErrorConsole::write_line("qemu-runner: usage: --run-witness <out-dir> <timeout-ms> <ready-marker> <kind> -- <qemu...>");
             2
@@ -1730,7 +1657,7 @@ machine run_colors_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                9,
+                CaptureMode::Colors,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -1758,7 +1685,7 @@ machine run_hierarchy_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                10,
+                CaptureMode::Hierarchy,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -1786,7 +1713,7 @@ machine run_startup_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                11,
+                CaptureMode::Startup,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -1814,7 +1741,7 @@ machine run_bootstrap_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                12,
+                CaptureMode::Bootstrap,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 |qmp|::bytes_eq(arg_at(slab, 4), "1"),
@@ -1840,7 +1767,16 @@ machine run_matrix_db_test(
     // argv: [0]=exe, [1]=--run-matrix-db-test, [2]=out_dir, [3]=timeout_ms, [4]=reboot:0|1, [5]=--, [6]=child_exe, [7..]=args
     let outcome: i32 = match slab.count >= 7 && |qmp|::bytes_eq(arg_at(slab, 5), "--") {
         true ->
-            blocks? run_capture_core(slab, 13, arg_at(slab, 2), |qmp|::parse_u64(arg_at(slab, 3)), false, "Cathedral matrix desktop: ready", arg_at(slab, 4), 6),
+            blocks? run_capture_core(
+                slab,
+                CaptureMode::MatrixDatabase,
+                arg_at(slab, 2),
+                |qmp|::parse_u64(arg_at(slab, 3)),
+                false,
+                "Cathedral matrix desktop: ready",
+                arg_at(slab, 4),
+                6
+            ),
         false -> {
             |stderr|::ErrorConsole::write_line("qemu-runner: usage: --run-matrix-db-test <out-dir> <timeout-ms> <reboot:0|1> -- <qemu...>");
             2
@@ -1859,7 +1795,16 @@ machine run_notes_db_test(
     // argv: [0]=exe, [1]=--run-notes-db-test, [2]=out_dir, [3]=timeout_ms, [4]=reboot,recovery|font.hex, [5]=--, [6]=child_exe, [7..]=args
     let outcome: i32 = match slab.count >= 7 && |qmp|::bytes_eq(arg_at(slab, 5), "--") {
         true ->
-            blocks? run_capture_core(slab, 14, arg_at(slab, 2), |qmp|::parse_u64(arg_at(slab, 3)), false, "Cathedral matrix desktop: ready", arg_at(slab, 4), 6),
+            blocks? run_capture_core(
+                slab,
+                CaptureMode::NotesDatabase,
+                arg_at(slab, 2),
+                |qmp|::parse_u64(arg_at(slab, 3)),
+                false,
+                "Cathedral matrix desktop: ready",
+                arg_at(slab, 4),
+                6
+            ),
         false -> {
             |stderr|::ErrorConsole::write_line("qemu-runner: usage: --run-notes-db-test <out-dir> <timeout-ms> <reboot,recovery|font.hex> -- <qemu...>");
             2
@@ -1880,7 +1825,7 @@ machine run_lifecycle_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                15,
+                CaptureMode::Lifecycle,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -1908,7 +1853,7 @@ machine run_provider_startup_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                16,
+                CaptureMode::ProviderStartup,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -1936,7 +1881,7 @@ machine run_settings_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                17,
+                CaptureMode::Settings,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -1964,7 +1909,7 @@ machine run_provider_live_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                18,
+                CaptureMode::ProviderLive,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -1992,7 +1937,7 @@ machine run_launcher_recovery_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                19,
+                CaptureMode::LauncherRecovery,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -2020,7 +1965,7 @@ machine run_management_test(
         true ->
             blocks? run_capture_core(
                 slab,
-                20,
+                CaptureMode::Management,
                 arg_at(slab, 2),
                 |qmp|::parse_u64(arg_at(slab, 3)),
                 false,
@@ -2541,109 +2486,24 @@ public machine main()
     {
         let outcome: i32 = match slab.count >= 2 {
             true -> {
-                let cmd: @[u8] = arg_at(slab, 1);
-                match |qmp|::bytes_eq(cmd, "--self-test") {
-                    true ->
-                        match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test()
-                                && |qs|::qmp_suites_self_test() && |qps|::pointer_session_self_test() && |qod|::omega_desktop_self_test() && |tone_wav|::self_test()
-                                && |qwit|::witness_self_test() && |qcs|::colors_suites_self_test() && |qml|::matrix_lifecycle_self_test() && |qpset|::provider_settings_self_test()
-                                && |qrm|::recovery_mgmt_self_test() {
-                            true -> {
-                                |console|::Console::write_line("self-test ok");
-                                0
-                            },
-                            false -> {
-                                |stderr|::ErrorConsole::write_line("self-test failed");
-                                1
-                            }
-                        },
-                    false ->
-                        match |qmp|::bytes_eq(cmd, "--protocol") || |qmp|::bytes_eq(cmd, "--uart-protocol") || |qmp|::bytes_eq(cmd, "--edu-protocol")
-                                || |qmp|::bytes_eq(cmd, "--witness-protocol") {
-                            true -> blocks? run_protocol(slab),
-                            false ->
-                                match |qmp|::bytes_eq(cmd, "--capture") {
-                                    true -> blocks? run_capture(slab),
-                                    false ->
-                                        match |qmp|::bytes_eq(cmd, "--save-png") {
-                                            true -> blocks? run_save_png(slab),
-                                            false ->
-                                                match |qmp|::bytes_eq(cmd, "--interactive") || |qmp|::bytes_eq(cmd, "--stage-interactive") {
-                                                    true -> blocks? run_interactive(slab),
-                                                    false ->
-                                                        match |qmp|::bytes_eq(cmd, "--verify-smoke") {
-                                                            true ->
-                                                                match slab.count == 3 {
-                                                                    true -> blocks? |stg|::cmd_verify_smoke(arg_at(slab, 2)),
-                                                                    false -> usage()
-                                                                },
-                                                            false ->
-                                                                match |qmp|::bytes_eq(cmd, "--verify-matrix") {
-                                                                    true ->
-                                                                        match slab.count == 4 {
-                                                                            true -> blocks? |stg|::cmd_verify_matrix(arg_at(slab, 2), arg_at(slab, 3)),
-                                                                            false -> usage()
-                                                                        },
-                                                                    false ->
-                                                                        match |qmp|::bytes_eq(cmd, "--stage-ovmf") {
-                                                                            true ->
-                                                                                match slab.count == 5 {
-                                                                                    true ->
-                                                                                        blocks? |stg|::cmd_stage_ovmf(
-                                                                                            arg_at(slab, 2),
-                                                                                            arg_at(slab, 3),
-                                                                                            arg_at(slab, 4)
-                                                                                        ),
-                                                                                    false -> usage()
-                                                                                },
-                                                                            false ->
-                                                                                match |qmp|::bytes_eq(cmd, "--resolve-ovmf") {
-                                                                                    true ->
-                                                                                        match slab.count == 7 {
-                                                                                            true ->
-                                                                                                blocks? |stg|::cmd_resolve_ovmf(
-                                                                                                    arg_at(slab, 2),
-                                                                                                    arg_at(slab, 3),
-                                                                                                    arg_at(slab, 4),
-                                                                                                    arg_at(slab, 5),
-                                                                                                    arg_at(slab, 6)
-                                                                                                ),
-                                                                                            false -> usage()
-                                                                                        },
-                                                                                    false ->
-                                                                                        match |qmp|::bytes_eq(cmd, "--stage-esp") {
-                                                                                            true ->
-                                                                                                match slab.count == 5 {
-                                                                                                    true ->
-                                                                                                        blocks? |stg|::cmd_stage_esp(
-                                                                                                            arg_at(slab, 2),
-                                                                                                            arg_at(slab, 3),
-                                                                                                            arg_at(slab, 4)
-                                                                                                        ),
-                                                                                                    false -> usage()
-                                                                                                },
-                                                                                            false ->
-                                                                                                match |qmp|::bytes_eq(cmd, "--check-program-size") {
-                                                                                                    true ->
-                                                                                                        match slab.count == 3 {
-                                                                                                            true ->
-                                                                                                                blocks? |stg|::cmd_check_program_size(arg_at(
-                                                                                                                    slab,
-                                                                                                                    2
-                                                                                                                )),
-                                                                                                            false -> usage()
-                                                                                                        },
-                                                                                                    false -> blocks? dispatch_verify(slab, cmd)
-                                                                                                }
-                                                                                        }
-                                                                                }
-                                                                        }
-                                                                }
-                                                        }
-                                                }
-                                        }
-                                }
-                        }
+                let command: @[u8] = arg_at(slab, 1);
+                match {
+                    |qmp|::bytes_eq(command, "--self-test") -> self_test(),
+                    |qmp|::bytes_eq(command, "--protocol") || |qmp|::bytes_eq(command, "--uart-protocol") || |qmp|::bytes_eq(command, "--edu-protocol") || |qmp|::bytes_eq(command, "--witness-protocol") ->
+                        blocks? run_protocol(slab),
+                    |qmp|::bytes_eq(command, "--capture") -> blocks? run_capture(slab),
+                    |qmp|::bytes_eq(command, "--save-png") -> blocks? run_save_png(slab),
+                    |qmp|::bytes_eq(command, "--interactive") || |qmp|::bytes_eq(command, "--stage-interactive") -> blocks? run_interactive(slab),
+                    |qmp|::bytes_eq(command, "--verify-smoke") && slab.count == 3 -> blocks? |stg|::cmd_verify_smoke(arg_at(slab, 2)),
+                    |qmp|::bytes_eq(command, "--verify-matrix") && slab.count == 4 -> blocks? |stg|::cmd_verify_matrix(arg_at(slab, 2), arg_at(slab, 3)),
+                    |qmp|::bytes_eq(command, "--stage-ovmf") && slab.count == 5 ->
+                        blocks? |stg|::cmd_stage_ovmf(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4)),
+                    |qmp|::bytes_eq(command, "--resolve-ovmf") && slab.count == 7 ->
+                        blocks? |stg|::cmd_resolve_ovmf(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4), arg_at(slab, 5), arg_at(slab, 6)),
+                    |qmp|::bytes_eq(command, "--stage-esp") && slab.count == 5 ->
+                        blocks? |stg|::cmd_stage_esp(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4)),
+                    |qmp|::bytes_eq(command, "--check-program-size") && slab.count == 3 -> blocks? |stg|::cmd_check_program_size(arg_at(slab, 2)),
+                    _ -> blocks? dispatch_suite(slab, command)
                 }
             },
             false -> usage()
@@ -2651,224 +2511,100 @@ public machine main()
         outcome
     }
 
-    machine dispatch_verify(
+    machine dispatch_suite(
         slab: @ArgSlab,
-        cmd: @[u8]
+        command: @[u8]
     ) -> i32
         blocks?
         reaches |proc_auth|::StandardInput + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
         terminates?
     {
-        let outcome: i32 = match |qmp|::bytes_eq(cmd, "--run-compositor-test") {
-            true -> blocks? run_compositor_test(slab),
-            false ->
-                match |qmp|::bytes_eq(cmd, "--run-matrix-desktop-test") {
-                    true -> blocks? run_matrix_desktop_test(slab),
-                    false ->
-                        match |qmp|::bytes_eq(cmd, "--run-pointer-test") {
-                            true -> blocks? run_pointer_test(slab),
-                            false ->
-                                match |qmp|::bytes_eq(cmd, "--run-session-test") {
-                                    true -> blocks? run_session_test(slab),
-                                    false ->
-                                        match |qmp|::bytes_eq(cmd, "--run-omega-desktop-test") || |qmp|::bytes_eq(cmd, "--run-desktop-audio-test")
-                                                || |qmp|::bytes_eq(cmd, "--run-desktop-lock-test") || |qmp|::bytes_eq(cmd, "--run-desktop-live-recovery-test") {
-                                            true ->
-                                                blocks? run_desktop_suite(
-                                                    slab,
-                                                    match |qmp|::bytes_eq(cmd, "--run-desktop-live-recovery-test") {
-                                                        true -> 23,
-                                                        false ->
-                                                            match |qmp|::bytes_eq(cmd, "--run-desktop-lock-test") {
-                                                                true -> 22,
-                                                                false ->
-                                                                    match |qmp|::bytes_eq(cmd, "--run-desktop-audio-test") {
-                                                                        true -> 21,
-                                                                        false -> 7
-                                                                    }
-                                                            }
-                                                    }
-                                                ),
-                                            false ->
-                                                match |qmp|::bytes_eq(cmd, "--run-witness") {
-                                                    true -> blocks? run_witness(slab),
-                                                    false ->
-                                                        match |qmp|::bytes_eq(cmd, "--run-colors-test") {
-                                                            true -> blocks? run_colors_test(slab),
-                                                            false ->
-                                                                match |qmp|::bytes_eq(cmd, "--run-hierarchy-test") {
-                                                                    true -> blocks? run_hierarchy_test(slab),
-                                                                    false ->
-                                                                        match |qmp|::bytes_eq(cmd, "--run-startup-test") {
-                                                                            true -> blocks? run_startup_test(slab),
-                                                                            false ->
-                                                                                match |qmp|::bytes_eq(cmd, "--run-bootstrap-test") {
-                                                                                    true -> blocks? run_bootstrap_test(slab),
-                                                                                    false ->
-                                                                                        match |qmp|::bytes_eq(cmd, "--run-matrix-db-test") {
-                                                                                            true -> blocks? run_matrix_db_test(slab),
-                                                                                            false ->
-                                                                                                match |qmp|::bytes_eq(cmd, "--run-notes-db-test") {
-                                                                                                    true -> blocks? run_notes_db_test(slab),
-                                                                                                    false ->
-                                                                                                        match |qmp|::bytes_eq(cmd, "--run-lifecycle-test") {
-                                                                                                            true -> blocks? run_lifecycle_test(slab),
-                                                                                                            false ->
-                                                                                                                match |qmp|::bytes_eq(
-                                                                                                                        cmd,
-                                                                                                                        "--run-provider-startup-test"
-                                                                                                                    ) {
-                                                                                                                    true ->
-                                                                                                                        blocks? run_provider_startup_test(slab),
-                                                                                                                    false ->
-                                                                                                                        match |qmp|::bytes_eq(
-                                                                                                                                cmd,
-                                                                                                                                "--run-settings-test"
-                                                                                                                            ) {
-                                                                                                                            true ->
-                                                                                                                                blocks? run_settings_test(slab),
-                                                                                                                            false ->
-                                                                                                                                match |qmp|::bytes_eq(
-                                                                                                                                        cmd,
-                                                                                                                                        "--run-provider-live-test"
-                                                                                                                                    ) {
-                                                                                                                                    true ->
-                                                                                                                                        blocks? run_provider_live_test(slab),
-                                                                                                                                    false ->
-                                                                                                                                        match |qmp|::bytes_eq(
-                                                                                                                                                cmd,
-                                                                                                                                                "--run-launcher-recovery-test"
-                                                                                                                                            ) {
-                                                                                                                                            true ->
-                                                                                                                                                blocks? run_launcher_recovery_test(slab),
-                                                                                                                                            false ->
-                                                                                                                                                match |qmp|::bytes_eq(
-                                                                                                                                                        cmd,
-                                                                                                                                                        "--run-management-test"
-                                                                                                                                                    ) {
-                                                                                                                                                    true ->
-                                                                                                                                                        blocks? run_management_test(slab),
-                                                                                                                                                    false ->
-                                                                                                                                                        blocks? dispatch_verify_ppm(
-                                                                                                                                                            slab,
-                                                                                                                                                            cmd
-                                                                                                                                                        )
-                                                                                                                                                }
-                                                                                                                                        }
-                                                                                                                                }
-                                                                                                                        }
-                                                                                                                }
-                                                                                                        }
-                                                                                                }
-                                                                                        }
-                                                                                }
-                                                                        }
-                                                                }
-                                                        }
-                                                }
-                                        }
-                                }
-                        }
-                }
+        let outcome: i32 = match {
+            |qmp|::bytes_eq(command, "--run-compositor-test") -> blocks? run_compositor_test(slab),
+            |qmp|::bytes_eq(command, "--run-matrix-desktop-test") -> blocks? run_matrix_desktop_test(slab),
+            |qmp|::bytes_eq(command, "--run-pointer-test") -> blocks? run_pointer_test(slab),
+            |qmp|::bytes_eq(command, "--run-session-test") -> blocks? run_session_test(slab),
+            |qmp|::bytes_eq(command, "--run-omega-desktop-test") -> blocks? run_desktop_suite(slab, CaptureMode::OmegaDesktop),
+            |qmp|::bytes_eq(command, "--run-desktop-audio-test") -> blocks? run_desktop_suite(slab, CaptureMode::DesktopAudio),
+            |qmp|::bytes_eq(command, "--run-desktop-lock-test") -> blocks? run_desktop_suite(slab, CaptureMode::DesktopLock),
+            |qmp|::bytes_eq(command, "--run-desktop-live-recovery-test") -> blocks? run_desktop_suite(slab, CaptureMode::DesktopLiveRecovery),
+            |qmp|::bytes_eq(command, "--run-witness") -> blocks? run_witness(slab),
+            |qmp|::bytes_eq(command, "--run-colors-test") -> blocks? run_colors_test(slab),
+            |qmp|::bytes_eq(command, "--run-hierarchy-test") -> blocks? run_hierarchy_test(slab),
+            |qmp|::bytes_eq(command, "--run-startup-test") -> blocks? run_startup_test(slab),
+            |qmp|::bytes_eq(command, "--run-bootstrap-test") -> blocks? run_bootstrap_test(slab),
+            |qmp|::bytes_eq(command, "--run-matrix-db-test") -> blocks? run_matrix_db_test(slab),
+            |qmp|::bytes_eq(command, "--run-notes-db-test") -> blocks? run_notes_db_test(slab),
+            |qmp|::bytes_eq(command, "--run-lifecycle-test") -> blocks? run_lifecycle_test(slab),
+            |qmp|::bytes_eq(command, "--run-provider-startup-test") -> blocks? run_provider_startup_test(slab),
+            |qmp|::bytes_eq(command, "--run-settings-test") -> blocks? run_settings_test(slab),
+            |qmp|::bytes_eq(command, "--run-provider-live-test") -> blocks? run_provider_live_test(slab),
+            |qmp|::bytes_eq(command, "--run-launcher-recovery-test") -> blocks? run_launcher_recovery_test(slab),
+            |qmp|::bytes_eq(command, "--run-management-test") -> blocks? run_management_test(slab),
+            _ -> blocks? dispatch_verification(slab, command)
         };
         outcome
     }
 
-    machine dispatch_verify_ppm(
+    machine dispatch_verification(
         slab: @ArgSlab,
-        cmd: @[u8]
+        command: @[u8]
     ) -> i32
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
         terminates?
     {
-        let outcome: i32 = match |qmp|::bytes_eq(cmd, "--verify-compositor-ppm") {
-            true ->
-                match slab.count == 5 {
-                    true -> blocks? |scn|::cmd_verify_scene(0, arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4)),
-                    false -> usage()
-                },
-            false ->
-                match |qmp|::bytes_eq(cmd, "--verify-pointer-ppm") {
-                    true ->
-                        match slab.count == 5 {
-                            true -> blocks? |scn|::cmd_verify_scene(1, arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4)),
-                            false -> usage()
-                        },
-                    false ->
-                        match |qmp|::bytes_eq(cmd, "--verify-matrix-desktop-serial") {
-                            true ->
-                                match slab.count == 5 {
-                                    true -> blocks? |scn|::cmd_verify_matrix_desktop_serial(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4), "0", "0"),
-                                    false ->
-                                        match slab.count == 7 {
-                                            true ->
-                                                blocks? |scn|::cmd_verify_matrix_desktop_serial(
-                                                    arg_at(slab, 2),
-                                                    arg_at(slab, 3),
-                                                    arg_at(slab, 4),
-                                                    arg_at(slab, 5),
-                                                    arg_at(slab, 6)
-                                                ),
-                                            false -> usage()
-                                        }
-                                },
-                            false ->
-                                match |qmp|::bytes_eq(cmd, "--verify-session-ppm") {
-                                    true ->
-                                        match slab.count == 15 {
-                                            true ->
-                                                blocks? |scn|::cmd_verify_session_scene(
-                                                    arg_at(slab, 2),
-                                                    arg_at(slab, 3),
-                                                    arg_at(slab, 4),
-                                                    arg_at(slab, 5),
-                                                    arg_at(slab, 6),
-                                                    arg_at(slab, 7),
-                                                    arg_at(slab, 8),
-                                                    arg_at(slab, 9),
-                                                    arg_at(slab, 10),
-                                                    arg_at(slab, 11),
-                                                    arg_at(slab, 12),
-                                                    arg_at(slab, 13),
-                                                    arg_at(slab, 14)
-                                                ),
-                                            false -> usage()
-                                        },
-                                    false ->
-                                        match |qmp|::bytes_eq(cmd, "--check-ppm") {
-                                            true -> blocks? run_check_ppm(slab),
-                                            false ->
-                                                match |qmp|::bytes_eq(cmd, "--check-failed-children") {
-                                                    true ->
-                                                        match slab.count == 3 {
-                                                            true -> blocks? |qry|::cmd_check_failed_children(arg_at(slab, 2)),
-                                                            false -> usage()
-                                                        },
-                                                    false ->
-                                                        match |qmp|::bytes_eq(cmd, "--diff-ppm") {
-                                                            true ->
-                                                                match slab.count == 5 {
-                                                                    true -> blocks? |qry|::cmd_diff_ppm(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4), "-"),
-                                                                    false ->
-                                                                        match slab.count == 6 {
-                                                                            true ->
-                                                                                blocks? |qry|::cmd_diff_ppm(
-                                                                                    arg_at(slab, 2),
-                                                                                    arg_at(slab, 3),
-                                                                                    arg_at(slab, 4),
-                                                                                    arg_at(slab, 5)
-                                                                                ),
-                                                                            false -> usage()
-                                                                        }
-                                                                },
-                                                            false -> usage()
-                                                        }
-                                                }
-                                        }
-                                }
-                        }
-                }
+        let outcome: i32 = match {
+            |qmp|::bytes_eq(command, "--verify-compositor-ppm") && slab.count == 5 ->
+                blocks? |scn|::cmd_verify_scene(0, arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4)),
+            |qmp|::bytes_eq(command, "--verify-pointer-ppm") && slab.count == 5 ->
+                blocks? |scn|::cmd_verify_scene(1, arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4)),
+            |qmp|::bytes_eq(command, "--verify-matrix-desktop-serial") && slab.count == 5 ->
+                blocks? |scn|::cmd_verify_matrix_desktop_serial(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4), "0", "0"),
+            |qmp|::bytes_eq(command, "--verify-matrix-desktop-serial") && slab.count == 7 ->
+                blocks? |scn|::cmd_verify_matrix_desktop_serial(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4), arg_at(slab, 5), arg_at(slab, 6)),
+            |qmp|::bytes_eq(command, "--verify-session-ppm") && slab.count == 15 ->
+                blocks? |scn|::cmd_verify_session_scene(
+                    arg_at(slab, 2),
+                    arg_at(slab, 3),
+                    arg_at(slab, 4),
+                    arg_at(slab, 5),
+                    arg_at(slab, 6),
+                    arg_at(slab, 7),
+                    arg_at(slab, 8),
+                    arg_at(slab, 9),
+                    arg_at(slab, 10),
+                    arg_at(slab, 11),
+                    arg_at(slab, 12),
+                    arg_at(slab, 13),
+                    arg_at(slab, 14)
+                ),
+            |qmp|::bytes_eq(command, "--check-ppm") -> blocks? run_check_ppm(slab),
+            |qmp|::bytes_eq(command, "--check-failed-children") && slab.count == 3 -> blocks? |qry|::cmd_check_failed_children(arg_at(slab, 2)),
+            |qmp|::bytes_eq(command, "--diff-ppm") && slab.count == 5 -> blocks? |qry|::cmd_diff_ppm(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4), "-"),
+            |qmp|::bytes_eq(command, "--diff-ppm") && slab.count == 6 ->
+                blocks? |qry|::cmd_diff_ppm(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4), arg_at(slab, 5)),
+            _ -> usage()
+        };
+        outcome
+    }
+
+    machine self_test(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    {
+        let outcome: i32 = match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test()
+                && |qs|::qmp_suites_self_test() && |qps|::pointer_session_self_test() && |qod|::omega_desktop_self_test() && |tone_wav|::self_test()
+                && |qwit|::witness_self_test() && |qcs|::colors_suites_self_test() && |qml|::matrix_lifecycle_self_test() && |qpset|::provider_settings_self_test()
+                && |qrm|::recovery_mgmt_self_test() {
+            true -> {
+                |console|::Console::write_line("self-test ok");
+                0
+            },
+            false -> {
+                |stderr|::ErrorConsole::write_line("self-test failed");
+                1
+            }
         };
         outcome
     }
