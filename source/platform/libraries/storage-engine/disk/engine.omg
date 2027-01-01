@@ -2058,7 +2058,7 @@ machine free_overflow_chain(
     let volume_page_count: u64 = engine.staged.page_count;
     transition volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES {
         true -> blocks? begin_overflow_reclamation(engine, gate, clock, vol, volume_page_count, first_overflow_page),
-        _ -> done()
+        _ -> poison(engine)
     }
 
     machine begin_overflow_reclamation(
@@ -2095,8 +2095,9 @@ machine free_overflow_chain(
         blocks?
         terminates?
     {
-        transition overflow_page_index < 2u64 || overflow_page_index >= volume_page_count || visited_page_count >= |page|::MAX_OVERFLOW_PAGES {
-            true -> done(),
+        transition {
+            overflow_page_index == 0 -> done(),
+            overflow_page_index < 2u64 || overflow_page_index >= volume_page_count || visited_page_count >= |page|::MAX_OVERFLOW_PAGES -> poison(engine),
             _ -> blocks? reclaim_overflow_page(engine, gate, clock, vol, volume_page_count, overflow_page_index, visited_page_count, overflow_page_buffer)
         }
     }
@@ -2120,9 +2121,11 @@ machine free_overflow_chain(
         blocks?
         terminates?
     {
-        _ = blocks? |volume|::vol_read_page(gate, clock, vol, overflow_page_index, overflow_page_buffer);
-        let overflow_validation_result: |overflow|::OverflowValidateOutcome = |overflow|::overflow_validate(overflow_page_buffer, volume_page_count);
-        free_page_staged(engine, overflow_page_index);
+        let read_status: u64 = blocks? |volume|::vol_read_page(gate, clock, vol, overflow_page_index, overflow_page_buffer);
+        let overflow_validation_result: |overflow|::OverflowValidateOutcome = match read_status == 0 {
+            true -> |overflow|::release_overflow_page(@mutable engine.staged.bitmap, overflow_page_buffer, overflow_page_index, volume_page_count),
+            false -> |overflow|::OverflowValidateOutcome::Err { error: |error|::EngineError::Corrupt }
+        };
         transition overflow_validation_result {
             |overflow|::OverflowValidateOutcome::Valid { meta as overflow_metadata } ->
                 blocks? reclaim_remaining_overflow_pages(
@@ -2135,8 +2138,19 @@ machine free_overflow_chain(
                     visited_page_count + 1u64,
                     overflow_page_buffer
                 ),
-            |overflow|::OverflowValidateOutcome::Err { error } -> done()
+            |overflow|::OverflowValidateOutcome::Err { .. } -> poison(engine)
         }
+    }
+
+    // An in-place edit may already have changed an uncommitted leaf.
+    // Restore the allocation snapshot at the operation boundary and
+    // require a reopen before any subsequent read, write or publication.
+    machine poison(
+        engine: @mutable Engine
+    )
+        reaches none
+    {
+        engine.poisoned = true;
     }
 
     machine done()
@@ -2997,7 +3011,11 @@ public machine engine_put(
     {
         mutable staged_superblock_snapshot: |superblock|::Superblock;
         |superblock|::superblock_copy(@mutable staged_superblock_snapshot, @engine.staged);
-        let put_result: PutOutcome = blocks? run_put(engine, gate, clock, vol, volume_page_count, key, value);
+        let attempted: PutOutcome = blocks? run_put(engine, gate, clock, vol, volume_page_count, key, value);
+        let put_result: PutOutcome = match engine.poisoned {
+            true -> PutOutcome::Err { error: |error|::EngineError::Corrupt },
+            false -> attempted
+        };
         transition put_result {
             PutOutcome::Err { error } -> rollback_put(engine, vol, @staged_superblock_snapshot, error),
             _ -> (put_result)
@@ -3643,7 +3661,11 @@ public machine engine_remove(
     {
         mutable staged_superblock_snapshot: |superblock|::Superblock;
         |superblock|::superblock_copy(@mutable staged_superblock_snapshot, @engine.staged);
-        let remove_result: RemoveOutcome = blocks? run_remove(engine, gate, clock, vol, volume_page_count, key);
+        let attempted: RemoveOutcome = blocks? run_remove(engine, gate, clock, vol, volume_page_count, key);
+        let remove_result: RemoveOutcome = match engine.poisoned {
+            true -> RemoveOutcome::Err { error: |error|::EngineError::Corrupt },
+            false -> attempted
+        };
         transition remove_result {
             RemoveOutcome::Err { error } -> rollback_remove(engine, vol, @staged_superblock_snapshot, error),
             _ -> (remove_result)

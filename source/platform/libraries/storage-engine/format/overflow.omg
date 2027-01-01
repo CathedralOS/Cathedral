@@ -4,6 +4,7 @@
 use {omega}/language/core/math/nat.omg;
 use error.omg;
 use page.omg;
+use superblock.omg;
 
 public const OVERFLOW_HEADER_BYTES: u64 = 24u64;
 public const OVERFLOW_PAYLOAD_CAPACITY: u64 = 4040u64; // 4064 - 24
@@ -112,4 +113,27 @@ public machine overflow_validate(
             _ -> (OverflowValidateOutcome::Valid { meta: OverflowMeta { next_page: next_page, chunk_len: chunk_byte_count } })
         }
     }
+}
+
+// Reclamation uses the transaction bitmap. A cleared bit rejects a second
+// visit, including a cycle through pages already released in this walk.
+// The caller must roll back the operation if any link fails validation.
+public machine release_overflow_page(
+    bitmap: @mutable [u8; 2048],
+    page_bytes: @[u8; 4096],
+    page_index: u64,
+    page_count: u64
+) -> OverflowValidateOutcome
+    requires page_index >= 2 && page_index < page_count && page_count <= |superblock|::MAX_PAGES
+    reaches none
+{
+    let validation: OverflowValidateOutcome = match |superblock|::bitmap_is_allocated(bitmap, page_index) {
+        true -> overflow_validate(page_bytes, page_count),
+        false -> OverflowValidateOutcome::Err { error: |error|::EngineError::Corrupt }
+    };
+    match validation {
+        OverflowValidateOutcome::Valid { .. } -> |superblock|::bitmap_clear(bitmap, page_index),
+        OverflowValidateOutcome::Err { .. } -> {}
+    };
+    validation
 }

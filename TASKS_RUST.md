@@ -6,6 +6,21 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Overflow reclamation on replacement and deletion
+
+The [transaction tests](source/platform/libraries/storage-engine/transaction_test.omg)
+caught an invalid checksum and a checksummed cycle that previously allowed
+reclamation to succeed. Both cases failed on the old code on Psi and native.
+All three transaction tests now pass on both engines, including capacity
+retry. The memory, guest and host disk engines share the page release check.
+The storage native project passed source checking and all 25 hosted tool
+self-tests passed on the pinned toolchain.
+
+The first volume run overlapped the hosted volume CLI build and stopped
+before QEMU. The deletion client faulted during boot one. QEMU traced a
+write to 0x80002f7fe8, 24 bytes below its 16-page stack. Both suites are
+queued for separate verification.
+
 ### Files input during catalogue changes
 
 [Files input](source/distribution/applications/files/app/input.omg) now

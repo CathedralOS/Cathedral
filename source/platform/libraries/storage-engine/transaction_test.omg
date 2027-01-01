@@ -1,3 +1,4 @@
+use {format}/page.omg;
 use {format}/error.omg;
 use engine.omg as kv;
 use {omega}/language/core/collections/slice.omg as slices;
@@ -119,4 +120,78 @@ machine retry_after_capacity()
     check(|slices|::bytes_equal(@out[..], "old"));
     check(|kv|::engine_get(@reopened, @disk[..], "b", @mutable out[..]) in |kv|::GetOutcome::Found);
     check(|slices|::bytes_equal(@out[..], "new"));
+}
+
+// Corrupt only the last page, after at least one valid page has been visited.
+// The allocation map must survive a failed replacement or removal intact.
+machine reject_damaged_overflow()
+    satisfies TransactionTests::run
+    crashes? Trap
+{
+    check_reclamation(false);
+    check_reclamation(true);
+}
+
+machine check_reclamation(
+    cycle: bool8
+)
+    crashes? Trap
+{
+    mutable disk: [u8; 65536];
+    mutable database: |kv|::Engine = ready(|kv|::engine_format(@mutable disk[..], @ID, 16));
+    let payload: [u8; 4097];
+    check(|kv|::engine_begin_write(@mutable database) in |kv|::TxOutcome::Ok);
+    check(|kv|::engine_put(@mutable database, @mutable disk[..], "record", @payload[..]) in |kv|::PutOutcome::Inserted);
+    check(|kv|::engine_commit(@mutable database, @mutable disk[..]) in |kv|::TxOutcome::Ok);
+    mutable page_bytes: [u8; 4096];
+    check(damage_tail(@mutable disk, @mutable page_bytes, 2, cycle));
+    check(|kv|::engine_begin_write(@mutable database) in |kv|::TxOutcome::Ok);
+    let refused: bool8 = match cycle {
+        true ->
+            match |kv|::engine_remove(@mutable database, @mutable disk[..], "record") {
+                |kv|::RemoveOutcome::Err { error } -> error in |error|::EngineError::Corrupt,
+                _ -> false
+            },
+        false ->
+            match |kv|::engine_put(@mutable database, @mutable disk[..], "record", "new") {
+                |kv|::PutOutcome::Err { error } -> error in |error|::EngineError::Corrupt,
+                _ -> false
+            }
+    };
+    check(refused && database.poisoned);
+    check(|slices|::bytes_equal(@database.staged.bitmap[..], @database.committed.bitmap[..]));
+    check(|kv|::engine_commit(@mutable database, @mutable disk[..]) in |kv|::TxOutcome::Err);
+    let reopened: |kv|::Engine = ready(|kv|::engine_open(@disk[..], @ID, 16));
+    check(reopened.committed.generation == database.committed.generation && reopened.committed.record_count == 1);
+}
+
+machine damage_tail(
+    disk: @mutable [u8; 65536],
+    page_bytes: @mutable [u8; 4096],
+    page_index: u64,
+    cycle: bool8
+) -> bool8
+    requires page_index <= 16
+    terminates by 16 - page_index
+{
+    |page|::load_page_from_backing(@disk[..], page_index, page_bytes);
+    let tail: bool8 = |page|::get_u64_le(page_bytes, 0) == |page|::KIND_OVERFLOW && |page|::get_u64_le(page_bytes, 8) == 0;
+    let changed: bool8 = match {
+        tail -> {
+            match cycle {
+                true -> {
+                    |page|::put_u64_le(page_bytes, 8, page_index);
+                    |page|::seal_data_page(page_bytes);
+                },
+                false -> {
+                    page_bytes[24] = 1;
+                }
+            };
+            |page|::store_page_to_backing(@mutable disk[..], page_index, page_bytes);
+            true
+        },
+        page_index < 15 -> damage_tail(disk, page_bytes, page_index + 1, cycle),
+        _ -> false
+    };
+    changed
 }

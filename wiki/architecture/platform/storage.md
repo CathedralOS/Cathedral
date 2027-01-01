@@ -158,6 +158,15 @@ allocation maps, root and record count must agree. A disagreement returns
 committed data. A torn slot with an invalid checksum can still fall back
 to the other intact slot.
 
+Before freeing each overflow page during replacement or deletion, the
+[reclaimer](../../../source/platform/libraries/storage-engine/format/overflow.omg)
+checks its staged allocation bit, checksum, kind, payload bounds and next
+link. Clearing the bit after validation makes a repeated page detectable.
+A failed read, invalid page or excessive chain length stops publication.
+The engine restores the staged allocation snapshot and requires reopening
+because an uncommitted leaf may already have changed. A capacity failure
+can still be retried in the same transaction.
+
 Run the [recovery](../../../source/platform/libraries/storage-engine/format/recovery_test.omg)
 and [transaction](../../../source/platform/libraries/storage-engine/transaction_test.omg)
 tests from the repository root.
@@ -173,7 +182,9 @@ The first suite interrupts a simulated 4 KiB publication after each
 second reopens a 16-page byte array while an 8,193-byte replacement is
 staged, after abort, and after commit. It also exhausts a five-page
 volume during an overflow write, retries with a smaller value and checks
-both records after reopening. The third checks the metadata and directory
+both records after reopening. It also checks that a damaged overflow tail
+and a checksummed cycle prevent commit and preserve the previous generation.
+The third checks the metadata and directory
 row codecs, including exact field limits. These are in-memory recovery
 checks. Device write ordering, cache flushes and power loss on physical
 media need separate tests.
