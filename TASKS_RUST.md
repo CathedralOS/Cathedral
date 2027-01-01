@@ -6,6 +6,16 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Volume recovery
+
+[Envelope recovery](source/platform/libraries/storage-volume/header.omg)
+now makes the same two-copy decision for guest opens, the lab probe,
+installation and offline tools. A checksum failure permits fallback. A
+checksummed format error or conflicting copies stop recovery. The
+[recovery group](source/platform/libraries/storage-volume/recovery_test.omg)
+passed under Psi and native execution. The volume CLI self-test passed,
+and both the volume lab and storage native packages passed source checking.
+
 ### Current compiler syntax and installed components
 
 With the Rust-built Omega 7596166, 2,882 tracked Omega files under source/

@@ -1,4 +1,4 @@
-// Volume envelope codec matching source-rs/platform/libraries/storage-volume/header.rs.
+// Volume envelope codec shared by installation, maintenance and the guest.
 // Two complete BLAKE3-checksummed 4096-byte copies; no native struct serialization.
 // Engine bytes and their own recovery metadata remain opaque.
 use {omega}/language/core/math/nat.omg;
@@ -43,11 +43,6 @@ public data DecodeOutcome [copy] {
 public data SelectOutcome [copy] {
     case Selected(header: Header);
     case Err(error: |error|::VolumeError);
-}
-
-public data OptionalHeader [copy] {
-    case Present(header: Header);
-    case Absent;
 }
 
 public machine geometry(
@@ -606,63 +601,71 @@ public machine decode(
     }
 }
 
-public machine select(
-    first: OptionalHeader,
-    second: OptionalHeader
+// A failed checksum permits recovery from the other copy. A valid checksum
+// on an unsupported or inconsistent envelope is evidence of an incompatible
+// volume. Never silently roll back past it, even for offline maintenance.
+public machine recover(
+    first_page: @[u8; 4096],
+    second_page: @[u8; 4096]
 ) -> SelectOutcome
     reaches none
 {
+    let first: DecodeOutcome = decode(first_page);
+    let second: DecodeOutcome = decode(second_page);
     transition first {
-        OptionalHeader::Absent -> only_second(second),
-        OptionalHeader::Present { header } -> with_first(header, second)
+        DecodeOutcome::Err { error } -> (SelectOutcome::Err { error: error }),
+        DecodeOutcome::BlankOrDamaged -> only_second(second),
+        DecodeOutcome::Valid { header } -> with_first(header, second)
     }
 
     machine only_second(
-        second: OptionalHeader
+        second: DecodeOutcome
     ) -> SelectOutcome
         reaches none
     {
         transition second {
-            OptionalHeader::Absent -> (SelectOutcome::Err { error: |error|::VolumeError::Invalid { reason: |error|::InvalidReason::NoValidHeader } }),
-            OptionalHeader::Present { header } -> (SelectOutcome::Selected { header: header })
+            DecodeOutcome::Err { error } -> (SelectOutcome::Err { error: error }),
+            DecodeOutcome::BlankOrDamaged -> (SelectOutcome::Err { error: |error|::VolumeError::Invalid { reason: |error|::InvalidReason::NoValidHeader } }),
+            DecodeOutcome::Valid { header } -> (SelectOutcome::Selected { header: header })
         }
     }
 
     machine with_first(
-        a: Header,
-        second: OptionalHeader
+        first: Header,
+        second: DecodeOutcome
     ) -> SelectOutcome
         reaches none
     {
         transition second {
-            OptionalHeader::Absent -> (SelectOutcome::Selected { header: a }),
-            OptionalHeader::Present { header } -> compare_both(a, header)
+            DecodeOutcome::Err { error } -> (SelectOutcome::Err { error: error }),
+            DecodeOutcome::BlankOrDamaged -> (SelectOutcome::Selected { header: first }),
+            DecodeOutcome::Valid { header } -> compare_both(first, header)
         }
     }
 
     machine compare_both(
-        a: Header,
-        b: Header
+        first: Header,
+        second: Header
     ) -> SelectOutcome
         reaches none
     {
-        let same_id: bool8 = bytes16_equal(@a.id, @b.id);
-        let conflict: bool8 = !same_id || a.region_bytes != b.region_bytes || (a.generation == b.generation && !header_equal(@a, @b));
+        let same_id: bool8 = bytes16_equal(@first.id, @second.id);
+        let conflict: bool8 = !same_id || first.region_bytes != second.region_bytes || (first.generation == second.generation && !header_equal(@first, @second));
         transition conflict {
             true -> (SelectOutcome::Err { error: |error|::VolumeError::Invalid { reason: |error|::InvalidReason::ConflictingHeaders } }),
-            _ -> pick_newer(a, b)
+            _ -> pick_newer(first, second)
         }
     }
 
     machine pick_newer(
-        a: Header,
-        b: Header
+        first: Header,
+        second: Header
     ) -> SelectOutcome
         reaches none
     {
-        transition a.generation >= b.generation {
-            true -> (SelectOutcome::Selected { header: a }),
-            _ -> (SelectOutcome::Selected { header: b })
+        transition first.generation >= second.generation {
+            true -> (SelectOutcome::Selected { header: first }),
+            _ -> (SelectOutcome::Selected { header: second })
         }
     }
 }

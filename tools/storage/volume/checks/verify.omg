@@ -334,18 +334,6 @@ machine open_and_load_sb(
     };
     ok
 
-    machine dec_opt(
-        page: @[u8; 4096]
-    ) -> |vol_hdr|::OptionalHeader
-        reaches none
-    {
-        let outcome: |vol_hdr|::OptionalHeader = match |vol_hdr|::decode(page) {
-            |vol_hdr|::DecodeOutcome::Valid { header } -> |vol_hdr|::OptionalHeader::Present { header: header },
-            _ -> |vol_hdr|::OptionalHeader::Absent
-        };
-        outcome
-    }
-
     machine read_hdr_and_sb(
         file: |fs|::File,
         offset: u64,
@@ -361,10 +349,8 @@ machine open_and_load_sb(
         mutable h1: [u8; 4096];
         let r0: bool8 = blocks? |io|::read_page_at(file, offset, @mutable h0);
         let r1: bool8 = blocks? |io|::read_page_at(file, offset + 4096u64, @mutable h1);
-        let o0: |vol_hdr|::OptionalHeader = dec_opt(@h0);
-        let o1: |vol_hdr|::OptionalHeader = dec_opt(@h1);
         transition r0 && r1 {
-            true -> blocks? sel_hdr(file, offset, region_bytes, o0, o1, out_sb),
+            true -> blocks? sel_hdr(file, offset, region_bytes, @h0, @h1, out_sb),
             _ -> false
         }
     }
@@ -373,8 +359,8 @@ machine open_and_load_sb(
         file: |fs|::File,
         offset: u64,
         region_bytes: u64,
-        o0: |vol_hdr|::OptionalHeader,
-        o1: |vol_hdr|::OptionalHeader,
+        h0: @[u8; 4096],
+        h1: @[u8; 4096],
         out_sb: @mutable |superblock|::Superblock
     ) -> bool8
         requires region_bytes >= |vol_hdr|::DATA_START && offset <= MAX_I64_AS_U64 - 16384u64
@@ -382,7 +368,7 @@ machine open_and_load_sb(
         terminates?
         reaches |authority|::FilesystemContentRead
     {
-        let outcome: bool8 = match |vol_hdr|::select(o0, o1) {
+        let outcome: bool8 = match |vol_hdr|::recover(h0, h1) {
             |vol_hdr|::SelectOutcome::Selected { header } -> blocks? check_hdr_load_sb(file, offset, region_bytes, @header, out_sb),
             _ -> false
         };

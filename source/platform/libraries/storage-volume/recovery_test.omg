@@ -1,0 +1,103 @@
+use header.omg;
+use error.omg;
+
+public trait RecoveryTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine selected(
+    first: @[u8; 4096],
+    second: @[u8; 4096],
+    expected: @|header|::Header
+) -> bool8 {
+    let selection: |header|::SelectOutcome = |header|::recover(first, second);
+    transition selection {
+        |header|::SelectOutcome::Selected { header as recovered } -> |header|::header_equal(@recovered, expected),
+        _ -> false
+    }
+}
+
+machine rejected(
+    first: @[u8; 4096],
+    second: @[u8; 4096],
+    reason: |error|::InvalidReason
+) -> bool8 {
+    let selection: |header|::SelectOutcome = |header|::recover(first, second);
+    transition selection {
+        |header|::SelectOutcome::Err { error as cause } -> invalid(cause, reason),
+        _ -> false
+    }
+
+    machine invalid(
+        cause: |error|::VolumeError,
+        expected: |error|::InvalidReason
+    ) -> bool8 {
+        transition cause {
+            |error|::VolumeError::Invalid { reason as actual } -> actual == expected,
+            _ -> false
+        }
+    }
+}
+
+machine recover_volume()
+    satisfies RecoveryTests::run
+    crashes? Trap
+{
+    mutable first: [u8; 4096];
+    mutable second: [u8; 4096];
+    let original: |header|::Header = |header|::Header {
+        id: "recovery-fixture",
+        generation: 7,
+        region_bytes: 4194304,
+        length: 2097152,
+        ready: true
+    };
+    mutable next: |header|::Header = original;
+    |header|::encode(@original, @mutable first);
+    check(selected(@first, @first, @original));
+    next.generation = 8;
+    |header|::encode(@next, @mutable second);
+    check(selected(@first, @second, @next));
+    check(selected(@second, @first, @next));
+
+    // A torn update to either slot leaves the complete copy recoverable.
+    second[48] = 0;
+    check(selected(@first, @second, @original));
+    check(selected(@second, @first, @original));
+    check(rejected(@second, @second, |error|::InvalidReason::NoValidHeader));
+
+    // Independently valid copies may still describe incompatible histories.
+    next.generation = 7;
+    next.length = 1048576;
+    |header|::encode(@next, @mutable second);
+    check(rejected(@first, @second, |error|::InvalidReason::ConflictingHeaders));
+    next.generation = 8;
+    next.id[0] = 42;
+    |header|::encode(@next, @mutable second);
+    check(rejected(@first, @second, |error|::InvalidReason::ConflictingHeaders));
+
+    // A sealed, impossible length must never look like a torn update.
+    next.id = original.id;
+    next.length = 4194304;
+    |header|::encode(@next, @mutable second);
+    check(rejected(@first, @second, |error|::InvalidReason::InvalidIdentityOrLength));
+    check(rejected(@second, @first, |error|::InvalidReason::InvalidIdentityOrLength))
+}

@@ -52,14 +52,6 @@ public machine vol_ata_stats(
     ]
 }
 
-machine decode_opt(
-    bytes: @[u8; 4096]
-) -> |vol_hdr|::DecodeOutcome
-    reaches none
-{
-    |vol_hdr|::decode(bytes)
-}
-
 public machine volume_open(
     gate: @|kernel|::Gate,
     clock: u64,
@@ -87,11 +79,11 @@ public machine volume_open(
     {
         transition disk.sectors < ENGINE_START_SECTOR + 32u64 {
             true -> (VolumeOpenOutcome::Failed { code: |abi_user|::INVALID_ARGUMENT }),
-            _ -> blocks? load_h0(gate, clock, vol, disk)
+            _ -> blocks? load_first_page(gate, clock, vol, disk)
         }
     }
 
-    machine load_h0(
+    machine load_first_page(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable DiskVolume,
@@ -101,96 +93,43 @@ public machine volume_open(
         blocks?
         terminates?
     {
-        mutable h0: [u8; 4096];
-        let first_cache_slot_index: u64 = blocks? |ata|::ata_read_page(gate, clock, @disk, VOLUME_START_SECTOR, @mutable h0);
-        transition first_cache_slot_index == 0u64 {
-            true -> blocks? load_h1(gate, clock, vol, disk, @h0),
-            _ -> (VolumeOpenOutcome::Failed { code: first_cache_slot_index })
+        mutable first_page: [u8; 4096];
+        let first_read_status: u64 = blocks? |ata|::ata_read_page(gate, clock, @disk, VOLUME_START_SECTOR, @mutable first_page);
+        transition first_read_status == 0u64 {
+            true -> blocks? load_second_page(gate, clock, vol, disk, @first_page),
+            _ -> (VolumeOpenOutcome::Failed { code: first_read_status })
         }
     }
 
-    machine load_h1(
+    machine load_second_page(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
-        h0: @[u8; 4096]
+        first_page: @[u8; 4096]
     ) -> VolumeOpenOutcome
         reaches none
         blocks?
         terminates?
     {
-        mutable h1: [u8; 4096];
-        let second_cache_slot_index: u64 = blocks? |ata|::ata_read_page(gate, clock, @disk, VOLUME_START_SECTOR + 8u64, @mutable h1);
-        transition second_cache_slot_index == 0u64 {
-            true -> validate_headers(vol, disk, h0, @h1),
-            _ -> (VolumeOpenOutcome::Failed { code: second_cache_slot_index })
+        mutable second_page: [u8; 4096];
+        let second_read_status: u64 = blocks? |ata|::ata_read_page(gate, clock, @disk, VOLUME_START_SECTOR + 8u64, @mutable second_page);
+        transition second_read_status == 0u64 {
+            true -> validate_headers(vol, disk, first_page, @second_page),
+            _ -> (VolumeOpenOutcome::Failed { code: second_read_status })
         }
     }
 
     machine validate_headers(
         vol: @mutable DiskVolume,
         disk: |ata|::AtaDisk,
-        h0: @[u8; 4096],
-        h1: @[u8; 4096]
+        first_page: @[u8; 4096],
+        second_page: @[u8; 4096]
     ) -> VolumeOpenOutcome
         reaches none
     {
-        let d0: |vol_hdr|::DecodeOutcome = decode_opt(h0);
-        let d1: |vol_hdr|::DecodeOutcome = decode_opt(h1);
-        transition d0 {
-            |vol_hdr|::DecodeOutcome::Err { error } -> (VolumeOpenOutcome::Failed { code: |abi_user|::IO_ERROR }),
-            |vol_hdr|::DecodeOutcome::BlankOrDamaged -> second_only(vol, disk, d1),
-            |vol_hdr|::DecodeOutcome::Valid { header } -> with_first(vol, disk, header, d1)
-        }
-    }
-
-    machine second_only(
-        vol: @mutable DiskVolume,
-        disk: |ata|::AtaDisk,
-        d1: |vol_hdr|::DecodeOutcome
-    ) -> VolumeOpenOutcome
-        reaches none
-    {
-        let outcome: VolumeOpenOutcome = match d1 {
-            |vol_hdr|::DecodeOutcome::Err { error } -> (VolumeOpenOutcome::Failed { code: |abi_user|::IO_ERROR }),
-            |vol_hdr|::DecodeOutcome::BlankOrDamaged -> (VolumeOpenOutcome::NoValidHeader),
-            |vol_hdr|::DecodeOutcome::Valid { header } ->
-                accept_selected(vol, disk, |vol_hdr|::select(|vol_hdr|::OptionalHeader::Absent, |vol_hdr|::OptionalHeader::Present { header: header }))
-        };
-        outcome
-    }
-
-    machine with_first(
-        vol: @mutable DiskVolume,
-        disk: |ata|::AtaDisk,
-        a: |vol_hdr|::Header,
-        d1: |vol_hdr|::DecodeOutcome
-    ) -> VolumeOpenOutcome
-        reaches none
-    {
-        let outcome: VolumeOpenOutcome = match d1 {
-            |vol_hdr|::DecodeOutcome::Err { error } -> (VolumeOpenOutcome::Failed { code: |abi_user|::IO_ERROR }),
-            |vol_hdr|::DecodeOutcome::BlankOrDamaged ->
-                accept_selected(vol, disk, |vol_hdr|::select(|vol_hdr|::OptionalHeader::Present { header: a }, |vol_hdr|::OptionalHeader::Absent)),
-            |vol_hdr|::DecodeOutcome::Valid { header } ->
-                accept_selected(
-                    vol,
-                    disk,
-                    |vol_hdr|::select(|vol_hdr|::OptionalHeader::Present { header: a }, |vol_hdr|::OptionalHeader::Present { header: header })
-                )
-        };
-        outcome
-    }
-
-    machine accept_selected(
-        vol: @mutable DiskVolume,
-        disk: |ata|::AtaDisk,
-        sel: |vol_hdr|::SelectOutcome
-    ) -> VolumeOpenOutcome
-        reaches none
-    {
-        transition sel {
+        let selection: |vol_hdr|::SelectOutcome = |vol_hdr|::recover(first_page, second_page);
+        transition selection {
             |vol_hdr|::SelectOutcome::Err { error } -> map_sel_err(error),
             |vol_hdr|::SelectOutcome::Selected { header } -> init_vol(vol, disk, header)
         }
