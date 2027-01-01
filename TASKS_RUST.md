@@ -6,6 +6,15 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Storage lab selection and recovery
+
+[Suite selection](tools/boot/harness/workloads/storage_case.omg) drives
+profile choice, raw disk geometry and storage dispatch. Unknown modes no
+longer default to retention. The rebuilt harness self-test and all three
+`batch-test` boots passed. QEMU observed interruptions before and after
+commit, verified recovery with Returned(0) and passed all three guard checks.
+Kernel smoke also passed on this harness.
+
 ### Installed Files and Notes on Omega 7596166
 
 Both `desktop-files` boots passed on QEMU/OVMF q35 TCG with 256 MiB.

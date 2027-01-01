@@ -1,0 +1,82 @@
+// Each storage lab selects one boot profile, disk fixture and recovery sequence.
+// Update exercises installation on a guarded disk. Other labs compare a raw fixture.
+use util.omg as u;
+
+public data Suite [copy] {
+    case Other;
+    case Database;
+    case Volume;
+    case Objects;
+    case Retention;
+    case Batch;
+    case Deletion;
+    case Watch;
+    case Update;
+}
+
+public machine select(
+    mode: @[u8]
+) -> Suite
+    reaches none
+{
+    let suite: Suite = match {
+        |u|::bytes_eq(mode, "database-test") -> Suite::Database,
+        |u|::bytes_eq(mode, "volume-test") -> Suite::Volume,
+        |u|::bytes_eq(mode, "objects-test") -> Suite::Objects,
+        |u|::bytes_eq(mode, "objects-retention-test") -> Suite::Retention,
+        |u|::bytes_eq(mode, "batch-test") -> Suite::Batch,
+        |u|::bytes_eq(mode, "deletion-test") -> Suite::Deletion,
+        |u|::bytes_eq(mode, "watch-test") -> Suite::Watch,
+        |u|::bytes_eq(mode, "update-test") -> Suite::Update,
+        _ -> Suite::Other
+    };
+    suite
+}
+
+public machine profile(
+    suite: Suite
+) -> @[u8]
+    reaches none
+{
+    transition suite {
+        Suite::Database -> "tools/boot/profiles/database.json",
+        Suite::Volume -> "tools/boot/profiles/volume.json",
+        Suite::Objects -> "tools/boot/profiles/objects.json",
+        Suite::Retention -> "tools/boot/profiles/objects-retention.json",
+        Suite::Batch -> "tools/boot/profiles/batch.json",
+        Suite::Deletion -> "tools/boot/profiles/deletion.json",
+        Suite::Watch -> "tools/boot/profiles/watch.json",
+        Suite::Update -> "tools/boot/profiles/update.json",
+        Suite::Other -> ""
+    }
+}
+
+public machine raw_bytes(
+    suite: Suite
+) -> @[u8]
+    reaches none
+{
+    transition suite {
+        Suite::Database -> "4194304",
+        Suite::Volume -> "4194304",
+        Suite::Objects -> "33554432",
+        Suite::Retention -> "33554432",
+        Suite::Batch -> "33554432",
+        Suite::Deletion -> "33554432",
+        Suite::Watch -> "33554432",
+        Suite::Update -> "",
+        Suite::Other -> ""
+    }
+}
+
+public machine self_test(
+) -> bool8
+    reaches none
+{
+    let unrelated: Suite = select("desktop-files");
+    let install: Suite = select("update-test");
+    let batch: Suite = select("batch-test");
+    unrelated in Suite::Other && profile(unrelated).length == 0 && raw_bytes(unrelated).length == 0 && install in Suite::Update && raw_bytes(install).length == 0
+        && |u|::bytes_eq(profile(install), "tools/boot/profiles/update.json") && batch in Suite::Batch && |u|::bytes_eq(raw_bytes(batch), "33554432")
+        && |u|::bytes_eq(raw_bytes(select("volume-test")), "4194304") && select("objects-retention-test") in Suite::Retention
+}
