@@ -6,6 +6,25 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### CPU accounting, network grants and desktop staging on Linux x86-64
+
+With Rust-built Omega and library `759616677ecea7dd245f66ebfa406ae6cf7ba023`,
+pass the library and LLVM directories explicitly after the OVMF argument
+to the boot harness. The full QEMU smoke passed with the scheduler change
+on q35, one CPU and 256 MiB. The [scheduler tests](source/kernel/core/scheduler/pressure_test.omg)
+passed on Psi and native, including 256 cancel/reap/reuse cycles, subtree
+throttling across worker replacement, independent suspension and a rejected
+out-of-range CPU charge. The last case previously consumed accounting time.
+
+The [broker tests](source/platform/services/network/delivery_test.omg) passed
+on both engines. A binding now has to match both originating grant handles
+even when the same tasks have multiple grants. This is local authorization.
+Remote identity and ordinary desktop network admission are still open.
+
+The [resource planner](tools/boot/image/budgets/main.omg) builds on this
+compiler. Its native self-test and stock profile entry planning passed.
+These checks cover neither a desktop boot nor a physical machine.
+
 ### Omega interrupt work state on Linux x86-64
 
 Build Cathedral with the matching Omega compiler and library. The harness

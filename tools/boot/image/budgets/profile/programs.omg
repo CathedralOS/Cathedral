@@ -20,7 +20,8 @@ machine parse_store_program(
 )
     reaches none
     requires pos <= s.length
-    terminates? {
+    terminates?
+{
     item.err = |output|::PERR_OK;
     item.next = pos;
     item.has_inside = false;
@@ -52,9 +53,11 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
+        let next_token: u64 = |bud|::skip_ws(s, p + 1);
         transition s[p] == 123 {
-            true -> start_fields(s, |bud|::skip_ws(s, p + 1), index, item),
+            true -> start_fields(s, next_token, index, item),
             false -> set_err(item, |output|::PERR_JSON, p)
         }
     }
@@ -66,7 +69,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> chk_empty(s, p, index, item),
             false -> set_err(item, |output|::PERR_JSON, p)
@@ -80,7 +84,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] == 125 {
             true -> set_err(item, |output|::PERR_OK, p + 1),
             false -> read_field(s, p, index, item)
@@ -94,10 +99,12 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        let next_token: u64 = |bud|::skip_ws(s, kr.next);
         transition kr.ok {
-            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), index, item),
+            true -> chk_colon(s, kr.start, kr.end, next_token, index, item),
             false -> set_err(item, |output|::PERR_JSON, kr.next)
         }
     }
@@ -111,7 +118,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires ks <= ke && ke <= s.length && p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> ver_colon(s, ks, ke, p, index, item),
             false -> set_err(item, |output|::PERR_JSON, p)
@@ -127,7 +135,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires ks <= ke && ke <= s.length && p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] == 58 {
             true -> read_val(s, ks, ke, p + 1, index, item),
             false -> set_err(item, |output|::PERR_JSON, p)
@@ -143,14 +152,20 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires ks <= ke && ke <= s.length && p <= s.length
-        terminates? {
+        terminates?
+    {
         let k: @[u8] = @s[ks..ke];
+        let key_display_title: bool8 = |bud|::slice_eq(k, "display_title");
+        let key_inside: bool8 = |bud|::slice_eq(k, "inside");
+        let key_folder: bool8 = |bud|::slice_eq(k, "folder");
+        let key_package: bool8 = |bud|::slice_eq(k, "package");
+        let key_reserved: bool8 = |fields|::is_store_resource_key(k);
         transition {
-            |bud|::slice_eq(k, "display_title") -> do_title(s, p, index, item),
-            |bud|::slice_eq(k, "inside") -> do_inside(s, p, index, item),
-            |bud|::slice_eq(k, "folder") -> do_folder(s, p, index, item),
-            |bud|::slice_eq(k, "package") -> do_pkg(s, p, index, item),
-            |fields|::is_store_resource_key(k) -> do_forbidden(s, p, index, item),
+            key_display_title -> do_title(s, p, index, item),
+            key_inside -> do_inside(s, p, index, item),
+            key_folder -> do_folder(s, p, index, item),
+            key_package -> do_pkg(s, p, index, item),
+            key_reserved -> do_forbidden(s, p, index, item),
             _ -> do_skip(s, p, index, item)
         }
     }
@@ -162,10 +177,12 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let tr: |bud|::PosRes = |fields|::parse_display_title_val(s, p);
+        let next_token: u64 = |bud|::skip_ws(s, tr.next);
         transition tr.ok {
-            true -> after_val(s, |bud|::skip_ws(s, tr.next), index, item),
+            true -> after_val(s, next_token, index, item),
             false -> set_err(item, |output|::PERR_TITLE, tr.next)
         }
     }
@@ -177,11 +194,13 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let vp: u64 = |bud|::skip_ws(s, p);
         let nr: |bud|::PosRes = |bud|::starts_lit(s, vp, "null");
+        let next_token: u64 = |bud|::skip_ws(s, nr.next);
         transition nr.ok {
-            true -> after_val(s, |bud|::skip_ws(s, nr.next), index, item),
+            true -> after_val(s, next_token, index, item),
             false -> parse_inside_int(s, vp, index, item)
         }
     }
@@ -193,7 +212,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, |fields|::MAX_U64);
         transition ir.ok && ir.val < index {
             true -> store_inside(s, ir.val, ir.next, index, item),
@@ -209,7 +229,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires next <= s.length
-        terminates? {
+        terminates?
+    {
         item.has_inside = true;
         item.inside = v;
         after_val(s, |bud|::skip_ws(s, next), index, item);
@@ -222,7 +243,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
         transition tr.ok {
             true -> store_folder(s, tr.truthy, tr.next, index, item),
@@ -238,7 +260,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires next <= s.length
-        terminates? {
+        terminates?
+    {
         item.is_folder = f;
         after_val(s, |bud|::skip_ws(s, next), index, item);
     }
@@ -250,7 +273,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
         transition sr.ok {
             true -> store_pkg(s, sr, index, item),
@@ -265,7 +289,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
-        terminates? {
+        terminates?
+    {
         |fields|::decode_json_str(s, sr.start, sr.end, @mutable item.pkg);
         transition item.pkg.ok {
             true -> mark_pkg(s, sr.next, index, item),
@@ -280,7 +305,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires next <= s.length
-        terminates? {
+        terminates?
+    {
         item.has_pkg = true;
         after_val(s, |bud|::skip_ws(s, next), index, item);
     }
@@ -292,12 +318,14 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
+        let next_token: u64 = |bud|::skip_ws(s, tr.next);
         transition {
             !tr.ok -> set_err(item, |output|::PERR_JSON, tr.next),
             tr.truthy -> set_err(item, |output|::PERR_STORE_RESOURCES, tr.next),
-            _ -> after_val(s, |bud|::skip_ws(s, tr.next), index, item)
+            _ -> after_val(s, next_token, index, item)
         }
     }
 
@@ -308,10 +336,12 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        let next_token: u64 = |bud|::skip_ws(s, vr.next);
         transition vr.ok {
-            true -> after_val(s, |bud|::skip_ws(s, vr.next), index, item),
+            true -> after_val(s, next_token, index, item),
             false -> set_err(item, |output|::PERR_JSON, vr.next)
         }
     }
@@ -323,7 +353,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> sep_or_end(s, p, index, item),
             false -> set_err(item, |output|::PERR_JSON, p)
@@ -337,7 +368,8 @@ machine parse_store_program(
         item: @mutable ProgItem
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         let c: u8 = s[p];
         transition {
             c == 125 -> set_err(item, |output|::PERR_OK, p + 1),
@@ -352,11 +384,13 @@ public machine plan_programs(
     out: @mutable |output|::PlanOut
 )
     reaches none
-    terminates? {
+    terminates?
+{
     out.len = 0;
     out.err = |output|::PERR_OK;
     out.overflow = false;
-    transition |fields|::root_is_object(s) {
+    let object_root: bool8 = |fields|::root_is_object(s);
+    transition object_root {
         true -> locate_startup(s, out),
         false -> fail_out(out, |output|::PERR_JSON)
     }
@@ -372,12 +406,14 @@ public machine plan_programs(
         s: @[u8],
         out: @mutable |output|::PlanOut
     )
-        terminates? {
+        terminates?
+    {
         let st: |bud|::PosRes = |bud|::find_startup_field(s);
         let base: u64 = pick_base(st);
         let pr: |bud|::PosRes = |fields|::find_obj_field(s, base, "programs");
+        let next_token: u64 = |bud|::skip_ws(s, pr.next);
         transition pr.ok {
-            true -> parse_arr(s, |bud|::skip_ws(s, pr.next), out),
+            true -> parse_arr(s, next_token, out),
             false -> {}
         }
     }
@@ -385,7 +421,8 @@ public machine plan_programs(
     machine pick_base(
         st: |bud|::PosRes
     ) -> u64
-        ensures result == st.next || result == 0 {
+        ensures result == st.next || result == 0
+    {
         transition st.ok {
             true -> st.next,
             false -> 0
@@ -398,7 +435,8 @@ public machine plan_programs(
         out: @mutable |output|::PlanOut
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> chk_open(s, p, out),
             false -> fail_out(out, |output|::PERR_JSON)
@@ -411,9 +449,11 @@ public machine plan_programs(
         out: @mutable |output|::PlanOut
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
+        let next_token: u64 = |bud|::skip_ws(s, p + 1);
         transition s[p] == 91 {
-            true -> start_elems(s, |bud|::skip_ws(s, p + 1), out),
+            true -> start_elems(s, next_token, out),
             false -> fail_out(out, |output|::PERR_JSON)
         }
     }
@@ -424,7 +464,8 @@ public machine plan_programs(
         out: @mutable |output|::PlanOut
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> chk_empty(s, p, out),
             false -> fail_out(out, |output|::PERR_JSON)
@@ -437,7 +478,8 @@ public machine plan_programs(
         out: @mutable |output|::PlanOut
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] == 93 {
             true -> {},
             false -> walk_elem(s, p, 0, out)
@@ -451,14 +493,16 @@ public machine plan_programs(
         out: @mutable |output|::PlanOut
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         mutable item: ProgItem;
         parse_store_program(s, p, idx, @mutable item);
         let next_p: u64 = |fields|::clamp_u64(item.next, s.length);
         let ok: bool8 = item.err == |output|::PERR_OK && emit_elem(@item, idx, out);
+        let next_token: u64 = |bud|::skip_ws(s, next_p);
         transition {
             item.err != |output|::PERR_OK -> fail_out(out, item.err),
-            ok && idx < 10000 -> after_elem(s, |bud|::skip_ws(s, next_p), idx + 1, out),
+            ok && idx < 10000 -> after_elem(s, next_token, idx + 1, out),
             ok -> fail_out(out, |output|::PERR_OVERFLOW),
             _ -> {}
         }
@@ -469,7 +513,8 @@ public machine plan_programs(
         idx: u64,
         out: @mutable |output|::PlanOut
     ) -> bool8
-        terminates? {
+        terminates?
+    {
         let parent: u64 = compute_parent(item);
         transition item.is_folder {
             true -> emit_folder(idx, parent, out),
@@ -491,7 +536,8 @@ public machine plan_programs(
         parent: u64,
         out: @mutable |output|::PlanOut
     ) -> bool8
-        terminates? {
+        terminates?
+    {
         |output|::pout_u64(out, idx);
         |output|::pout_byte(out, 9);
         |output|::pout_u64(out, parent);
@@ -505,7 +551,8 @@ public machine plan_programs(
         parent: u64,
         out: @mutable |output|::PlanOut
     ) -> bool8
-        terminates? {
+        terminates?
+    {
         transition item.has_pkg {
             true -> emit_pkg(item, idx, parent, out),
             false -> fail_bool(out, |output|::PERR_JSON)
@@ -526,7 +573,8 @@ public machine plan_programs(
         parent: u64,
         out: @mutable |output|::PlanOut
     ) -> bool8
-        terminates? {
+        terminates?
+    {
         let pkg: |fields|::StrBuf = item.pkg;
         let plen: u64 = |fields|::clamp_u64(pkg.len, |fields|::STR_CAP);
         |output|::pout_u64(out, idx);
@@ -545,7 +593,8 @@ public machine plan_programs(
         out: @mutable |output|::PlanOut
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition {
             out.overflow -> fail_out(out, |output|::PERR_OVERFLOW),
             p < s.length -> sep_or_end(s, p, next_idx, out),
@@ -560,7 +609,8 @@ public machine plan_programs(
         out: @mutable |output|::PlanOut
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         let c: u8 = s[p];
         transition {
             c == 93 -> {},

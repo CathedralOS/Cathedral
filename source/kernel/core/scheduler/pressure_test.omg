@@ -1,0 +1,117 @@
+use scheduler.omg as tasks;
+use shares.omg;
+use {omega}/language/core/math/nat.omg;
+
+public trait SchedulerPressure {
+    machine run()
+        crashes? Trap
+        terminates?;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> failed()
+    }
+
+    machine failed()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+// An invalid charge must not turn the preceding interval into idle time.
+public machine rejected_charge_preserves_time()
+    satisfies SchedulerPressure::run
+    crashes? Trap
+    terminates?
+{
+    mutable s: |tasks|::Scheduler = |tasks|::scheduler_new(2);
+    check(|tasks|::scheduler_account_cpu(@mutable s, 10));
+    check(!|tasks|::scheduler_charge_cpu(@mutable s, 2, 100));
+    check(!|tasks|::scheduler_charge_cpu(@mutable s, 0, 9));
+    check(|tasks|::scheduler_charge_cpu(@mutable s, 0, 110));
+    check(|tasks|::scheduler_cpu_report(@s, 0).direct_us == 100);
+}
+
+public machine exhausted_branch_keeps_debt()
+    satisfies SchedulerPressure::run
+    crashes? Trap
+    terminates?
+{
+    // A listener at 0 and a Matrix at 1 with a worker at 2.
+    mutable s: |tasks|::Scheduler = |tasks|::scheduler_new(3);
+    let limits: [u64; 3] = [0, 50000, 0];
+    check(|tasks|::scheduler_configure_cpu(@mutable s, @limits[..]));
+    check(|tasks|::scheduler_set_parent(@mutable s, 2, 1));
+    check(|tasks|::scheduler_admit(@mutable s, 0) in |tasks|::AdmitOutcome::Ok);
+    check(|tasks|::scheduler_admit(@mutable s, 1) in |tasks|::AdmitOutcome::Ok);
+    check(|tasks|::scheduler_admit(@mutable s, 2) in |tasks|::AdmitOutcome::Ok);
+    check(|tasks|::scheduler_account_cpu(@mutable s, 0));
+    check(|tasks|::scheduler_charge_cpu(@mutable s, 2, 110000));
+    check(|tasks|::scheduler_cpu_report(@s, 1).direct_us == 0);
+    check(|tasks|::scheduler_cpu_report(@s, 1).subtree_us == 110000);
+    check(|tasks|::scheduler_cpu_report(@s, 1).throttles == 1);
+    check(|shares|::shares_eligible(@s.shares, 0));
+    check(!|shares|::shares_eligible(@s.shares, 2));
+    check(|tasks|::scheduler_cancel(@mutable s, 2));
+    check(|tasks|::scheduler_reap(@mutable s, 2));
+    check(|tasks|::scheduler_admit(@mutable s, 2) in |tasks|::AdmitOutcome::Ok);
+    check(!|shares|::shares_eligible(@s.shares, 2));
+    check(|tasks|::scheduler_set_suspended(@mutable s, 2, true));
+    check(|tasks|::scheduler_account_cpu(@mutable s, 120000));
+    check(!|shares|::shares_eligible(@s.shares, 1));
+    check(|tasks|::scheduler_account_cpu(@mutable s, 120001));
+    check(|shares|::shares_eligible(@s.shares, 1));
+    check(!|shares|::shares_eligible(@s.shares, 2));
+    check(|tasks|::scheduler_set_suspended(@mutable s, 2, false));
+    check(|shares|::shares_eligible(@s.shares, 2));
+}
+
+public machine repeated_reclamation()
+    satisfies SchedulerPressure::run
+    crashes? Trap
+    terminates?
+{
+    mutable s: |tasks|::Scheduler = |tasks|::scheduler_new(1);
+    cycle(@mutable s, 0);
+
+    machine cycle(
+        s: @mutable |tasks|::Scheduler,
+        i: u64
+    )
+        crashes? Trap
+        terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        transition i < 256 {
+            true -> reuse(s, i),
+            false -> {}
+        }
+    }
+
+    machine reuse(
+        s: @mutable |tasks|::Scheduler,
+        i: u64
+    )
+        requires i < 256
+        crashes? Trap
+        terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        let stale: |tasks|::TaskId = |tasks|::TaskId { slot: 0, generation: i };
+        let live: |tasks|::TaskId = |tasks|::TaskId { slot: 0, generation: i + 1 };
+        check(|tasks|::scheduler_admit(s, 0) in |tasks|::AdmitOutcome::Ok);
+        check(!|tasks|::scheduler_is_alive(s, stale));
+        check(|tasks|::scheduler_is_alive(s, live));
+        check(|tasks|::scheduler_admit(s, 0) in |tasks|::AdmitOutcome::Err);
+        check(|tasks|::scheduler_cancel(s, 0));
+        check(|tasks|::scheduler_reap(s, 0));
+        check(!|tasks|::scheduler_reap(s, 0));
+        check(!|tasks|::scheduler_has_eligible_ready(s));
+        cycle(s, i + 1);
+    }
+}

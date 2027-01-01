@@ -45,8 +45,9 @@ machine clamp_u64(
     hi: u64
 ) -> u64
     reaches none
-    ensures result <= v && result <= hi {
-    match v <= hi {
+    ensures result <= v && result <= hi
+{
+    transition v <= hi {
         true -> v,
         false -> hi
     }
@@ -58,9 +59,10 @@ machine entry_dir_len(
 ) -> u64
     reaches none
     ensures result <= raw.length
-    terminates? {
+    terminates?
+{
     let sfx: @[u8] = "/main.omg";
-    transition raw.length > sfx.length {
+    let outcome: u64 = match raw.length > sfx.length {
         true -> {
             let cut: u64 = raw.length - sfx.length;
             match |bud|::slice_eq(@raw[cut..raw.length], sfx) {
@@ -69,12 +71,14 @@ machine entry_dir_len(
             }
         },
         false -> missing_path(out)
-    }
+    };
+    outcome
 
     machine missing_path(
         out: @mutable |output|::PlanOut
     ) -> u64
-        ensures result == 0 {
+        ensures result == 0
+    {
         out.err = |output|::PERR_ENTRY;
         0
     }
@@ -84,8 +88,9 @@ machine copy_str(
     src: @[u8],
     dst: @mutable StrVal
 ) -> bool8
-    reaches none {
-    transition src.length <= STR_CAP {
+    reaches none
+{
+    let outcome: bool8 = match src.length <= STR_CAP {
         true -> {
             copy_loop(src, dst, 0);
             dst.len = src.length;
@@ -93,7 +98,8 @@ machine copy_str(
             true
         },
         false -> false
-    }
+    };
+    outcome
 
     machine copy_loop(
         src: @[u8],
@@ -101,7 +107,8 @@ machine copy_str(
         i: u64
     )
         requires src.length <= STR_CAP && i <= src.length
-        terminates by src.length - i {
+        terminates by src.length - i
+    {
         transition i < src.length {
             true -> step_c(src, dst, i),
             false -> {}
@@ -114,7 +121,8 @@ machine copy_str(
         i: u64
     )
         requires src.length <= STR_CAP && i < src.length
-        terminates by src.length - i {
+        terminates by src.length - i
+    {
         dst.bytes[i] = src[i];
         copy_loop(src, dst, i + 1)
     }
@@ -123,7 +131,8 @@ machine copy_str(
 machine sv_slice<'a>(
     sv: @'a StrVal
 ) -> @'a [u8]
-    reaches none {
+    reaches none
+{
     @sv.bytes[0..clamp_u64(sv.len, STR_CAP)]
 }
 
@@ -134,19 +143,21 @@ machine parse_bool_val(
     reaches none
     requires pos <= s.length
     ensures result.next <= s.length
-    terminates? {
+    terminates?
+{
     let p: u64 = |bud|::skip_ws(s, pos);
     let tr: |bud|::PosRes = |bud|::starts_lit(s, p, "true");
-    transition tr.ok {
+    let outcome: |bud|::IntRes = match tr.ok {
         true -> |bud|::IntRes { ok: true, val: 1, next: clamp_u64(tr.next, s.length) },
         false -> {
             let fr: |bud|::PosRes = |bud|::starts_lit(s, p, "false");
-            transition fr.ok {
+            match fr.ok {
                 true -> |bud|::IntRes { ok: true, val: 0, next: clamp_u64(fr.next, s.length) },
                 false -> |bud|::IntRes { ok: false, val: 0, next: clamp_u64(p, s.length) }
             }
         }
-    }
+    };
+    outcome
 }
 
 machine parse_obj_fields(
@@ -156,10 +167,15 @@ machine parse_obj_fields(
 )
     reaches none
     requires pos <= s.length
-    terminates? {
+    terminates?
+{
     let p: u64 = |bud|::skip_ws(s, pos);
+    let next_token: u64 = match p < s.length {
+        true -> |bud|::skip_ws(s, p + 1),
+        false -> s.length
+    };
     transition p < s.length && s[p] == 123 {
-        true -> start(s, |bud|::skip_ws(s, p + 1), dst),
+        true -> start(s, next_token, dst),
         false -> fail(dst, p)
     }
 
@@ -185,7 +201,8 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> chk_empty(s, p, dst),
             false -> fail(dst, p)
@@ -198,7 +215,8 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] == 125 {
             true -> ok_end(dst, p + 1),
             false -> read_field(s, p, dst)
@@ -211,10 +229,12 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        let next_token: u64 = |bud|::skip_ws(s, kr.next);
         transition kr.ok {
-            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), dst),
+            true -> chk_colon(s, kr.start, kr.end, next_token, dst),
             false -> fail(dst, kr.next)
         }
     }
@@ -227,7 +247,8 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires ks <= ke && ke <= s.length && cp <= s.length
-        terminates? {
+        terminates?
+    {
         transition cp < s.length && s[cp] == 58 {
             true -> read_val(s, ks, ke, cp + 1, dst),
             false -> fail(dst, cp)
@@ -242,18 +263,27 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires ks <= ke && ke <= s.length && p <= s.length
-        terminates? {
+        terminates?
+    {
         let k: @[u8] = @s[ks..ke];
         let vp: u64 = |bud|::skip_ws(s, p);
+        let key_entry: bool8 = |bud|::slice_eq(k, "entry");
+        let key_display_title: bool8 = |bud|::slice_eq(k, "display_title");
+        let key_path: bool8 = |bud|::slice_eq(k, "path");
+        let key_copy: bool8 = |bud|::slice_eq(k, "copy");
+        let key_inside: bool8 = |bud|::slice_eq(k, "inside");
+        let key_folder: bool8 = |bud|::slice_eq(k, "folder");
+        let key_matrix_config: bool8 = |bud|::slice_eq(k, "matrix_config");
+        let key_disk: bool8 = |bud|::slice_eq(k, "disk");
         transition {
-            |bud|::slice_eq(k, "entry") -> read_str_into(s, vp, dst, 0),
-            |bud|::slice_eq(k, "display_title") -> read_opt_str_into(s, vp, dst, 1),
-            |bud|::slice_eq(k, "path") -> read_str_into(s, vp, dst, 2),
-            |bud|::slice_eq(k, "copy") -> read_opt_str_into(s, vp, dst, 3),
-            |bud|::slice_eq(k, "inside") -> read_inside(s, vp, dst),
-            |bud|::slice_eq(k, "folder") -> read_flag(s, vp, dst, 0),
-            |bud|::slice_eq(k, "matrix_config") -> read_flag(s, vp, dst, 1),
-            |bud|::slice_eq(k, "disk") -> read_flag(s, vp, dst, 2),
+            key_entry -> read_str_into(s, vp, dst, 0),
+            key_display_title -> read_opt_str_into(s, vp, dst, 1),
+            key_path -> read_str_into(s, vp, dst, 2),
+            key_copy -> read_opt_str_into(s, vp, dst, 3),
+            key_inside -> read_inside(s, vp, dst),
+            key_folder -> read_flag(s, vp, dst, 0),
+            key_matrix_config -> read_flag(s, vp, dst, 1),
+            key_disk -> read_flag(s, vp, dst, 2),
             _ -> skip_val(s, vp, dst)
         }
     }
@@ -264,10 +294,12 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires vp <= s.length
-        terminates? {
+        terminates?
+    {
         let sr: |bud|::PosRes = |bud|::skip_json_value(s, vp);
+        let next_token: u64 = |bud|::skip_ws(s, sr.next);
         transition sr.ok {
-            true -> after_val(s, |bud|::skip_ws(s, sr.next), dst),
+            true -> after_val(s, next_token, dst),
             false -> fail(dst, sr.next)
         }
     }
@@ -279,7 +311,8 @@ machine parse_obj_fields(
         which: u64
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
         transition sr.ok {
             true -> copy_and_next(s, sr.start, sr.end, sr.next, dst, which),
@@ -296,15 +329,17 @@ machine parse_obj_fields(
         which: u64
     )
         requires st <= en && en <= s.length && nxt <= s.length
-        terminates? {
+        terminates?
+    {
         let ok_c: bool8 = match which {
             0 -> copy_str(@s[st..en], @mutable dst.entry),
             1 -> copy_str(@s[st..en], @mutable dst.title),
             2 -> copy_str(@s[st..en], @mutable dst.path),
             _ -> copy_str(@s[st..en], @mutable dst.copy_origin)
         };
+        let next_token: u64 = |bud|::skip_ws(s, nxt);
         transition ok_c {
-            true -> after_val(s, |bud|::skip_ws(s, nxt), dst),
+            true -> after_val(s, next_token, dst),
             false -> fail(dst, nxt)
         }
     }
@@ -316,10 +351,12 @@ machine parse_obj_fields(
         which: u64
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let nr: |bud|::PosRes = |bud|::starts_lit(s, p, "null");
+        let next_token: u64 = |bud|::skip_ws(s, nr.next);
         transition nr.ok {
-            true -> after_val(s, |bud|::skip_ws(s, nr.next), dst),
+            true -> after_val(s, next_token, dst),
             false -> read_str_into(s, p, dst, which)
         }
     }
@@ -330,10 +367,12 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let nr: |bud|::PosRes = |bud|::starts_lit(s, p, "null");
+        let next_token: u64 = |bud|::skip_ws(s, nr.next);
         transition nr.ok {
-            true -> after_val(s, |bud|::skip_ws(s, nr.next), dst),
+            true -> after_val(s, next_token, dst),
             false -> parse_inside_int(s, p, dst)
         }
     }
@@ -344,7 +383,8 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_U64);
         transition ir.ok {
             true -> store_inside(s, ir.val, ir.next, dst),
@@ -359,7 +399,8 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires nxt <= s.length
-        terminates? {
+        terminates?
+    {
         dst.has_inside = true;
         dst.inside = v;
         after_val(s, |bud|::skip_ws(s, nxt), dst)
@@ -372,7 +413,8 @@ machine parse_obj_fields(
         which: u64
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let br: |bud|::IntRes = parse_bool_val(s, p);
         transition br.ok {
             true -> store_flag(s, br.val != 0, br.next, dst, which),
@@ -388,7 +430,8 @@ machine parse_obj_fields(
         which: u64
     )
         requires nxt <= s.length
-        terminates? {
+        terminates?
+    {
         match which {
             0 -> {
                 dst.is_folder = v;
@@ -409,7 +452,8 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> step_after(s, p, dst),
             false -> fail(dst, p)
@@ -422,9 +466,11 @@ machine parse_obj_fields(
         dst: @mutable ObjFields
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
+        let next_token: u64 = |bud|::skip_ws(s, p + 1);
         transition s[p] {
-            44 -> read_field(s, |bud|::skip_ws(s, p + 1), dst),
+            44 -> read_field(s, next_token, dst),
             125 -> ok_end(dst, p + 1),
             _ -> fail(dst, p)
         }
@@ -439,9 +485,10 @@ machine emit_simple_entry(
     raw_entry: @[u8]
 ) -> bool8
     reaches none
-    terminates? {
+    terminates?
+{
     let dlen: u64 = entry_dir_len(raw_entry, out);
-    transition dlen > 0 {
+    let outcome: bool8 = match dlen > 0 {
         true -> {
             |output|::pout_slice(out, tag);
             |output|::pout_byte(out, 9);
@@ -457,7 +504,8 @@ machine emit_simple_entry(
             !out.overflow
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine emit_one_simple(
@@ -471,7 +519,8 @@ machine emit_one_simple(
 ) -> |bud|::PosRes
     reaches none
     requires p <= s.length
-    terminates? {
+    terminates?
+{
     mutable f: ObjFields;
     parse_obj_fields(s, p, @mutable f);
     match f.ok && f.is_disk && |bud|::slice_eq(tag, "launch") {
@@ -492,7 +541,8 @@ machine emit_one_prog(
 ) -> |bud|::PosRes
     reaches none
     requires p <= s.length
-    terminates? {
+    terminates?
+{
     mutable f: ObjFields;
     parse_obj_fields(s, p, @mutable f);
     let parent_ok: bool8 = !f.has_inside || f.inside < idx;
@@ -548,7 +598,8 @@ machine emit_one_realm(
 ) -> |bud|::PosRes
     reaches none
     requires p <= s.length
-    terminates? {
+    terminates?
+{
     mutable f: ObjFields;
     parse_obj_fields(s, p, @mutable f);
     let is_dir: bool8 = f.is_folder || f.is_matrix_config || f.copy_origin.present;
@@ -610,9 +661,14 @@ machine walk_simple_arr(
 ) -> |bud|::PosRes
     reaches none
     requires p <= s.length
-    terminates? {
+    terminates?
+{
+    let next_token: u64 = match p < s.length {
+        true -> |bud|::skip_ws(s, p + 1),
+        false -> s.length
+    };
     transition p < s.length && s[p] == 91 {
-        true -> arr_start(s, |bud|::skip_ws(s, p + 1), tag, out, meta),
+        true -> arr_start(s, next_token, tag, out, meta),
         false -> |bud|::PosRes { ok: false, next: p }
     }
 
@@ -624,7 +680,8 @@ machine walk_simple_arr(
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> chk_end(s, p, tag, out, meta),
             false -> |bud|::PosRes { ok: false, next: p }
@@ -639,7 +696,8 @@ machine walk_simple_arr(
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] == 93 {
             true -> |bud|::PosRes { ok: true, next: p + 1 },
             false -> arr_elem(s, p, 0, tag, out, meta)
@@ -655,10 +713,12 @@ machine walk_simple_arr(
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let r: |bud|::PosRes = emit_one_simple(s, p, tag, true, idx, out, meta);
+        let next_token: u64 = |bud|::skip_ws(s, clamp_u64(r.next, s.length));
         transition r.ok {
-            true -> arr_next(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), idx, tag, out, meta),
+            true -> arr_next(s, next_token, idx, tag, out, meta),
             false -> |bud|::PosRes { ok: false, next: r.next }
         }
     }
@@ -672,7 +732,8 @@ machine walk_simple_arr(
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> step_next(s, p, idx, tag, out, meta),
             false -> |bud|::PosRes { ok: false, next: p }
@@ -688,7 +749,8 @@ machine walk_simple_arr(
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] {
             44 -> more(s, p + 1, idx, tag, out, meta),
             93 -> |bud|::PosRes { ok: true, next: p + 1 },
@@ -705,9 +767,11 @@ machine walk_simple_arr(
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
+        let next_token: u64 = |bud|::skip_ws(s, p);
         transition idx < MAX_U64 {
-            true -> arr_elem(s, |bud|::skip_ws(s, p), idx + 1, tag, out, meta),
+            true -> arr_elem(s, next_token, idx + 1, tag, out, meta),
             false -> |bud|::PosRes { ok: false, next: p }
         }
     }
@@ -721,9 +785,14 @@ machine walk_prog_or_realm_arr(
 ) -> |bud|::PosRes
     reaches none
     requires p <= s.length
-    terminates? {
+    terminates?
+{
+    let next_token: u64 = match p < s.length {
+        true -> |bud|::skip_ws(s, p + 1),
+        false -> s.length
+    };
     transition p < s.length && s[p] == 91 {
-        true -> arr_start(s, |bud|::skip_ws(s, p + 1), is_realm, out),
+        true -> arr_start(s, next_token, is_realm, out),
         false -> |bud|::PosRes { ok: false, next: p }
     }
 
@@ -734,7 +803,8 @@ machine walk_prog_or_realm_arr(
         out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> chk_end(s, p, is_realm, out),
             false -> |bud|::PosRes { ok: false, next: p }
@@ -748,7 +818,8 @@ machine walk_prog_or_realm_arr(
         out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] == 93 {
             true -> |bud|::PosRes { ok: true, next: p + 1 },
             false -> arr_elem(s, p, 0, is_realm, out)
@@ -763,13 +834,15 @@ machine walk_prog_or_realm_arr(
         out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let r: |bud|::PosRes = match is_realm {
             true -> emit_one_realm(s, p, idx, out),
             false -> emit_one_prog(s, p, idx, out)
         };
+        let next_token: u64 = |bud|::skip_ws(s, clamp_u64(r.next, s.length));
         transition r.ok {
-            true -> arr_next(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), idx, is_realm, out),
+            true -> arr_next(s, next_token, idx, is_realm, out),
             false -> |bud|::PosRes { ok: false, next: r.next }
         }
     }
@@ -782,7 +855,8 @@ machine walk_prog_or_realm_arr(
         out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> step_next(s, p, idx, is_realm, out),
             false -> |bud|::PosRes { ok: false, next: p }
@@ -797,7 +871,8 @@ machine walk_prog_or_realm_arr(
         out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] {
             44 -> more(s, p + 1, idx, is_realm, out),
             93 -> |bud|::PosRes { ok: true, next: p + 1 },
@@ -813,9 +888,11 @@ machine walk_prog_or_realm_arr(
         out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
+        let next_token: u64 = |bud|::skip_ws(s, p);
         transition idx < MAX_U64 {
-            true -> arr_elem(s, |bud|::skip_ws(s, p), idx + 1, is_realm, out),
+            true -> arr_elem(s, next_token, idx + 1, is_realm, out),
             false -> |bud|::PosRes { ok: false, next: p }
         }
     }
@@ -826,7 +903,8 @@ public machine plan_entries(
     out: @mutable |output|::PlanOut
 )
     reaches none
-    terminates? {
+    terminates?
+{
     out.len = 0;
     out.err = |output|::PERR_OK;
     out.overflow = false;
@@ -837,7 +915,7 @@ public machine plan_entries(
     };
     mutable meta: MetaState;
     parse_startup(s, base, out, @mutable meta);
-    transition out.err == |output|::PERR_OK {
+    match out.err == |output|::PERR_OK {
         true -> {
             |output|::pout_slice(out, "meta\t");
             |output|::pout_byte(
@@ -861,10 +939,10 @@ public machine plan_entries(
                     out.err = |output|::PERR_OVERFLOW;
                 },
                 false -> {}
-            }
+            };
         },
         false -> {}
-    }
+    };
 
     machine set_err(
         out: @mutable |output|::PlanOut
@@ -884,10 +962,15 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires pos <= s.length
-        terminates? {
+        terminates?
+    {
         let p: u64 = |bud|::skip_ws(s, pos);
+        let next_token: u64 = match p < s.length {
+            true -> |bud|::skip_ws(s, p + 1),
+            false -> s.length
+        };
         transition p < s.length && s[p] == 123 {
-            true -> start_f(s, |bud|::skip_ws(s, p + 1), out, meta),
+            true -> start_f(s, next_token, out, meta),
             false -> set_err(out)
         }
     }
@@ -899,7 +982,8 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> chk_empty(s, p, out, meta),
             false -> set_err(out)
@@ -913,7 +997,8 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
         transition s[p] == 125 {
             true -> {},
             false -> read_f(s, p, out, meta)
@@ -927,10 +1012,12 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        let next_token: u64 = |bud|::skip_ws(s, kr.next);
         transition kr.ok {
-            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), out, meta),
+            true -> chk_colon(s, kr.start, kr.end, next_token, out, meta),
             false -> set_err(out)
         }
     }
@@ -944,7 +1031,8 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires ks <= ke && ke <= s.length && cp <= s.length
-        terminates? {
+        terminates?
+    {
         transition cp < s.length && s[cp] == 58 {
             true -> read_val(s, ks, ke, cp + 1, out, meta),
             false -> set_err(out)
@@ -960,17 +1048,25 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires ks <= ke && ke <= s.length && p <= s.length
-        terminates? {
+        terminates?
+    {
         let k: @[u8] = @s[ks..ke];
         let vp: u64 = |bud|::skip_ws(s, p);
+        let key_initial: bool8 = |bud|::slice_eq(k, "initial");
+        let key_launch: bool8 = |bud|::slice_eq(k, "launch");
+        let key_executables: bool8 = |bud|::slice_eq(k, "executables");
+        let key_launches: bool8 = |bud|::slice_eq(k, "launches");
+        let key_programs: bool8 = |bud|::slice_eq(k, "programs");
+        let key_realm_programs: bool8 = |bud|::slice_eq(k, "realm_programs");
+        let key_stock_desktop: bool8 = |bud|::slice_eq(k, "stock_desktop");
         transition {
-            |bud|::slice_eq(k, "initial") -> do_single(s, vp, out, meta, "init", false),
-            |bud|::slice_eq(k, "launch") -> do_single(s, vp, out, meta, "launch", true),
-            |bud|::slice_eq(k, "executables") -> do_simple_arr(s, vp, out, meta, "exec"),
-            |bud|::slice_eq(k, "launches") -> do_simple_arr(s, vp, out, meta, "launch"),
-            |bud|::slice_eq(k, "programs") -> do_pr_arr(s, vp, out, meta, false),
-            |bud|::slice_eq(k, "realm_programs") -> do_pr_arr(s, vp, out, meta, true),
-            |bud|::slice_eq(k, "stock_desktop") -> do_stock_desktop(s, vp, out, meta),
+            key_initial -> do_single(s, vp, out, meta, "init", false),
+            key_launch -> do_single(s, vp, out, meta, "launch", true),
+            key_executables -> do_simple_arr(s, vp, out, meta, "exec"),
+            key_launches -> do_simple_arr(s, vp, out, meta, "launch"),
+            key_programs -> do_pr_arr(s, vp, out, meta, false),
+            key_realm_programs -> do_pr_arr(s, vp, out, meta, true),
+            key_stock_desktop -> do_stock_desktop(s, vp, out, meta),
             _ -> do_skip(s, vp, out, meta)
         }
     }
@@ -982,10 +1078,12 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires vp <= s.length
-        terminates? {
+        terminates?
+    {
         let sr: |bud|::PosRes = |bud|::skip_json_value(s, vp);
+        let next_token: u64 = |bud|::skip_ws(s, sr.next);
         transition sr.ok {
-            true -> after_f(s, |bud|::skip_ws(s, sr.next), out, meta),
+            true -> after_f(s, next_token, out, meta),
             false -> set_err(out)
         }
     }
@@ -999,10 +1097,12 @@ public machine plan_entries(
         has_idx: bool8
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let r: |bud|::PosRes = emit_one_simple(s, p, tag, has_idx, 0, out, meta);
+        let next_token: u64 = |bud|::skip_ws(s, clamp_u64(r.next, s.length));
         transition r.ok {
-            true -> after_f(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), out, meta),
+            true -> after_f(s, next_token, out, meta),
             false -> set_err(out)
         }
     }
@@ -1015,10 +1115,12 @@ public machine plan_entries(
         tag: @[u8]
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let r: |bud|::PosRes = walk_simple_arr(s, p, tag, out, meta);
+        let next_token: u64 = |bud|::skip_ws(s, clamp_u64(r.next, s.length));
         transition r.ok {
-            true -> after_f(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), out, meta),
+            true -> after_f(s, next_token, out, meta),
             false -> set_err(out)
         }
     }
@@ -1031,10 +1133,12 @@ public machine plan_entries(
         is_realm: bool8
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let r: |bud|::PosRes = walk_prog_or_realm_arr(s, p, is_realm, out);
+        let next_token: u64 = |bud|::skip_ws(s, clamp_u64(r.next, s.length));
         transition r.ok {
-            true -> after_f(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), out, meta),
+            true -> after_f(s, next_token, out, meta),
             false -> set_err(out)
         }
     }
@@ -1046,7 +1150,8 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         let br: |bud|::IntRes = parse_bool_val(s, p);
         transition br.ok {
             true -> store_stock_desktop(s, br.val != 0, br.next, out, meta),
@@ -1062,7 +1167,8 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires nxt <= s.length
-        terminates? {
+        terminates?
+    {
         meta.stock_desktop = v;
         after_f(s, |bud|::skip_ws(s, nxt), out, meta)
     }
@@ -1074,7 +1180,8 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires p <= s.length
-        terminates? {
+        terminates?
+    {
         transition p < s.length {
             true -> step_after_f(s, p, out, meta),
             false -> set_err(out)
@@ -1088,9 +1195,11 @@ public machine plan_entries(
         meta: @mutable MetaState
     )
         requires p < s.length
-        terminates? {
+        terminates?
+    {
+        let next_token: u64 = |bud|::skip_ws(s, p + 1);
         transition s[p] {
-            44 -> read_f(s, |bud|::skip_ws(s, p + 1), out, meta),
+            44 -> read_f(s, next_token, out, meta),
             125 -> {},
             _ -> set_err(out)
         }
@@ -1100,7 +1209,8 @@ public machine plan_entries(
 public machine entries_self_test(
 ) -> bool8
     reaches none
-    terminates? {
+    terminates?
+{
     mutable out: |output|::PlanOut;
     let sample: @[u8] = "{\"startup\":{\"stock_desktop\":true,\"initial\":{\"entry\":\"distribution/matrix/boot/native/main.omg\"},\"executables\":[{\"entry\":\"distribution/desktop/recovery/native/main.omg\"}],\"launches\":[{\"entry\":\"platform/services/display/native/main.omg\"},{\"entry\":\"platform/services/storage/native/main.omg\",\"disk\":true}],\"programs\":[{\"folder\":true},{\"entry\":\"distribution/applications/notes/native/main.omg\",\"inside\":0,\"display_title\":\"NOTES\"}],\"realm_programs\":[{\"path\":\"Apps\",\"folder\":true},{\"path\":\"Apps/Notes\",\"entry\":\"distribution/applications/notes/native/main.omg\",\"display_title\":\"NOTES\"},{\"path\":\"Apps/Matrix\",\"matrix_config\":true},{\"path\":\"Nested\",\"copy\":\"Apps\"}]}}";
     plan_entries(sample, @mutable out);

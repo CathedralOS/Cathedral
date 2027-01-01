@@ -26,6 +26,36 @@ machine require(
     }
 }
 
+machine same_peers_distinct_grants()
+    satisfies DeliveryTests::run
+{
+    mutable b: |service|::Broker;
+    let cap: |channel|::Budget = |channel|::Budget { flows: 2, queued_bytes: 16, bytes_per_second: 16 };
+    let reach: u64 = |grants|::issue(@mutable b.grants, 2, 1, 3, |channel|::REACH, cap);
+    let serve: u64 = |grants|::issue(@mutable b.grants, 3, 1, 3, |channel|::SERVE, cap);
+    let other: u64 = |grants|::issue(@mutable b.grants, 2, 1, 3, |channel|::REACH, cap);
+    let peer: u64 = |grants|::issue(@mutable b.grants, 3, 1, 3, |channel|::SERVE, cap);
+    let h: u64 = |service|::connect(@mutable b, 2, reach, 3, serve);
+    mutable link: |binding|::Binding = |binding|::Binding { caller: 2, reach: other, listener: 3, serve: serve, flow: h };
+    require(h != 0 && !|binding|::active(@b, @link));
+    let close: [u64; 8] = |control|::request(|control|::CLOSE, h);
+    let denied: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @close);
+    require(|control|::decode(@denied, |control|::CLOSE, h) in |control|::Result::Denied);
+    link.reach = reach;
+    link.serve = peer;
+    require(!|binding|::active(@b, @link));
+    let open: [u64; 8] = |control|::request(|control|::OPEN, 0);
+    let duplicate: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @open);
+    require(|control|::decode(@duplicate, |control|::OPEN, 0) in |control|::Result::Denied && link.flow == h);
+    link.serve = serve;
+    require(|binding|::active(@b, @link));
+    require(|service|::revoke(@mutable b, 2, other, other));
+    require(|binding|::active(@b, @link));
+    require(|service|::revoke(@mutable b, 3, serve, serve));
+    require(!|binding|::active(@b, @link));
+    require(b.grants.slots[reach % 16].open == 0);
+}
+
 // A shared ancestor sees one copy of a page even when it authorizes both
 // endpoints. Releasing queue space does not refund the rate limit.
 machine charge_one_complete_page()
