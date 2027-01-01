@@ -6,6 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Host tool rebuilds
+
+The [native tool registry](tools/boot/harness/projects/tools.omg) uses
+[shared build records](tools/boot/harness/projects/build_record.omg). With
+Omega 7596166, the packager self-test and changed-file format check passed.
+In a fresh scratch copy, a second elf-trim build preserved its timestamp,
+appending bytes forced a rebuild, substituting a failing compiler failed,
+and invalid syntax in the imported kernel executable contract reached the
+compiler. Missing record producers cause uncached builds. Removed the retired
+Python and Cargo UI commands and obsolete Rust checkout setup. The installed
+desktop still needs a build with the current compiler.
+
 ### Files and storage on the installed desktop
 
 [Files](wiki/architecture/distribution/workspace.md#files-and-named-documents-in-the-installed-matrix)

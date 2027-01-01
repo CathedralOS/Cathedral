@@ -3,12 +3,11 @@
 Start here when taking over work. These are implementation queues, not the
 specification or a claim that every design ambition is implemented.
 
-**Milestone C complete: 100% pure-Omega Cathedral OS.** Every layer of the
-bootable OS — the UEFI x86-64 93-syscall multi-task kernel, platform services
-(display, input, CoW database storage), drivers, libraries, stock and
-independent Matrices, desktop shell, installed applications, and fault/observation
-probes — now builds and runs in pure Omega under `source/`. The former Rust
-reference workspace (`source-rs/`) has been retired. Keep F5 usable throughout.
+The kernel, platform, distribution and host tools live in Omega. The Rust
+reference workspace has been retired. Use the [current verification
+record](TASKS_RUST.md#current-omega-migration) to see which workloads have
+run with the active compiler. Check a kernel boot and an installed desktop
+separately when changing the toolchain.
 
 | Work | Start here | Source |
 | --- | --- | --- |

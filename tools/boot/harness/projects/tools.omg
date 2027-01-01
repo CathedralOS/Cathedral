@@ -8,6 +8,7 @@ use {system}/filesystem/filesystem.omg as fs;
 use {system}/filesystem/filesystem_host.omg as paths;
 use util.omg as u;
 use projects/resolver.omg;
+use projects/build_record.omg as record;
 
 // Only the self-test sweep cares about order. Keep build-only projects last.
 const SELF_TEST_TOOL_COUNT: u64 = 25;
@@ -209,93 +210,49 @@ public machine ensure_tool(
         terminates?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
-        // Compute expected digest via `omega-kernel --digest-tree` if `omega-kernel` binary already exists.
-        mutable ok_bin_path: |u|::PathBuf;
-        let has_ok_p: bool8 = |u|::p_join4(repo, "build/host", "omega-kernel", product_name("omega-kernel"), @mutable ok_bin_path) && executable_suffix(
-            @mutable ok_bin_path,
-            target
-        );
-        let ok_exists: bool8 = has_ok_p && (blocks? |u|::is_regular_file(|u|::pslice(@ok_bin_path)));
+        mutable builder: |u|::PathBuf;
+        mutable packager: |u|::PathBuf;
+        mutable catalog: |u|::PathBuf;
+        mutable inputs: |u|::PathBuf;
         mutable expected: |u|::PathBuf;
-        expected.len = 0;
-        // The Windows peer links CINE and platform sources outside its own tree.
-        // Let Omega check all of its dependencies on every paired run.
-        let got_digest: bool8 = match ok_exists && !|u|::bytes_eq(name, "network-lab") {
-            true -> blocks? tool_digest(|u|::pslice(@ok_bin_path), repo, pkg_dir, target, name, @mutable expected),
-            false -> false
-        };
-        let bin_exists: bool8 = blocks? |u|::is_regular_file(bin_path);
         mutable saved: |u|::PathBuf;
-        let cache_hit: bool8 = match bin_exists && got_digest {
-            true ->
-                match blocks? |u|::read_file_small(stamp_path, @mutable saved) {
-                    true -> {
-                        let s_raw: @[u8] = |u|::pslice(@saved);
-                        |u|::bytes_eq(@s_raw[0..|u|::trim_right(s_raw)], |u|::pslice(@expected))
-                    },
-                    false -> false
-                },
-            false -> false
-        };
+        inputs.len = 0;
+        let prefix: @[u8] = "OMEGA_LIBRARY_ROOT=";
+        let library: @[u8] = @lib_env[|u|::clamp_u64(prefix.length, lib_env.length)..lib_env.length];
+        // Bootstrap without a stamp until both record producers exist.
+        // External peer sources are outside the local dependency walk.
+        let got_digest: bool8 = !|u|::bytes_eq(name, "network-lab") && library.length > 0 && |u|::p_join4(
+            repo,
+            "build/host",
+            "omega-kernel",
+            product_name("omega-kernel"),
+            @mutable builder
+        ) && executable_suffix(@mutable builder, target) && |u|::p_join4(
+            repo,
+            "build/host",
+            "omega-component-packager",
+            product_name("omega-component-packager"),
+            @mutable packager
+        ) && executable_suffix(@mutable packager, target) && |u|::p_join(library, "packages.tsv", @mutable catalog) && (blocks? |u|::is_regular_file(|u|::pslice(@builder)))
+            && (blocks? |u|::is_regular_file(|u|::pslice(@packager))) && (blocks? |record|::fingerprint(
+            repo,
+            compiler,
+            |u|::pslice(@builder),
+            library,
+            |u|::pslice(@packager),
+            repo,
+            pkg_dir,
+            |u|::pslice(@catalog),
+            @mutable inputs
+        )) && |u|::p_append(@mutable inputs, target);
+        let cache_hit: bool8 = got_digest && (blocks? |u|::is_regular_file(bin_path)) && (blocks? |u|::read_file_small(stamp_path, @mutable saved))
+            && (blocks? |record|::artifact(repo, |u|::pslice(@builder), bin_path, @inputs, @mutable expected)) && |u|::bytes_eq(
+            |u|::pslice(@saved),
+            |u|::pslice(@expected)
+        );
         let outcome: bool8 = match cache_hit {
             true -> true,
-            false ->
-                blocks? do_build(repo, compiler, target, name, pkg_dir, build_omg, out_dir, bin_path, stamp_path, lib_env, got_digest, |u|::pslice(@expected))
-        };
-        outcome
-    }
-
-    // The trimmer and user linker also compile the shared display record
-    // writer and the same presentation policy used by the app catalogue.
-    machine tool_digest(
-        ok_exe: @[u8],
-        repo: @[u8],
-        pkg_dir: @[u8],
-        target: @[u8],
-        name: @[u8],
-        out: @mutable |u|::PathBuf
-    ) -> bool8
-        blocks?
-        terminates?
-        reaches |launch_auth|::ProgramLaunch
-    {
-        let own: bool8 = |u|::p_set(out, target) && (blocks? append_digest(ok_exe, repo, pkg_dir, out));
-        let outcome: bool8 = match own && (|u|::bytes_eq(name, "elf-trim") || |u|::bytes_eq(name, "omega-user-linker")) {
-            true -> {
-                mutable writer: |u|::PathBuf;
-                mutable policy: |u|::PathBuf;
-                |u|::p_join(repo, "tools/packaging/presentation", @mutable writer) && |u|::p_join(
-                    repo,
-                    "source/distribution/applications/chooser/policy",
-                    @mutable policy
-                ) && (blocks? append_digest(ok_exe, repo, |u|::pslice(@writer), out)) && (blocks? append_digest(ok_exe, repo, |u|::pslice(@policy), out))
-            },
-            false -> own
-        };
-        outcome
-    }
-
-    machine append_digest<'a>(
-        ok_exe: @[u8],
-        repo: @'a [u8],
-        pkg_dir: @'a [u8],
-        out: @mutable |u|::PathBuf
-    ) -> bool8
-        blocks?
-        terminates?
-        reaches |launch_auth|::ProgramLaunch
-    {
-        let env: [@'a [u8]; 0] = [];
-        let av: [@'a [u8]; 3] = ["--digest-tree", repo, pkg_dir];
-        mutable cap: |u|::OutBuf;
-        let rc: i32 = blocks? |u|::spawn_capture(ok_exe, @av[..], repo, @env[..], @mutable cap);
-        let outcome: bool8 = match rc == 0 {
-            true -> {
-                let raw: @[u8] = |u|::oslice(@cap);
-                let trimmed: @[u8] = @raw[0..|u|::trim_right(raw)];
-                trimmed.length == 64 && |u|::p_append(out, ":") && |u|::p_append(out, trimmed)
-            },
-            false -> false
+            false -> blocks? do_build(repo, compiler, target, |u|::pslice(@builder), build_omg, out_dir, bin_path, stamp_path, lib_env, got_digest, @inputs)
         };
         outcome
     }
@@ -304,21 +261,20 @@ public machine ensure_tool(
         repo: @[u8],
         compiler: @[u8],
         target: @'a [u8],
-        name: @[u8],
-        pkg_dir: @[u8],
+        builder: @[u8],
         build_omg: @'a [u8],
         out_dir: @'a [u8],
         bin_path: @[u8],
         stamp_path: @[u8],
         lib_env: @'a [u8],
         have_digest: bool8,
-        digest_val: @[u8]
+        inputs: @|u|::PathBuf
     ) -> bool8
         blocks?
         terminates?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
-        let outcome: bool8 = match blocks? |u|::ensure_dir(out_dir) {
+        let outcome: bool8 = match (blocks? |u|::ensure_dir(out_dir)) && (blocks? |u|::remove_file_if_exists(stamp_path)) {
             true -> {
                 mutable cache: |u|::PathBuf;
                 mutable path: [u8; 8192];
@@ -334,21 +290,11 @@ public machine ensure_tool(
                 let ok_built: bool8 = rc == 0 && (blocks? |u|::is_regular_file(bin_path));
                 match ok_built {
                     true -> {
-                        // Record digest stamp if available (or recompute via newly-built omega-kernel).
-                        mutable d2: |u|::PathBuf;
-                        let wrote: bool8 = match have_digest {
-                            true -> blocks? |u|::write_file(stamp_path, digest_val),
-                            false ->
-                                match |u|::bytes_eq(name, "omega-kernel") {
-                                    true ->
-                                        match blocks? tool_digest(bin_path, repo, pkg_dir, target, name, @mutable d2) {
-                                            true -> blocks? |u|::write_file(stamp_path, |u|::pslice(@d2)),
-                                            false -> true
-                                        },
-                                    false -> true
-                                }
-                        };
-                        wrote || true
+                        mutable completed: |u|::PathBuf;
+                        match have_digest && (blocks? |record|::artifact(repo, builder, bin_path, inputs, @mutable completed)) {
+                            true -> blocks? |u|::write_file(stamp_path, |u|::pslice(@completed)),
+                            false -> true
+                        }
                     },
                     false -> false
                 }
