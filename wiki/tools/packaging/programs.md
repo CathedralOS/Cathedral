@@ -124,7 +124,10 @@ Keep `SelectedPackedVectorPromotion` and `AutoVectorize` disabled as well
 on Omega 7596166. That compiler can still emit VEX instructions with
 AVX disabled in the target feature policy
 ([Omega #30938](https://github.com/CathedralOS/Omega/issues/30938)).
-Check generated code and run a user workload after compiler changes.
+Upstream fixes for [vector promotion](https://github.com/CathedralOS/Omega/pull/31024)
+and [scalar floating point](https://github.com/CathedralOS/Omega/pull/31054)
+postdate this pin. Before removing the exclusions on a new compiler,
+check generated code across the installed image and run a user workload.
 The kernel-only smoke test uses its own Ring-3 probe.
 
 ### Receipt and load limits

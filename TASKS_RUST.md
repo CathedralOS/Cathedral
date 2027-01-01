@@ -6,6 +6,70 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Verified roadmap checkpoints
+
+Use [the pinned toolchain](wiki/tools/boot/harness.md#omega-toolchain) for
+these results. The Rust compiler and library both come from Omega
+`759616677ecea7dd245f66ebfa406ae6cf7ba023`. The interrupt implementation
+in [#30190](https://github.com/CathedralOS/Omega/pull/30190) is still a
+draft with merge conflicts. These kernel and installed workloads have
+not been qualified on Omega main. Earlier failures below are historical
+where a later entry records the repair and rerun.
+
+| Area | Landed changes and regression checks |
+| --- | --- |
+| [Structure](#qemu-command-and-suite-dispatch) and [names](#storage-write-path-naming) | Omega tool dispatch, shared hosted resolver and storage operations named by role. All 45 runner comparisons passed. No tracked Rust, Python, shell or PowerShell scripts remain. |
+| [Build](#component-receipts-and-image-admission) and [kernel](#omega-interrupt-work-state-on-linux-x86-64) | All 36 kernel migrations accounted for. Wrapper receipts and ELF page limits tested. 957 package edges, both 120-entry ABI tables, 25 tool tests and full QEMU smoke through the Ring-3 fault passed. OsEmu verified 27/27 markers. |
+| [Hosted tools](#hosted-application-compiler-environment) and [Windows UI](#windows-ui-and-storage-watch-checks) | Policy, session, Colors, Notes and Chooser passed on Psi and native. Windows x86-64 binaries passed under Wine and Xvfb, including the native host test and gallery. Physical Windows timing remains unmeasured. |
+| [Storage](#storage-and-desktop-checks-after-b17ad346) and [reclamation](#overflow-reclamation-on-replacement-and-deletion) | Corrupt overflow chains rejected on replacement and deletion. Volume, batch, objects, retention, watches, database, live provider replacement and deletion recovery passed. |
+| [Applications](#linux-application-storage-and-memory-verification) and [capacity](#empty-launcher-and-full-volume-recovery) | Installed Files, Notes, Colors, Background, UI, updates, service imports and five live recovery boots passed. Full-volume recovery preserved all physical bytes. |
+| [Memory and IPC](#matrix-composition-and-supervision) | Five budget phases, recursive admission and rollback, Matrix handoffs and reclamation, shared IPC and all six suspension phases passed. |
+
+All 2,913 tracked Omega files parsed. Formatting passed for the 1,712
+changed Omega paths present since `1abf9c5d`. Workload results refer to
+the individual checkpoints below. Both session engines passed the
+launch boundary test. The final kernel smoke, layout and ABI checks include
+the I/O APIC selector cleanup.
+
+### Checked hardware access and compiler follow-up
+
+[Omega #30938](https://github.com/CathedralOS/Omega/issues/30938) closed
+after [#31024](https://github.com/CathedralOS/Omega/pull/31024). The Boot
+Matrix reproducer used the Rust compiler at `f46424646c04` with its library,
+AVX and AVX2 disabled and both optimizations enabled. GNU objdump showed
+zero VEX mnemonics across 82,412 instructions. This build predates the
+[scalar floating-point fix](https://github.com/CathedralOS/Omega/pull/31054).
+Keep the [guest optimizer exclusions](wiki/tools/packaging/programs.md)
+on 7596166. Its kernel saves FXSAVE state.
+
+[Omega #31009](https://github.com/CathedralOS/Omega/pull/31009) merged as
+`c9561f17d8d7` and closed [#30983](https://github.com/CathedralOS/Omega/issues/30983).
+All seven merged files match the tested head `f46424646c04`. The compiler
+now preserves imported access domains and forwarded constant access modes.
+The UEFI library checks the table CRC through declared fields. All 19
+foreign-library tests passed, including rejection of a read-only write
+and a move out of borrowed registers. The PE32+ emission and saved Psi
+replay test passed. Admission and formatting passed. Local Omega
+`check-rules` still reports 79 findings outside the changed files.
+
+The [I/O APIC encoder](source/kernel/arch/board/pc/ioapic.omg) relies
+on the existing checked pin limit. The Linux EDU canary accepted selectors
+254 and 255 for pin 119 and refused pin 120. The original expanded view
+from `2f7b3993^` on Omega `f46424646c04` and the current named view on
+7596166 both passed the [firmware probe](wiki/tools/checks/devices/edu-register.md).
+QEMU and OVMF returned 67, 69, 71, 33, 133 and 39 for the three single
+placements, absence, multifunction and duplicate devices. This covers
+emulated hardware. Physical deployment still requires independent
+qualification. The pinned compiler emits an unreachable-branch warning in the bundled
+`memory/access.omg` during the kernel build.
+
+The EDU configuration snapshot derives its device and function from a
+checked eight-bit index. The ACPI decoder derives the shift from a
+checked index in at most 16 digits. Both compile without duplicate range
+tests. The [BCD regression](source/platform/libraries/acpi/interpreter/values/bcd_test.omg)
+passed on Psi and native with both integer widths and an invalid high
+digit. Run `omega build --compare-tests --build-dir build/checks/bcd source/platform/libraries/acpi/interpreter/values/build.omg`.
+
 ### Session launch bounds
 
 [Session preparation](source/kernel/core/session/composition.omg) now uses
@@ -618,8 +682,8 @@ all five invalid programs. The compiler now checks the enclosing IDT fields
 and the handler calling policies. The [kernel image tool](tools/boot/image/kernel/main.omg)
 uses validated `omega psi inspect` output for both installation records.
 Its native self-test passed. With Omega `da243c3cd78`, the full kernel passes
-Psi replay, including the shared acknowledgement loan. The smoke harness
-produces both records, then stops before QEMU in the native image build.
+Psi replay, including the shared acknowledgement loan. That revision
+produced both records, then stopped before QEMU in the native image build.
 
 [Omega #30285](https://github.com/CathedralOS/Omega/pull/30285) specifies
 the scope of installation conditions and the effect required per arrival.
@@ -633,7 +697,7 @@ The session device paths check their port ranges before raw writes.
 The image builder checks the [registrar operand order](source/kernel/boot/uefi/runtime/interrupts/registrar.omg)
 and stores the independent QEMU conditions alongside the saved Psi.
 It no longer passes either option removed by [Omega #28356](https://github.com/CathedralOS/Omega/pull/28356).
-Use the matching compiler and library from
+This earlier run used the matching compiler and library from
 [Omega #30190](https://github.com/CathedralOS/Omega/pull/30190) at
 [`e1b53fc4de4`](https://github.com/CathedralOS/Omega/commit/e1b53fc4de4).
 This includes the [upstream liveness fix](https://github.com/CathedralOS/Omega/pull/30292).

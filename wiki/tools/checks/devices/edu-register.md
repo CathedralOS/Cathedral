@@ -17,9 +17,13 @@ On Linux x86-64 with Omega 7596166 this control and the owned and
 borrowed callback controls passed. For the firmware probe the aperture owner names
 `RegistersView` as `RegistersStorage in Mediated`. Borrowers use this
 qualified alias across files. The [cross-file compiler issue](https://github.com/CathedralOS/Omega/issues/30983)
-still affects the expanded spelling. The ownership and access rules stay
-in force. A write to the read-only identification field and a move out of
-borrowed storage both failed checking in reduced controls.
+affects the expanded spelling on 7596166. Keep the alias on that compiler.
+
+With [Omega #31009](https://github.com/CathedralOS/Omega/pull/31009)
+at `f46424646c04` and its matching library, the original expanded spelling
+built and passed all six QEMU configurations. Negative controls still
+rejected writing the read-only identification field and moving the
+register block out of borrowed storage.
 
 ## Device observations
 
