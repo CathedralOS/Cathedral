@@ -6,6 +6,22 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Hosted replay and task suspension
+
+The rebuilt harness completed `--hosted ... all both` in one run. Two
+consecutive `all cached` runs passed and the second verified all five
+native builds before execution. The compiler identity recheck passed.
+
+The [suspension lab](source/distribution/lab/suspension/process/main.omg) used a fixed sleep as a
+progress guarantee. It could also lose the replacement child before
+testing a stale ticket. The first boot failed phase 3. Two of five
+diagnostic repeats failed phases 4 and 6. The lab now uses the existing
+bounded counter wait for liveness and compares the blocked counters
+over the whole observation. The new child remains live until its owner
+acknowledges the stale-ticket check. All six phases passed on the harness
+boot and on eight more QEMU runs of the same image. All returned zero.
+No scheduler or ticket validation rules changed.
+
 ### Hosted application compiler environment
 
 The [hosted launcher](tools/boot/harness/projects/hosted.omg) now uses

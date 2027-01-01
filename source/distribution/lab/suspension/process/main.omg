@@ -809,36 +809,51 @@ machine run_parent(
         blocks?
         terminates?
     {
-        // Ask C to suspend its own child G independently.
-        let p1: bool8 = blocks? push_cmd(gate, ctx, |c|::C_CMD_SUSPEND_G, true, |c|::G_CMD_RUN, false);
-        let ack1: [u64; 8] = blocks? wait_c_ack(gate, ctx, ctx.c_seq);
-        let g_s0: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
-        let c_s0: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
-        blocks? |c|::sleep_ticks(gate, 5u64);
-        let g_s1: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
-        let c_s1: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
-        let child_gate_ok: bool8 = ack1[1u64] == ctx.c_seq && ack1[2u64] == 0u64 && c_s1[0u64] > c_s0[0u64] && g_s1[0u64] == g_s0[0u64];
+        // The child installs a separate suspension on its own child.
+        let suspend_sent: bool8 = blocks? push_cmd(gate, ctx, |c|::C_CMD_SUSPEND_G, true, |c|::G_CMD_RUN, false);
+        let suspend_reply: [u64; 8] = blocks? wait_c_ack(gate, ctx, ctx.c_seq);
+        let suspended: bool8 = suspend_sent && suspend_reply[1] == ctx.c_seq && suspend_reply[2] == 0;
+        let grandchild_before: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
+        let child_before: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
+        blocks? |c|::sleep_ticks(gate, 5);
+        let child_advanced: bool8 = blocks? wait_counter_advances(gate, @ctx.c_st_r, child_before[0]);
+        let grandchild_during: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
 
-        // Now P suspends C, waits, then P resumes C: C must run while G stays suspended!
-        let ps: u64 = |task|::suspend_subtree(gate, ctx.c_ticket);
-        let c_b0: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
-        blocks? |c|::sleep_ticks(gate, 4u64);
-        let c_b1: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
-        let both_frozen: bool8 = c_b1[0u64] == c_b0[0u64];
+        // Suspend the whole subtree. Neither process may advance.
+        let subtree_suspended: u64 = |task|::suspend_subtree(gate, ctx.c_ticket);
+        let child_at_stop: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
+        blocks? |c|::sleep_ticks(gate, 4);
+        let child_at_resume: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
+        let subtree_resumed: u64 = |task|::resume_subtree(gate, ctx.c_ticket);
+        let child_running: bool8 = blocks? wait_counter_advances(gate, @ctx.c_st_r, child_at_resume[0]);
+        blocks? |c|::sleep_ticks(gate, 5);
+        let grandchild_after: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
 
-        let pr: u64 = |task|::resume_subtree(gate, ctx.c_ticket);
-        let c_back: bool8 = blocks? wait_counter_advances(gate, @ctx.c_st_r, c_b1[0u64]);
-        blocks? |c|::sleep_ticks(gate, 5u64);
-        let g_after_p_res: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
-        let g_still_suspended: bool8 = g_after_p_res[0u64] == g_s0[0u64];
-
-        // Now ask C to resume G: G must resume executing!
-        let p2: bool8 = blocks? push_cmd(gate, ctx, |c|::C_CMD_RESUME_G, true, |c|::G_CMD_RUN, false);
-        let ack2: [u64; 8] = blocks? wait_c_ack(gate, ctx, ctx.c_seq);
-        let g_back: bool8 = blocks? wait_counter_advances(gate, @ctx.g_st_r, g_after_p_res[0u64]);
-
-        let ok: bool8 = p1 && child_gate_ok && ps == 0u64 && both_frozen && pr == 0u64 && c_back && g_still_suspended && p2 && ack2[1u64] == ctx.c_seq
-            && ack2[2u64] == 0u64 && g_back;
+        // Only the child can remove the independent suspension.
+        let resume_sent: bool8 = blocks? push_cmd(gate, ctx, |c|::C_CMD_RESUME_G, true, |c|::G_CMD_RUN, false);
+        let resume_reply: [u64; 8] = blocks? wait_c_ack(gate, ctx, ctx.c_seq);
+        let resumed: bool8 = resume_sent && resume_reply[1] == ctx.c_seq && resume_reply[2] == 0;
+        let grandchild_running: bool8 = blocks? wait_counter_advances(gate, @ctx.g_st_r, grandchild_after[0]);
+        let failure: @[u8] = match {
+            !suspended -> "grandchild suspension was not acknowledged\n",
+            !child_advanced -> "child made no progress before subtree suspension\n",
+            grandchild_during[0] != grandchild_before[0] -> "grandchild advanced under independent suspension\n",
+            subtree_suspended != 0 -> "subtree suspension failed\n",
+            child_at_resume[0] != child_at_stop[0] -> "child advanced under subtree suspension\n",
+            subtree_resumed != 0 -> "subtree resume failed\n",
+            !child_running -> "child failed to resume\n",
+            grandchild_after[0] != grandchild_before[0] -> "subtree resume lifted the independent suspension\n",
+            !resumed -> "grandchild resume was not acknowledged\n",
+            !grandchild_running -> "grandchild failed to resume\n",
+            _ -> ""
+        };
+        let ok: bool8 = failure.length == 0;
+        match !ok {
+            true -> {
+                _ = |c|::write_line(gate, failure);
+            },
+            _ -> {}
+        };
         log_phase(
             gate,
             ok,
@@ -859,21 +874,19 @@ machine run_parent(
         blocks?
         terminates?
     {
-        // Ask C to park on c_park_wait; confirm C stops while G keeps executing!
-        let p1: bool8 = blocks? push_cmd(gate, ctx, |c|::C_CMD_PARK, true, |c|::G_CMD_RUN, false);
-        let ack1: [u64; 8] = blocks? wait_c_ack(gate, ctx, ctx.c_seq);
-        blocks? |c|::sleep_ticks(gate, 3u64);
-        let c_p0: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
-        let g_p0: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
-        blocks? |c|::sleep_ticks(gate, 5u64);
-        let c_p1: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
-        let g_p1: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
+        let park_sent: bool8 = blocks? push_cmd(gate, ctx, |c|::C_CMD_PARK, true, |c|::G_CMD_RUN, false);
+        let parked: [u64; 8] = blocks? wait_c_ack(gate, ctx, ctx.c_seq);
+        let grandchild_before: [u64; 8] = blocks? |c|::read_words(gate, @ctx.g_st_r);
+        // Check progress within the same bound as resume. The parked child
+        // must stay at the counter it published in the acknowledgement.
+        blocks? |c|::sleep_ticks(gate, 5);
+        let grandchild_running: bool8 = blocks? wait_counter_advances(gate, @ctx.g_st_r, grandchild_before[0]);
+        let before_signal: [u64; 8] = blocks? |c|::read_words(gate, @ctx.c_st_r);
+        let signal_status: u64 = |kernel|::Kernel::notify_signal(gate, ctx.c_park_sig);
+        let child_running: bool8 = blocks? wait_counter_advances(gate, @ctx.c_st_r, before_signal[0]);
 
-        // Wake C back up.
-        let sig_rc: u64 = |kernel|::Kernel::notify_signal(gate, ctx.c_park_sig);
-        let c_woke: bool8 = blocks? wait_counter_advances(gate, @ctx.c_st_r, c_p1[0u64]);
-
-        let ok: bool8 = p1 && ack1[1u64] == ctx.c_seq && c_p1[0u64] == c_p0[0u64] && g_p1[0u64] > g_p0[0u64] && sig_rc == 0u64 && c_woke;
+        let ok: bool8 = park_sent && parked[1] == ctx.c_seq && parked[2] == 0 && before_signal[0] == parked[0] && grandchild_running && signal_status == 0
+            && child_running;
         log_phase(gate, ok, "phase4 parked-parent-leaves-children-schedulable: ok\n", "phase4 parked-parent-leaves-children-schedulable: FAIL\n");
         transition ok {
             true -> blocks? phase5(gate, ctx),
@@ -1016,10 +1029,8 @@ machine run_parent(
             reaches none
             blocks?
         {
-            // Old ticket must STILL fail with BAD_HANDLE while new child is live in same slot!
-            let old_s: u64 = |task|::suspend_subtree(gate, old_ticket);
             let outcome: bool8 = match |task|::control(gate, c_launch) {
-                |task|::Control::Ready { channel } -> blocks? read_reuse_msg(gate, channel.sender, channel.receiver, old_s, new_ticket),
+                |task|::Control::Ready { channel } -> blocks? read_reuse_msg(gate, channel.sender, channel.receiver, old_ticket, new_ticket),
                 _ -> (false)
             };
             outcome
@@ -1029,17 +1040,32 @@ machine run_parent(
             gate: @|kernel|::Gate,
             tx: u64,
             rx: u64,
-            old_s: u64,
+            old_ticket: u64,
             new_ticket: u64
         ) -> bool8
             reaches none
             blocks?
         {
-            let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
-            let _c1: u64 = |kernel|::Kernel::close(gate, tx);
-            let _c2: u64 = |kernel|::Kernel::close(gate, rx);
+            let ready: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+            let stale_status: u64 = |task|::suspend_subtree(gate, old_ticket);
+            let checked: bool8 = ready.ok && ready.w0 == |c|::REPLACEMENT_READY && stale_status == |kernel|::BAD_HANDLE && (blocks? |c|::send_cmd4(
+                gate,
+                tx,
+                |c|::REPLACEMENT_CHECKED,
+                0,
+                0,
+                0
+            ));
+            match !checked {
+                true -> {
+                    _ = blocks? |task|::cancel(gate, new_ticket);
+                },
+                _ -> {}
+            };
+            _ = |kernel|::Kernel::close(gate, tx);
+            _ = |kernel|::Kernel::close(gate, rx);
             let exited: bool8 = blocks? |c|::wait_returned_zero(gate, new_ticket);
-            old_s == |kernel|::BAD_HANDLE && m.ok && m.w0 == 0x7777u64 && exited
+            checked && exited
         }
     }
 
