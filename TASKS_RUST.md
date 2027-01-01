@@ -6,6 +6,21 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Session launch bounds
+
+[Session preparation](source/kernel/core/session/composition.omg) now uses
+the validated task total. With at least one initial task and at most 31
+tasks, there are at most 30 launches. Omega proves the capacity requirements
+of `fill_dynamic_launches` directly. This removes an unreachable error path,
+a forwarding helper and an unused argument from five machines. Input
+validation still checks the dynamic task count before adding it.
+
+The [hosted check](tools/hosted/session/kernel/fixture.omg) accepted one
+initial task with 30 launches and required `InvalidCount` for 31 launches.
+The session suite passed on Psi and native without the unreachable branch
+warning. The rebuilt kernel passed all 27 smoke markers. Layout and both
+ABI checks passed.
+
 ### Empty launcher and full-volume recovery
 
 The launcher could retain TRY AGAIN after all three Notes processes were
@@ -41,7 +56,7 @@ Their remaining tokens matched after formatting.
 On a loaded host, a further capacity attempt refused user start with
 BUSY. A second attempt reclaimed all three Notes instances and the
 launcher still showed TRY AGAIN when the runner expected an empty dock.
-A separate run without competing QEMU boots is in progress.
+The [empty launcher check](#empty-launcher-and-full-volume-recovery) covers the fix and passing rerun.
 
 ### Hosted replay and task suspension
 
@@ -89,7 +104,7 @@ The hosted policy fixture now separates cursor commands from committed
 text scalars. Hosted Notes includes the channel on keyboard input. Policy
 and Notes passed on Psi and native with the resolver change under test.
 The suspension lab separately returned 23 in the independent descendant
-phase. A diagnostic rerun is in progress.
+phase. See [the synchronization fix](#hosted-replay-and-task-suspension).
 
 ### Linux application, storage and memory verification
 
@@ -109,7 +124,7 @@ sibling allocation, failed-load rollback and stale grant checks.
 
 The hosted application sweep exposed a missing resolver environment.
 The guest Notes fixture also failed its save expectation at step 45.
-Both are under investigation separately from the tool self-tests.
+See [hosted resolution](#hosted-application-compiler-environment) and [Notes input](#installed-and-hosted-notes-input) for the fixes.
 
 ### QEMU command and suite dispatch
 
@@ -166,7 +181,7 @@ content, history and quota for two users across 592 records.
 A new capacity run reached the full-volume fixture and lost its storage
 provider during a save. The replacement restored the grants. The draft
 remained visible and the disk matched the snapshot byte for byte, but
-the reconciliation check failed. A separate rerun is queued.
+the reconciliation check failed. The [full rerun](#empty-launcher-and-full-volume-recovery) subsequently passed.
 
 ### Deletion recovery and installed Omega UI
 
@@ -253,7 +268,7 @@ Explicit geometry fixtures use Omega declarations.
 Formatting, 957 package edges, ELF admission and the 120-entry x86-64 and
 AArch64 gate tables passed. Both installed Files boots with the new guard
 checks passed before the receipt change, including saved Folio content,
-Scratch launch and nested Notes. Subsequent guest builds must regenerate
+Scratch launch and nested Notes. Subsequent guest builds regenerated
 the old component receipts.
 
 ### Installed desktop at storage capacity
@@ -439,7 +454,7 @@ With the Rust-built Omega 7596166, 2,882 tracked Omega files under source/
 and tools/ parsed, excluding only the Windows UI gallery, adapter and native
 host test (22 files). The changed-file format check passed. The native
 [headless UI](source/distribution/libraries/omega-ui/tests/headless/build.omg)
-and volume CLI self-tests passed. The stock Matrix native library built,
+and volume CLI self-tests passed. The [Windows migration](#windows-ui-and-storage-watch-checks) subsequently covered the 22 files. The stock Matrix native library built,
 the storage service passed source checking and the harness verified 957
 package edges plus both ABI boundaries. The rebuilt x86-64 UEFI kernel
 passed QEMU smoke and the independent OsEmu full serial check (27/27).
@@ -500,9 +515,9 @@ and revalidated it, and rejected a truncated input.
 The harness now passes the compiler the search path and package cache
 base during host tool builds. A clean desktop composition build resolved
 Strings and passed 7/7 checks. A relative cache override was refused.
-A full current-compiler desktop build reaches old transition syntax in
-`tools/storage/main.omg`. Additional storage and distribution packages
-still require migration. The kernel smoke does not load them.
+The first desktop build on this compiler stopped at old transition syntax in
+`tools/storage/main.omg`. The [syntax migration](#current-compiler-syntax-and-installed-components)
+and later installed desktop runs supersede that result.
 
 ### Storage engine recovery
 
