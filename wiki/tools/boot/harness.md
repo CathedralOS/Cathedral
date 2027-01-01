@@ -310,6 +310,13 @@ the library root (`-` for the sibling checkout) and host target. The target
 defaults to `linux_x86_64`. Use `- windows_x86_64` or `- macos_arm64` on
 those hosts.
 
+For both Psi and native builds, the harness gives the compiler the library
+root, executable search path and package cache base. The
+[resolver](../../../tools/boot/harness/projects/resolver.omg) honors
+`OMEGA_CACHE_DIR` first. Use an absolute path. For a default location
+on Linux it uses `XDG_CACHE_HOME` or `$HOME/.cache`. The hosted native
+program runs with an empty environment.
+
 | Suite | Coverage |
 | --- | --- |
 | [policy](../hosted/policy.md) | App decisions including rejected and uncertain Colors writes |

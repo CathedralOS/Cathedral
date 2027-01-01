@@ -6,6 +6,23 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Hosted application compiler environment
+
+The [hosted launcher](tools/boot/harness/projects/hosted.omg) now uses
+the host tool builder's [resolver](tools/boot/harness/projects/resolver.omg).
+Without it, the policy fixture could not resolve a pinned dependency
+of the storage contracts. The shared launcher forwards the library root,
+PATH and package cache base only to the compiler. Native fixture launches
+still receive no environment. An explicit relative cache path failed
+at the expected resolver check.
+
+On 7596166 the rebuilt harness passed its self-test, all 25 tool tests,
+957 package edges and the 120-entry ABI checks. `--hosted ... all both`
+passed policy, session, Colors, Notes and Chooser on both engines.
+This includes uncertain publication, recovery without duplicate writes
+and refusal of five malformed catalogues. The independent guest IPC and
+guarded update suites also passed.
+
 ### Installed and hosted Notes input
 
 The [installed lab](source/distribution/lab/omega-harnesses/notes/main.omg)
