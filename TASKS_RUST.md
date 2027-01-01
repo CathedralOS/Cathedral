@@ -45,8 +45,8 @@ tool self-tests, 957 package edges, ABI boundary checks, full kernel smoke
 boots and five budget phases. The changed-file formatter check passed
 against `1abf9c5d`. The [rendering benchmark](wiki/tools/hosted/rendering.md)
 verified 36 outputs. The Linux [EDU canary](wiki/tools/checks/devices/edu-register.md)
-and both RAM callback controls passed. The separate EDU firmware probe
-remains blocked on [Omega #30983](https://github.com/CathedralOS/Omega/issues/30983).
+and both RAM callback controls passed. The firmware probe now passes all six
+QEMU configurations on the same toolchain.
 
 ### Hosted pages and firmware declarations
 
@@ -58,9 +58,11 @@ The caller must validate both and acquire a firmware view separately.
 The physical entry declaration no longer implies a storage grant.
 
 The separate EDU firmware probe now selects the kernel's identity mapping
-and uses the mediated register layout. Omega 7596166 stops lowering the
-borrowed register view in guest_registers.omg ([Omega #30983](https://github.com/CathedralOS/Omega/issues/30983)). No probe EFI or live EDU
-result is claimed. Stock kernel smoke, source layout and ABI checks passed.
+and uses the mediated register layout. Naming the qualified view in the
+aperture module avoids [Omega #30983](https://github.com/CathedralOS/Omega/issues/30983).
+QEMU 10.0.13 with OVMF returned the expected statuses 67, 69 and 71 for
+single EDU devices, 33 without EDU, 133 for the multifunction placement
+and 39 for duplicate devices. See the [probe commands](wiki/tools/checks/devices/edu-register.md).
 
 ### Memory budget and ordinary backing
 

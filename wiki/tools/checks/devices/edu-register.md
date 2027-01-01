@@ -14,10 +14,12 @@ build/edu-register-canary/cathedral_edu_register_canary
 ```
 
 On Linux x86-64 with Omega 7596166 this control and the owned and
-borrowed callback controls passed. The separate firmware probe stops
-during lowering of the qualified BAR borrow
-([Omega #30983](https://github.com/CathedralOS/Omega/issues/30983)).
-The QEMU observations below are from earlier builds.
+borrowed callback controls passed. For the firmware probe the aperture owner names
+`RegistersView` as `RegistersStorage in Mediated`. Borrowers use this
+qualified alias across files. The [cross-file compiler issue](https://github.com/CathedralOS/Omega/issues/30983)
+still affects the expanded spelling. The ownership and access rules stay
+in force. A write to the read-only identification field and a move out of
+borrowed storage both failed checking in reduced controls.
 
 ## Device observations
 
@@ -315,9 +317,8 @@ The platform parser verifies each complete checksum. Corrupting the final byte
 of the copied DSDT must produce a checksum error.
 
 Build the guest from the repository root and copy it into an empty ESP directory.
-Stock Omega `f9741def776` builds the complete probe including both AML
-methods, the live MADT walk and the register transfers. Use that revision
-to reproduce the six QEMU 8.2.2 placements below.
+Omega `759616677ecea7dd245f66ebfa406ae6cf7ba023` builds the complete probe including both AML
+methods, the live MADT walk and the register transfers.
 
 The earlier table-chain-only version passed all four boots with stock Omega `ab36a529ac6`.
 For the larger method interpreter, that revision and `f57df1e5d5c` stop during
@@ -332,13 +333,13 @@ stopped on an invalid-opcode exception at image offset `0x1033` in a
 ```sh
 omega build --target uefi_x86_64 --build-dir build/edu-firmware tools/checks/devices/edu-register/firmware/build.omg
 mkdir -p build/edu-esp/EFI/BOOT
-cp build/edu-firmware/omega-program.exe build/edu-esp/EFI/BOOT/BOOTX64.EFI
+cp build/edu-firmware/cathedral_edu_pci_probe.exe build/edu-esp/EFI/BOOT/BOOTX64.EFI
 qemu-system-x86_64 -machine q35,accel=tcg -cpu Haswell -m 256M -smp 1 -nodefaults -no-reboot \
   -display none -serial none -monitor none -bios "$OVMF" \
   -drive format=raw,file=fat:rw:build/edu-esp -device isa-debug-exit,iobase=0xf4,iosize=4 -device edu,addr=01.0
 ```
 
-Set `OVMF` to a combined x86-64 OVMF firmware image. QEMU 8.2.2 returned
+Set `OVMF` to a combined x86-64 OVMF firmware image. QEMU 10.0.13 returned
 status 67 with EDU at 01.0, 69 at 02.0, 71 at 03.0 and 33 with the EDU
 device omitted. The board's [EDU discovery](../../../../source/kernel/boot/uefi/runtime/devices/edu/edu_discovery.omg)
 scans all populated functions on the root bus and reads the PCI interrupt pin.
