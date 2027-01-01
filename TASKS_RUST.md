@@ -6,6 +6,15 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Guest component build records
+
+The [program builder](wiki/tools/packaging/programs.md) now records the
+selected library tree and catalog and the tools that produced a component.
+Direct invocations without a digest tool compile unconditionally. In a
+scratch tree, a repeat Hello build reused app.bin, changing only a library
+comment rebuilt it and a failing tree digester returned failure. The builder
+self-test, harness Notes build, layout and ABI checks passed on Linux.
+
 ### Application presentation buffers
 
 [Text staging](source/distribution/applications/notes/process/presentation/text_buffer.omg)

@@ -3,8 +3,8 @@
 //
 // Usage:
 //   omega-user-builder --self-test
-//   omega-user-builder build-component <repo> <compiler> <target> <source-dir> <packager> <elf> [omega-lib-root]
-//   omega-user-builder build-user|build-user-root-options|build-cxe <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
+//   omega-user-builder build-component <repo> <compiler> <target> <source-dir> <packager> <elf> [omega-lib-root [digest-tool]]
+//   omega-user-builder build-user|build-user-root-options|build-cxe <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root [digest-tool]]
 
 use {omega}/language/core/collections/slice.omg as slices;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
@@ -743,6 +743,28 @@ machine compiler_variable(
     }
 }
 
+// A direct invocation without a library tree digester always compiles.
+// The harness supplies omega-kernel, the same producer used by host records.
+machine record_library<'a>(
+    repo: @[u8],
+    digest_tool: @[u8],
+    library: @'a [u8],
+    inputs: @mutable OutBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    let arguments: [@'a [u8]; 3] = ["--digest-tree", library, library];
+    let empty: [@'a [u8]; 0] = [];
+    mutable output: OutBuf;
+    let status: i32 = blocks? spawn_capture(digest_tool, @arguments[..], repo, @empty[..], @mutable output);
+    status == 0 && trim_right(@output.bytes[0..clamp_u64(output.len, OUT_CAP)]) == 64 && o_append(inputs, library) && o_append(inputs, "\t") && o_append(
+        inputs,
+        @output.bytes[0..64]
+    ) && o_append(inputs, "\n")
+}
+
 machine do_build_component(
     mode: UserBuild,
     repo: @[u8],
@@ -752,6 +774,7 @@ machine do_build_component(
     packager: @[u8],
     elf_tool: @[u8],
     lib_root: @[u8],
+    digest_tool: @[u8],
     out_comp_dir: @mutable PathBuf
 ) -> bool8
     blocks?
@@ -807,6 +830,13 @@ machine do_build_component(
         "compiler-profile.json",
         @mutable prof_p
     );
+    mutable builder: PathBuf;
+    mutable catalog: PathBuf;
+    let cacheable: bool8 = digest_tool.length > 0 && env_b.len > 0 && read_arg(0, @mutable builder) == 1 && builder.len > 0 && p_join(
+        lib_root,
+        "packages.tsv",
+        @mutable catalog
+    );
     let packaged: bool8 = match ok_p && blocks? ensure_dir(pslice(out_comp_dir)) {
         false -> false,
         true ->
@@ -818,6 +848,11 @@ machine do_build_component(
                 src_dir,
                 packager,
                 elf_tool,
+                cacheable,
+                pslice(@builder),
+                pslice(@catalog),
+                lib_root,
+                digest_tool,
                 pslice(@src_root),
                 pslice(out_comp_dir),
                 pslice(@tsv_p),
@@ -837,8 +872,13 @@ machine do_build_component(
         target: @'a [u8],
         machine_s: @'a [u8],
         src_dir: @'a [u8],
-        packager: @[u8],
-        elf_tool: @[u8],
+        packager: @'a [u8],
+        elf_tool: @'a [u8],
+        cacheable: bool8,
+        builder: @'a [u8],
+        catalog: @'a [u8],
+        library: @'a [u8],
+        digest_tool: @'a [u8],
         src_root: @'a [u8],
         out_dir: @'a [u8],
         tsv_p: @'a [u8],
@@ -854,11 +894,26 @@ machine do_build_component(
         reaches |proc_auth|::StandardError + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
     {
         let empty_env: [@'a [u8]; 1] = [""];
-        let deps_args: [@'a [u8]; 4] = ["deps", src_root, src_dir, compiler];
+        let deps_args: [@'a [u8]; 9] = [
+            "deps",
+            src_root,
+            src_dir,
+            compiler,
+            packager,
+            elf_tool,
+            builder,
+            catalog,
+            digest_tool
+        ];
+        let count: u64 = match cacheable {
+            true -> 9,
+            false -> 6
+        };
         mutable raw_deps: OutBuf;
         mutable tsv_buf: OutBuf;
-        let rc_deps: i32 = blocks? spawn_capture(packager, @deps_args[..], repo, @empty_env[0..0], @mutable raw_deps);
-        let ok_tsv: bool8 = rc_deps == 0 && filter_deps_tsv(@raw_deps.bytes[0..clamp_u64(raw_deps.len, OUT_CAP)], @mutable tsv_buf) && blocks? write_file(
+        let rc_deps: i32 = blocks? spawn_capture(packager, @deps_args[0..clamp_u64(count, 9)], repo, @empty_env[0..0], @mutable raw_deps);
+        let ok_tsv: bool8 = rc_deps == 0 && raw_deps.len < OUT_CAP && filter_deps_tsv(@raw_deps.bytes[0..clamp_u64(raw_deps.len, OUT_CAP)], @mutable tsv_buf)
+            && (!cacheable || (blocks? record_library(repo, digest_tool, library, @mutable tsv_buf))) && blocks? write_file(
             tsv_p,
             @tsv_buf.bytes[0..clamp_u64(tsv_buf.len, OUT_CAP)]
         );
@@ -867,7 +922,7 @@ machine do_build_component(
             true -> {
                 let cc_args: [@'a [u8]; 4] = ["check-cache", target, out_dir, tsv_p];
                 mutable cc_out: OutBuf;
-                match blocks? spawn_capture(packager, @cc_args[..], repo, @empty_env[0..0], @mutable cc_out) == 0 {
+                match cacheable && (blocks? spawn_capture(packager, @cc_args[..], repo, @empty_env[0..0], @mutable cc_out)) == 0 {
                     true -> true,
                     false ->
                         blocks? do_compile(
@@ -1046,7 +1101,8 @@ machine do_build_user(
     elf_tool: @[u8],
     manifest_tool: @[u8],
     linker_tool: @[u8],
-    lib_root: @[u8]
+    lib_root: @[u8],
+    digest_tool: @[u8]
 ) -> i32
     blocks?
     terminates?
@@ -1054,7 +1110,7 @@ machine do_build_user(
 {
     let cxe: bool8 = mode in UserBuild::Cxe;
     mutable comp_dir: PathBuf;
-    let ok_c: bool8 = blocks? do_build_component(mode, repo, compiler, target, src_dir, packager, elf_tool, lib_root, @mutable comp_dir);
+    let ok_c: bool8 = blocks? do_build_component(mode, repo, compiler, target, src_dir, packager, elf_tool, lib_root, digest_tool, @mutable comp_dir);
     let exit_status: i32 = match ok_c {
         false -> fail("omega-user-builder: component build failed"),
         true -> {
@@ -1200,7 +1256,7 @@ public machine main()
     ) -> i32
         reaches |proc_auth|::StandardError
     {
-        |stderr|::ErrorConsole::write_line("usage: omega-user-builder --self-test | build-component <repo> <compiler> <target> <src> <packager> <elf> [lib-root] | build-user|build-user-root-options|build-cxe <repo> <compiler> <target> <src> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [lib-root]");
+        |stderr|::ErrorConsole::write_line("usage: omega-user-builder --self-test | build-component <repo> <compiler> <target> <src> <packager> <elf> [lib-root [digest-tool]] | build-user|build-user-root-options|build-cxe <repo> <compiler> <target> <src> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [lib-root [digest-tool]]");
         2
     }
 
@@ -1245,18 +1301,20 @@ public machine main()
         mutable packager: PathBuf;
         mutable elf_tool: PathBuf;
         mutable library_path: PathBuf;
+        mutable digest_tool: PathBuf;
         mutable extra: PathBuf;
         let complete: bool8 = read_arg(2, @mutable repo) == 1 && read_arg(3, @mutable compiler) == 1 && read_arg(4, @mutable target) == 1 && read_arg(
             5,
             @mutable source_dir
         ) == 1 && read_arg(6, @mutable packager) == 1 && read_arg(7, @mutable elf_tool) == 1;
         let library_status: u8 = read_arg(8, @mutable library_path);
-        let extra_status: u8 = read_arg(9, @mutable extra);
-        let valid: bool8 = complete && (library_status == 0 || (library_status == 1 && extra_status == 0));
+        let digest_status: u8 = read_arg(9, @mutable digest_tool);
+        let extra_status: u8 = read_arg(10, @mutable extra);
+        let valid: bool8 = complete && library_status <= 1 && digest_status <= 1 && extra_status == 0;
         mutable out_dir: PathBuf;
         let exit_status: i32 = match {
             !valid -> usage(),
-            blocks? do_build_component(UserBuild::Elf, pslice(@repo), pslice(@compiler), pslice(@target), pslice(@source_dir), pslice(@packager), pslice(@elf_tool), pslice(@library_path), @mutable out_dir) -> {
+            blocks? do_build_component(UserBuild::Elf, pslice(@repo), pslice(@compiler), pslice(@target), pslice(@source_dir), pslice(@packager), pslice(@elf_tool), pslice(@library_path), pslice(@digest_tool), @mutable out_dir) -> {
                 |console|::Console::write_line(pslice(@out_dir));
                 0
             },
@@ -1283,6 +1341,7 @@ public machine main()
         mutable manifest_tool: PathBuf;
         mutable linker_tool: PathBuf;
         mutable library_path: PathBuf;
+        mutable digest_tool: PathBuf;
         mutable extra: PathBuf;
         let complete: bool8 = read_arg(2, @mutable repo) == 1 && read_arg(3, @mutable compiler) == 1 && read_arg(4, @mutable target) == 1 && read_arg(
             5,
@@ -1290,8 +1349,9 @@ public machine main()
         ) == 1 && read_arg(6, @mutable clang) == 1 && read_arg(7, @mutable ld_lld) == 1 && read_arg(8, @mutable packager) == 1 && read_arg(9, @mutable elf_tool) == 1
             && read_arg(10, @mutable manifest_tool) == 1 && read_arg(11, @mutable linker_tool) == 1;
         let library_status: u8 = read_arg(12, @mutable library_path);
-        let extra_status: u8 = read_arg(13, @mutable extra);
-        let valid: bool8 = complete && (library_status == 0 || (library_status == 1 && extra_status == 0));
+        let digest_status: u8 = read_arg(13, @mutable digest_tool);
+        let extra_status: u8 = read_arg(14, @mutable extra);
+        let valid: bool8 = complete && library_status <= 1 && digest_status <= 1 && extra_status == 0;
         let exit_status: i32 = match {
             mode in UserBuild::Cxe && !bytes_eq(pslice(@target), "linux_x86_64") -> fail("build-cxe requires linux_x86_64"),
             !valid -> usage(),
@@ -1308,7 +1368,8 @@ public machine main()
                     pslice(@elf_tool),
                     pslice(@manifest_tool),
                     pslice(@linker_tool),
-                    pslice(@library_path)
+                    pslice(@library_path),
+                    pslice(@digest_tool)
                 )
         };
         exit_status

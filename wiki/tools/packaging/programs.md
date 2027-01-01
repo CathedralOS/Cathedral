@@ -93,9 +93,9 @@ a separate output directory and receipt. Neither route links a Linux runtime.
 
 ```text
 omega-user-builder --self-test
-omega-user-builder build-cxe <repo> <compiler> linux_x86_64 <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
-omega-user-builder build-user <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
-omega-user-builder build-user-root-options <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
+omega-user-builder build-cxe <repo> <compiler> linux_x86_64 <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root [digest-tool]]
+omega-user-builder build-user <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root [digest-tool]]
+omega-user-builder build-user-root-options <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root [digest-tool]]
 ```
 
 The [builder](../../../tools/packaging/user/builder/main.omg) lets each
@@ -105,6 +105,13 @@ in `build/omega-root-component` and `build/omega-root-user` for comparisons.
 The harness passes the compiler its library path, executable search path
 and package cache. When invoking the user builder directly, export
 `OMEGA_CACHE_DIR` for dependencies pinned to Git.
+
+For component reuse the harness supplies the library root and the
+`cathedral_omega_kernel` executable as the digest tool. The builder records
+the library source tree and `packages.tsv` alongside the local package
+sources, compiler, builder, packager, ELF reader and digest tool. It checks
+the recorded outputs before reuse. Direct builds without a digest tool
+compile afresh. A failed digest stops the build.
 
 The x86-64 guest saves [FXSAVE state](../../../source/kernel/arch/isa/x86_64/context.omg).
 Use the [boot Matrix build](../../../source/distribution/matrix/boot/native/build.omg)
