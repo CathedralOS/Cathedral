@@ -10,7 +10,6 @@
 //   - Client C maps the transferred `Extent` writable + NX, verifies all 8192
 //     bytes zeroed, writes/reads `0x5A`, carves local objects with 0 provider IPC.
 //   - Exact provider refund on both explicit client release AND ungraceful client exit.
-use {omega}/language/core/memory/extent.omg;
 use {runtime}/ipc/main.omg as ipc;
 use {runtime}/kernel.omg;
 use {backing}/main.omg as backing;
@@ -380,35 +379,24 @@ public machine run_interposed_client(
         reaches none
         blocks?
     {
-        let { extent, handle } = claim;
-        let base_u: u64 = extent.base as u64;
-        let len_u: u64 = extent.length;
+        let handle: u64 = claim.handle;
+        let base_u: u64 = claim.base as u64;
+        let len_u: u64 = claim.length;
         let geom_ok: bool8 = base_u != 0u64 && (base_u & 4095u64) == 0u64 && len_u == 8192u64;
         let zero_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
         let fill_ok: bool8 = |kernel|::Kernel::memory_raw_fill(gate, handle, 0x5au64, 0u64) == 0u64;
         let read_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0x5au64, 0u64) == 0u64;
-        let restored: |extent|::Extent in |backing|::OrdinaryBacking = maybe_carve(extent);
+        let restored: |backing|::BackingClaim = |ord|::carve_claim(move claim);
         // Notify coordinator while holding 2-page grant so coordinator checks provider's priv_use == 2!
         let _m1: bool8 = blocks? |c|::send_cmd(gate, ctrl_tx, 1u64, len_u, 0u64, 0u64);
         let cmd1: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
-        let rel_ok: bool8 = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
+        let rel_ok: bool8 = blocks? |backing|::release_backing(gate, move restored) == 0u64;
         let _m2: bool8 = blocks? |c|::send_cmd(gate, ctrl_tx, 2u64, 0u64, 0u64, 0u64);
         // Wait for coordinator to verify provider's priv_use == 0 before starting the second allocation!
         let go2: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
         transition geom_ok && zero_ok && fill_ok && read_ok && cmd1.ok && cmd1.w0 == |c|::OP_RELEASE_ALL && rel_ok && go2.ok && go2.w0 == |c|::OP_PING {
             true -> blocks? request_for_exit_cleanup(gate, ctrl_rx, ctrl_tx, prov_req_tx, prov_rep_rx),
             _ -> (43u64)
-        }
-    }
-
-    machine maybe_carve(
-        ext: |extent|::Extent in |backing|::OrdinaryBacking
-    ) -> |extent|::Extent in |backing|::OrdinaryBacking
-        reaches none
-    {
-        transition ext.length >= 4096u64 {
-            true -> |ord|::verify_local_carving(ext),
-            _ -> (ext)
         }
     }
 
@@ -441,14 +429,11 @@ public machine run_interposed_client(
         reaches none
         blocks?
     {
-        let { extent, handle } = claim;
+        let handle: u64 = claim.handle;
         let fill_ok: bool8 = |kernel|::Kernel::memory_raw_fill(gate, handle, 0x33u64, 0u64) == 0u64;
-        // Consume the linear Omega Extent value without calling Kernel::memory_release,
+        // Retire the linear claim without calling Kernel::memory_release,
         // intentionally leaving the kernel handle live until process exit!
-        let raw: |extent|::Extent = extent as - |backing|::OrdinaryBacking;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let retired: u64 = |backing|::retire(move claim);
         let _m3: bool8 = blocks? |c|::send_cmd(gate, ctrl_tx, 3u64, 0u64, 0u64, 0u64);
         let cmd2: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
         transition fill_ok && cmd2.ok && cmd2.w0 == |c|::OP_STOP {

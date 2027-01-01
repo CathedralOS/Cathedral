@@ -6,6 +6,17 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Memory budget and ordinary backing
+
+[Ordinary backing](wiki/architecture/platform/runtime.md#cathedral-ordinary-backing)
+uses Omega's BackingAcquisition, backed and vacant regions and a linear lease
+indexed by base, length and handle. Reachable scratch changes substituting
+a different handle or presenting just the first 256 bytes as a whole grant
+failed source checking. The QEMU budget lab passed all five phases with
+Returned(0), including the isolated NX probe, substitution, delegation,
+retention and metadata ceilings. The lab requests 16 stack pages after a
+trace showed a store 408 bytes below the eight-page range.
+
 ### Storage lab selection and recovery
 
 [Suite selection](tools/boot/harness/workloads/storage_case.omg) drives

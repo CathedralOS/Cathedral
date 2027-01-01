@@ -1,13 +1,12 @@
 // Phase 1: Ordinary backing `Extent` contract verification.
 // Exercises positive minimum-size requests (`1`, `6000` -> `8192`, `4096`,
-// `12289` -> `16384`) returning qualified linear Omega `Extent in Granted & Vacant`
+// `12289` -> `16384`) returning linear `BackingClaim`
 // values with exact 4096-byte alignment, full-extent zeroing across rounded slack
 // (both fresh and recycled backing), local fine-grained object carving via
-// `split_vacant_extent`/`merge_vacant_extents` and `cathedral_user_heap` without
+// `split_vacant`/`merge_vacant` and `cathedral_user_heap` without
 // per-object IPC/syscalls, explicit refusals (`0`, overflow, unsupported align,
 // over-budget `NO_MEMORY`) with zero leaked reservations, and live Ring-3 NX `#PF`
 // hardware enforcement via an isolated fault-probe child.
-use {omega}/language/core/memory/extent.omg;
 use {runtime}/kernel.omg;
 use {backing}/main.omg as backing;
 use {runtime}/task/main.omg as task;
@@ -16,13 +15,46 @@ use common.omg as c;
 
 const MAX_U64: u64 = 0xffffffffffffffffu64;
 
+// A subrange is not a kernel grant. Keep the original lease while the
+// two splits are outstanding, then reunite it with the restored region.
+public machine carve_claim(
+    claim: |backing|::BackingClaim
+) -> |backing|::BackingClaim
+    reaches none
+{
+    transition claim.length >= 4096u64 && (claim.base as u64) <= MAX_U64 - claim.length {
+        true -> exercise(move claim),
+        false -> claim
+    }
+
+    machine exercise(
+        claim: |backing|::BackingClaim
+    ) -> |backing|::BackingClaim
+        requires claim.length >= 4096u64 && (claim.base as u64) <= MAX_U64 - claim.length
+        reaches none
+    {
+        let { base, length, region as proof, handle, lease } = move claim;
+        let full: |backing|::Extent = |backing|::Extent { base: base, length: length, region: proof };
+        let restored: |backing|::Extent = verify_local_carving(move full);
+        let { base as start, length as total, region as recovered } = move restored;
+        |backing|::BackingClaim {
+            base: start,
+            length: total,
+            handle: handle,
+            region: recovered,
+            lease: lease
+        }
+    }
+}
+
 // Verify local fine-grained object carving over a granted linear `Extent`
 // using both conserving `split_backing`/`merge_backing` interval algebra and
 // `cathedral_user_heap`, with zero per-object IPC or kernel syscalls.
-public machine verify_local_carving(
-    ext: |extent|::Extent in |backing|::OrdinaryBacking
-) -> |extent|::Extent in |backing|::OrdinaryBacking
-    requires ext.length >= 4096u64
+machine verify_local_carving(
+    ext: |backing|::Extent
+) -> |backing|::Extent
+    requires ext.length >= 4096u64 && (ext.base as u64) <= 0xffffffffffffffffu64 - ext.length
+    ensures result.base == ext.base, result.length == ext.length
     reaches none
 {
     let original_base: u64 = ext.base as u64;
@@ -31,8 +63,8 @@ public machine verify_local_carving(
     let first_split: |backing|::BackingParts = |backing|::split_backing(ext, 256u64);
     let second_split: |backing|::BackingParts = |backing|::split_backing(first_split.rest, 512u64);
     // Re-merge both pairs back into the original full extent (conserving linear ownership).
-    let merged_prefix: |extent|::Extent in |backing|::OrdinaryBacking = |backing|::merge_backing(first_split.taken, second_split.taken);
-    let restored_extent: |extent|::Extent in |backing|::OrdinaryBacking = |backing|::merge_backing(merged_prefix, second_split.rest);
+    let merged_prefix: |backing|::Extent = |backing|::merge_backing(first_split.taken, second_split.taken);
+    let restored_extent: |backing|::Extent = |backing|::merge_backing(merged_prefix, second_split.rest);
     // Also exercise `cathedral_user_heap` fine-grained alloc/dealloc/coalesce locally.
     mutable heap: |uheap|::Heap = |uheap|::empty();
     let _init: |uheap|::HeapOutcome = |uheap|::initialize(@mutable heap, original_base, original_byte_count);
@@ -109,9 +141,9 @@ machine check_one_request(
         reaches none
         blocks?
     {
-        let { extent, handle } = claim;
-        let base_u: u64 = extent.base as u64;
-        let len_u: u64 = extent.length;
+        let handle: u64 = claim.handle;
+        let base_u: u64 = claim.base as u64;
+        let len_u: u64 = claim.length;
         let geom_ok: bool8 = base_u != 0u64 && (base_u & 4095u64) == 0u64 && len_u == expected_bytes && len_u >= min_bytes;
         // Full-extent zero check (every byte across all rounded pages == 0).
         let zero_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
@@ -119,25 +151,14 @@ machine check_one_request(
         let fill_ok: bool8 = |kernel|::Kernel::memory_raw_fill(gate, handle, 0xa5u64, 0u64) == 0u64;
         let read_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0xa5u64, 0u64) == 0u64;
         // Exercise linear Extent split/merge and local user-heap carving if length >= 4096.
-        let restored: |extent|::Extent in |backing|::OrdinaryBacking = maybe_carve(extent);
-        let rel_ok: bool8 = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
+        let restored: |backing|::BackingClaim = carve_claim(move claim);
+        let rel_ok: bool8 = blocks? |backing|::release_backing(gate, move restored) == 0u64;
         let final_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
         let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
         geom_ok && zero_ok && fill_ok && read_ok && rel_ok && |c|::budget_eq(initial_resource_budget, final_resource_budget) && |c|::phys_eq(
             initial_physical_budget,
             final_physical_budget
         )
-    }
-
-    machine maybe_carve(
-        ext: |extent|::Extent in |backing|::OrdinaryBacking
-    ) -> |extent|::Extent in |backing|::OrdinaryBacking
-        reaches none
-    {
-        transition ext.length >= 4096u64 {
-            true -> verify_local_carving(ext),
-            _ -> (ext)
-        }
     }
 }
 

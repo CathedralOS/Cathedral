@@ -103,18 +103,23 @@ test](../../../source/platform/libraries/user-heap/heap_test.omg).
 
 [Source](../../../source/platform/libraries/ordinary-backing/)
 
-Platform library exposing Cathedral's page-backed ordinary memory grant contract
-as linear Omega `Extent in OrdinaryBacking` values (`BackingClaim`):
+A [linear claim](../../../source/platform/libraries/ordinary-backing/main.omg)
+carries the mapped address, usable byte count and kernel handle. Its two
+erased proofs track different obligations. Omega's writable, backed and
+vacant region supports local subdivision. The Cathedral lease binds the
+original range to the handle. The release and transfer APIs consume the
+whole claim, so a caller must reassemble the range after carving.
 
-- **Direct bounded allocation** (`allocate_bytes`, `release_backing`): rounds
-  requests up to 4096-byte pages within the caller's kernel memory budget,
-  verifies base alignment and non-wrapping geometry, and returns a linear
-  `Extent in OrdinaryBacking` carrying the exact usable byte length without
-  duplicate geometry fields.
-- **Conserving local carving** (`split_backing`, `merge_backing`): splits and
-  merges qualified `OrdinaryBacking` extents with checked interval conservation
-  and zero kernel or allocator-provider IPC.
-- **Substituted allocator provider handoff** (`transfer_exclusive_writable`,
-  `accept_provider_backing`): unmaps the provider's virtual view, transfers
-  exclusive writable custody over IPC while keeping backing charged to the
-  provider's funding account, and maps writable + NX in the client.
+`allocate_bytes` rounds requests to 4,096-byte pages within the caller's
+budget. Both allocation and exclusive receive validate the kernel mapping
+before the private grant function can authorize a request.
+[Provider selection](../../../source/platform/libraries/ordinary-backing/build.omg)
+admits the implementation of Omega's `BackingAcquisition`. Received memory
+can contain existing bytes, so the shared API exposes `UnknownFill`.
+
+`split_backing` and `merge_backing` use Omega's checked vacant interval
+operations without kernel calls or provider IPC. On handoff, the provider
+unmaps its view before transferring exclusive writable custody. The
+provider's account remains charged. The client maps the grant writable
+and non-executable. The [budget lab](../../../source/distribution/lab/memory_budgets/process/ordinary_backing.omg)
+exercises these paths, including task cleanup and a hardware execution fault.

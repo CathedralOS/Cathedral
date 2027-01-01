@@ -10,7 +10,6 @@
 //     holds it across producer death + slot re-launch + nested subtree death,
 //     re-verifies its contents, and releases on command.
 use {omega}/language/core/math/nat.omg;
-use {omega}/language/core/memory/extent.omg;
 use {runtime}/kernel.omg;
 use {backing}/main.omg as backing;
 use common.omg as c;
@@ -37,17 +36,14 @@ public machine run_nx_fault_probe(
         reaches none
         blocks?
     {
-        let { extent, handle } = claim;
-        let base_u: u64 = extent.base as u64;
+        let handle: u64 = claim.handle;
+        let base_u: u64 = claim.base as u64;
         // Write 0xC3 (`ret`) at every byte of the freshly zeroed ordinary extent.
         // If NX were missing, `call base_u` would immediately execute `ret` and
         // return normally; with NX enforced, Ring-3 instruction fetch traps `#PF(21)`.
         let zero_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
         let fill_ok: bool8 = |kernel|::Kernel::memory_raw_fill(gate, handle, 0xc3u64, 1u64) == 0u64;
-        let raw: |extent|::Extent = extent as - |backing|::OrdinaryBacking;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let retired: u64 = |backing|::retire(move claim);
         transition zero_ok && fill_ok {
             true -> trigger_nx(gate, base_u),
             _ -> (51u64)
@@ -304,31 +300,20 @@ public machine run_direct_worker(
         blocks?
         terminates?
     {
-        let { extent, handle } = claim;
-        let base_u: u64 = extent.base as u64;
-        let len_u: u64 = extent.length;
+        let handle: u64 = claim.handle;
+        let base_u: u64 = claim.base as u64;
+        let len_u: u64 = claim.length;
         let zero_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
         let fill_ok: bool8 = |kernel|::Kernel::memory_raw_fill(gate, handle, 0x42u64, 0u64) == 0u64;
         let check_ok: bool8 = |kernel|::Kernel::memory_raw_check(gate, handle, 0x42u64, 0u64) == 0u64;
-        let restored: |extent|::Extent in |backing|::OrdinaryBacking = maybe_carve(extent);
-        let rel_ok: bool8 = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
+        let restored: |backing|::BackingClaim = |ord|::carve_claim(move claim);
+        let rel_ok: bool8 = blocks? |backing|::release_backing(gate, move restored) == 0u64;
         let backing_check_status: u64 = match zero_ok && fill_ok && check_ok && rel_ok {
             true -> 0u64,
             _ -> |kernel|::IO_ERROR
         };
         let _ok: bool8 = blocks? |c|::send_cmd(gate, ctrl_tx, backing_check_status, len_u, base_u, 0u64);
         blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, held, held_count)
-    }
-
-    machine maybe_carve(
-        ext: |extent|::Extent in |backing|::OrdinaryBacking
-    ) -> |extent|::Extent in |backing|::OrdinaryBacking
-        reaches none
-    {
-        transition ext.length >= 4096u64 {
-            true -> |ord|::verify_local_carving(ext),
-            _ -> (ext)
-        }
     }
 
     machine fail_direct(

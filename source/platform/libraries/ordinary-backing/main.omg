@@ -1,126 +1,199 @@
-// Ordinary backing allocation over Cathedral page grants, returning qualified
-// linear Omega `Extent` values (`Extent in OrdinaryBacking`) without duplicate
-// geometry fields. Supports direct bounded allocation, exclusive writable
-// handoff from a substituted allocator provider, and conserving vacant
-// sub-range split/merge for local fine-grained allocators.
-use {omega}/language/core/math/nat.omg;
-use {omega}/language/core/memory/content.omg;
-use {omega}/language/core/memory/extent.omg;
+// A grant is created only after a successful allocation or exclusive
+// receive and validation of the kernel mapping. A caller cannot acquire
+// arbitrary addresses by supplying unverified coordinates.
+use {omega}/language/core/memory/backing.omg as acquisition;
+use {omega}/language/core/memory/region.omg;
 use {omega}/language/core/memory/layout.omg;
-use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/types/reflect.omg;
 use {runtime}/kernel.omg;
+
+public data Ordinary {}
+public data Host {}
+public data Seal<b: address, n: u64, h: u64> [linear, erased] {}
+public domain<b: address, n: u64, h: u64> Seal<b, n, h>::Checked access |layout|::IssuedBy<|reflect|::callable(grant_extent)>;
+public data Request [linear] {
+    base: address;
+    length: u64;
+    handle: u64;
+    seal [erased]: Seal<base, length, handle> in Seal::Checked;
+}
+
+// The kernel can transfer live bytes. Never promise zero fill on receive.
+public CathedralOrdinaryBackingProvider satisfies |acquisition|::BackingAcquisition<Ordinary, |region|::ActiveVirtual, Host, Request, u64, u64> {
+    machine acquire(
+        host: @mutable Host,
+        request: Request
+    ) -> |acquisition|::BackingOutcome<|region|::ActiveVirtual, u64, u64>
+        reaches none
+    {
+        let { base, length, handle, seal } = move request;
+        let raw_seal: Seal<base, length, handle> = seal as - Seal::Checked;
+        let {} = raw_seal;
+        let result_value: |acquisition|::BackingOutcome<|region|::ActiveVirtual, u64, u64> = match length > 0 && (base as u64) <= 0xffffffffffffffffu64 - length {
+            true -> {
+                let raw: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length> = |region|::Region {};
+                |acquisition|::BackingOutcome::Acquired {
+                    mapping: |acquisition|::AcquiredRegion {
+                        base: base,
+                        length: length,
+                        ticket: handle,
+                        region: raw as + |region|::Region::Backed + |region|::Region::Vacant
+                    }
+                }
+            },
+            false -> |acquisition|::BackingOutcome::Failed { reason: |kernel|::BAD_ADDRESS }
+        };
+        result_value
+    }
+}
+
+public data Extent [linear] {
+    base: address;
+    length: u64;
+    region [erased]: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant;
+}
+
+machine grant_extent(
+    gate: @|kernel|::Gate,
+    handle: u64,
+    base: u64,
+    usable_bytes: u64
+) -> BackingResult
+    requires base != 0u64 && usable_bytes > 0u64 && base <= 0xffffffffffffffffu64 - usable_bytes
+    reaches none
+    blocks?
+{
+    let start: address = base as address;
+    let seal: Seal<start, usable_bytes, handle> = Seal {};
+    let request: Request = Request {
+        base: start,
+        length: usable_bytes,
+        handle: handle,
+        seal: seal as + Seal::Checked
+    };
+    mutable host: Host = Host {};
+    let issued: BackingResult = match |acquisition|::BackingAcquisition::<Ordinary, |region|::ActiveVirtual, Host, Request, u64, u64>::acquire(
+            @mutable host,
+            move request
+        ) {
+        |acquisition|::BackingOutcome::Acquired { mapping } -> {
+            let { base as first, length, ticket, region as proof } = move mapping;
+            let token: Lease<first, length, ticket> = Lease {};
+            BackingResult::Granted {
+                claim: BackingClaim {
+                    base: first,
+                    length: length,
+                    region: proof,
+                    handle: ticket,
+                    lease: token as + Lease::Issued
+                }
+            }
+        },
+        |acquisition|::BackingOutcome::AcquiredZeroed { mapping } -> {
+            let { base as first, length, ticket, region as proof } = move mapping;
+            let unknown: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, first, length> in |region|::Region::Backed & |region|::Region::Vacant = |region|::forget_zeroed::<|region|::ActiveVirtual, |region|::Access::ReadWrite, first, length>(proof);
+            let token: Lease<first, length, ticket> = Lease {};
+            BackingResult::Granted {
+                claim: BackingClaim {
+                    base: first,
+                    length: length,
+                    region: unknown,
+                    handle: ticket,
+                    lease: token as + Lease::Issued
+                }
+            }
+        },
+        |acquisition|::BackingOutcome::Failed { reason } -> {
+            let released: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+            BackingResult::Refused { code: reason }
+        }
+    };
+    issued
+}
+
+// Retire the address range before release, exclusive handoff or task exit.
+public machine retire(
+    claim: BackingClaim
+) -> u64
+    reaches none
+{
+    let { base, length, handle, region as proof, lease } = move claim;
+    let raw_lease: Lease<base, length, handle> = lease as - Lease::Issued;
+    let {} = raw_lease;
+    let raw: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length> = proof as - |region|::Region::Vacant - |region|::Region::Backed;
+    let {} = raw;
+    handle
+}
 
 public const STANDARD_ALIGN: u64 = 4096u64;
 public const MAX_BACKING_PAGES: u64 = 512u64;
 public const MAX_BACKING_BYTES: u64 = 2097152u64; // 512 * 4096
 
-// Qualification certifying an `Extent` carries fresh/recycled zeroed, writable,
-// non-executable Cathedral ordinary backing in the caller's address space, with
-// documented 4096-byte standard alignment and checked non-wrapping geometry.
-// Numeric geometry alone cannot mint this domain.
-public domain Extent::OrdinaryBacking requires |extent|::no_wrap(self.base, self.length) access |layout|::IssuedBy<|reflect|::callable(OrdinaryBackingGrant::issue)>;
-
-public machine OrdinaryBacking::content(
-    ext: @|extent|::Extent
-) -> |content|::IntervalSet<|nat|::Nat> satisfies |content|::Content<|extent|::Extent, |content|::IntervalSet<|nat|::Nat>>::project {
-    |content|::IntervalSet {
-        start: embed(ext.base) as |nat|::Nat,
-        end: (embed(ext.base) + embed(ext.length)) as |nat|::Nat
-    }
+public data BackingParts [linear] {
+    taken: Extent;
+    rest: Extent;
 }
 
-public boundary trait OrdinaryBackingGrant {
-    machine issue(
-        root: |extent|::Extent
-    ) -> |extent|::Extent
-        requires root.base != 0, |extent|::no_wrap(root.base, root.length)
-        ensures result in OrdinaryBacking, result.base == root.base, result.length == root.length
-        reaches none;
-}
-
-public CathedralOrdinaryBackingProvider satisfies OrdinaryBackingGrant {
-    machine issue(
-        root: |extent|::Extent
-    ) -> |extent|::Extent
-        requires root.base != 0, |extent|::no_wrap(root.base, root.length)
-        ensures result in OrdinaryBacking, result.base == root.base, result.length == root.length
-        reaches none
-    {
-        root
-    }
-}
-
-// Two disjoint sub-extents conserving `OrdinaryBacking` interval ownership.
-public data BackingParts {
-    taken: |extent|::Extent in OrdinaryBacking;
-    rest: |extent|::Extent in OrdinaryBacking;
-}
-
-// Splits a qualified `OrdinaryBacking` extent at `requested` bytes without any
-// kernel syscall or IPC, conserving its exact address interval.
 public machine split_backing(
-    whole: |extent|::Extent in OrdinaryBacking,
+    whole: Extent,
     requested: u64
 ) -> BackingParts
-    requires requested <= whole.length
-    ensures result.taken.base == whole.base, result.taken.length == requested, result.taken.length <= whole.length, result.rest.length == whole.length - requested, embed(result.taken.length) + embed(result.rest.length) == embed(whole.length), requested != 0
-        || result.rest.base == whole.base, result.rest.length == 0
-        || embed(result.rest.base) == embed(whole.base) + embed(requested), |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(OrdinaryBacking::content(old(@whole)), separate(OrdinaryBacking::content(@result.taken), OrdinaryBacking::content(@result.rest)))
+    requires requested <= whole.length, (whole.base as u64) <= 0xffffffffffffffffu64 - whole.length
+    ensures result.taken.base == whole.base, result.taken.length == requested, result.rest.length == whole.length - requested, (result.rest.base as u64) <= 0xffffffffffffffffu64 - result.rest.length, result.rest.length == 0
+        || embed(result.rest.base) == embed(whole.base) + embed(requested)
     reaches none
 {
-    let { base, length } = whole;
-    let outcome: BackingParts = match requested == 0 {
-        true ->
-            BackingParts {
-                taken: |extent|::Extent { base: base, length: requested } as + OrdinaryBacking,
-                rest: |extent|::Extent { base: base, length: length - requested } as + OrdinaryBacking
-            },
-        false ->
-            match requested == length {
-                true ->
-                    BackingParts {
-                        taken: |extent|::Extent { base: base, length: requested } as + OrdinaryBacking,
-                        rest: |extent|::Extent { base: base, length: length - requested } as + OrdinaryBacking
-                    },
-                false ->
-                    BackingParts {
-                        taken: |extent|::Extent { base: base, length: requested } as + OrdinaryBacking,
-                        rest: |extent|::Extent { base: base + requested, length: length - requested } as + OrdinaryBacking
-                    }
-            }
+    let { base, length, region as proof } = move whole;
+    let remaining: u64 = length - requested;
+    let second: address = match remaining == 0 {
+        true -> base,
+        false -> base + requested
     };
-    outcome
+    let parts: |region|::VacantRegionParts<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, requested, second, remaining> = |region|::split_vacant::<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length, requested, second, remaining>(proof);
+    let { left, right } = parts;
+    BackingParts {
+        taken: Extent { base: base, length: requested, region: left },
+        rest: Extent { base: second, length: remaining, region: right }
+    }
 }
 
-// Merges two adjacent qualified `OrdinaryBacking` extents back into one.
 public machine merge_backing(
-    left: |extent|::Extent in OrdinaryBacking,
-    right: |extent|::Extent in OrdinaryBacking
-) -> |extent|::Extent in OrdinaryBacking
-    requires embed(left.length) + embed(right.length) <= 0xFFFF_FFFF_FFFF_FFFF, left.length == 0
+    left: Extent,
+    right: Extent
+) -> Extent
+    requires embed(left.length) + embed(right.length) <= 0xffffffffffffffff, left.length == 0
         || right.length == 0
         || embed(right.base) == embed(left.base) + embed(left.length)
     ensures embed(result.length) == embed(left.length) + embed(right.length), left.length == 0
         || result.base == left.base, left.length != 0
-        || result.base == right.base, |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(separate(OrdinaryBacking::content(old(@left)), OrdinaryBacking::content(old(@right))), OrdinaryBacking::content(@result))
+        || result.base == right.base
     reaches none
 {
-    let { base as l_base, length as l_len } = left;
-    let { base as r_base, length as r_len } = right;
-    let outcome: |extent|::Extent in OrdinaryBacking = match l_len == 0 {
-        true -> |extent|::Extent { base: r_base, length: l_len + r_len } as + OrdinaryBacking,
-        false -> |extent|::Extent { base: l_base, length: l_len + r_len } as + OrdinaryBacking
+    let { base as first, length as prefix, region as first_proof } = move left;
+    let { base as second, length as suffix, region as second_proof } = move right;
+    let start: address = match prefix == 0 {
+        true -> second,
+        false -> first
     };
-    outcome
+    let total: u64 = prefix + suffix;
+    let merged: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, start, total> in |region|::Region::Backed & |region|::Region::Vacant = |region|::merge_vacant::<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, first, prefix, second, suffix, start, total>(
+        first_proof,
+        second_proof
+    );
+    Extent { base: start, length: total, region: merged }
 }
 
-// Linear ordinary-backing claim: `extent` is the sole carrier of base address,
-// usable byte length, and `OrdinaryBacking` qualification; `handle` is the
-// kernel capability required to release or transfer that backing.
+// Pair custody of the complete interval with its kernel handle. Carving
+// cannot authorize a release until the original range has been restored.
+public data Lease<b: address, n: u64, h: u64> [linear, erased] {}
+public domain<b: address, n: u64, h: u64> Lease<b, n, h>::Issued access |layout|::IssuedBy<|reflect|::callable(grant_extent)>;
+
 public data BackingClaim [linear] {
-    extent: |extent|::Extent in OrdinaryBacking;
+    base: address;
+    length: u64;
     handle: u64;
+    region [erased]: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant;
+    lease [erased]: Lease<base, length, handle> in Lease::Issued;
 }
 
 public data BackingResult {
@@ -204,21 +277,9 @@ public machine allocate_bytes(
         let usable_bytes: u64 = expected_pages * STANDARD_ALIGN;
         let base_ok: bool8 = base != 0u64 && base < |kernel|::ERROR_BASE && (base & 4095u64) == 0u64 && actual_pages == expected_pages && base <= 0xffffffffffffffffu64 - usable_bytes;
         transition base_ok {
-            true -> grant_extent(handle, base, usable_bytes),
+            true -> blocks? grant_extent(gate, handle, base, usable_bytes),
             _ -> blocks? rollback(gate, handle)
         }
-    }
-
-    machine grant_extent(
-        handle: u64,
-        base: u64,
-        usable_bytes: u64
-    ) -> BackingResult
-        requires base != 0u64 && base <= 0xffffffffffffffffu64 - usable_bytes
-        reaches none
-    {
-        let ext: |extent|::Extent in OrdinaryBacking = OrdinaryBackingGrant::issue(|extent|::Extent { base: base as address, length: usable_bytes }) as + OrdinaryBacking;
-        BackingResult::Granted { claim: BackingClaim { extent: ext, handle: handle } }
     }
 
     machine rollback(
@@ -241,11 +302,7 @@ public machine release_backing(
     reaches none
     blocks?
 {
-    let { extent, handle } = claim;
-    let raw: |extent|::Extent = extent as - OrdinaryBacking;
-    let { base, length } = raw;
-    let _b: address = base;
-    let _l: u64 = length;
+    let handle: u64 = retire(move claim);
     blocks? |kernel|::Kernel::memory_release(gate, handle)
 }
 
@@ -262,11 +319,7 @@ public machine transfer_exclusive_writable(
     reaches none
     blocks?
 {
-    let { extent, handle } = claim;
-    let raw: |extent|::Extent = extent as - OrdinaryBacking;
-    let { base, length } = raw;
-    let _b: address = base;
-    let _l: u64 = length;
+    let handle: u64 = retire(move claim);
     let unmap_rc: u64 = blocks? |kernel|::Kernel::memory_unmap_object(gate, handle);
     transition unmap_rc == 0u64 {
         true -> blocks? send_exclusive(gate, endpoint, handle),
@@ -306,7 +359,7 @@ public machine transfer_exclusive_writable(
 // Client-side acceptance of exclusive writable backing sent by a substituted
 // allocator provider: receives the transferred handle, maps it writable + NX,
 // verifies its actual usable byte length covers `min_bytes` at `align`, and
-// wraps it as a linear `BackingClaim` (`Extent in OrdinaryBacking`).
+// wraps it as a linear claim over the complete writable region.
 public machine accept_provider_backing(
     gate: @|kernel|::Gate,
     endpoint: u64,
@@ -398,21 +451,9 @@ public machine accept_provider_backing(
         let base: u64 = |kernel|::Kernel::memory_address(gate, handle);
         let base_ok: bool8 = base != 0u64 && base < |kernel|::ERROR_BASE && (base & 4095u64) == 0u64 && base <= 0xffffffffffffffffu64 - usable_bytes;
         transition base_ok {
-            true -> grant_extent(handle, base, usable_bytes),
+            true -> blocks? grant_extent(gate, handle, base, usable_bytes),
             _ -> blocks? drop_invalid(gate, handle)
         }
-    }
-
-    machine grant_extent(
-        handle: u64,
-        base: u64,
-        usable_bytes: u64
-    ) -> BackingResult
-        requires base != 0u64 && base <= 0xffffffffffffffffu64 - usable_bytes
-        reaches none
-    {
-        let ext: |extent|::Extent in OrdinaryBacking = OrdinaryBackingGrant::issue(|extent|::Extent { base: base as address, length: usable_bytes }) as + OrdinaryBacking;
-        BackingResult::Granted { claim: BackingClaim { extent: ext, handle: handle } }
     }
 
     machine drop_invalid(
