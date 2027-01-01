@@ -68,11 +68,19 @@ public machine propose(
     item: |browser|::Entry
 ) {
     let a: |browser|::Intent = s.browser_session.intent;
+    let creating: bool = a.verb == |browser|::CREATE || a.verb == |browser|::MKDIR;
+    let path: |documents|::Path = match creating {
+        true -> |catalogue|::path_for(@s.browser_session.catalogue, a.id, @a.name, a.length),
+        false -> |catalogue|::path_for(@s.browser_session.catalogue, item.parent, @item.name, item.length)
+    };
+    let action: u64 = match a.verb == |browser|::MKDIR {
+        true -> |documents|::MKDIR,
+        false -> |documents|::CREATE
+    };
     let asked: bool = match {
-        a.verb == |browser|::CREATE && a.id == 0 && s.directories.documents != 0 ->
-            |documents|::ask(@mutable s.review, slot, holder, |documents|::CREATE, s.browser_session.request.serial, a.name, a.length),
+        creating && s.directories.documents != 0 -> |documents|::ask_path(@mutable s.review, slot, holder, action, s.browser_session.request.serial, @path),
         a.verb == |browser|::OPEN && item.kind == |browser|::TEXT && s.editor.slot == 0 ->
-            |documents|::ask(@mutable s.review, slot, holder, |documents|::EDIT, s.browser_session.request.serial, item.name, item.length),
+            |documents|::ask_path(@mutable s.review, slot, holder, |documents|::EDIT, s.browser_session.request.serial, @path),
         _ -> false
     };
     match asked {
@@ -121,15 +129,13 @@ machine editor(
             };
             match words[0] == |edit|::PUBLISH && reply[0] == 0 && s.editor.session.request.pending {
                 true -> {
-                    let e: |browser|::Entry = s.editor.file;
-                    match |disk|::valid(@s.editor.session.candidate) && |documents|::ask(
+                    match |disk|::valid(@s.editor.session.candidate) && |documents|::ask_path(
                             @mutable s.review,
                             slot,
                             holder,
                             |documents|::SAVE,
                             s.editor.session.request.serial,
-                            e.name,
-                            e.length
+                            @s.editor.path
                         ) {
                         true -> |level|::notify(@mutable s.world, 0),
                         false -> {
@@ -191,7 +197,7 @@ machine current(
             denied(),
         !approve || !(blocks? |catalogue|::list(gate, s, now)) || !|browser|::valid(@s.browser_session.catalogue, s.browser_session.intent) -> done(s, false),
         !|consent|::redeem(@mutable s.browser_session.request, s.review.request) -> done(s, false),
-        s.review.action == |documents|::CREATE -> {
+        s.review.action == |documents|::CREATE || s.review.action == |documents|::MKDIR -> {
             let ok: bool = blocks? |disk|::create(gate, s, now);
             transition {
                 _ -> done(s, ok)
@@ -219,14 +225,13 @@ machine publish(
     // Re-resolve both paths in this Matrix. Storage checks the exact
     // revision again on PUBLISH. An editor may outlive the browser.
     let dir: [u64; 4] = [0x746e656d75636f44, 0x73, 0, 0];
-    let name: [u64; 8] = |documents|::describe(@s.review);
-    let text: [u64; 4] = [name[4], name[5], name[6], 0];
+    let text: [u64; 4] = |documents|::encoded(@s.editor.path.bytes, s.editor.path.length);
     let parent: u64 = |listing|::realm(s);
     match {
         !approve -> {
             _ = |edit|::finish(@mutable s.editor.session, |edit|::DENIED, 0);
         },
-        root == 0 || (blocks? |listing|::find(gate, s, now, parent, @dir)) != root || (blocks? |listing|::find(gate, s, now, root, @text)) != e.id -> {
+        root == 0 || (blocks? |listing|::find(gate, s, now, parent, @dir)) != root || (blocks? |listing|::find_path(gate, s, now, root, @text)) != e.id || s.editor.source_revision != s.store.revision || parent != |listing|::realm(s) -> {
             _ = |edit|::finish(@mutable s.editor.session, |edit|::CONFLICT, 0);
         },
         _ -> blocks? |disk|::save(gate, s, now)
@@ -306,6 +311,8 @@ public machine install(
     s.editor.slot = slot;
     s.editor.incarnation = s.slots[slot].listener.incarnation;
     s.editor.root = s.directories.documents;
+    s.editor.source_revision = s.browser_source_revision;
+    s.editor.path = |catalogue|::path_for(@s.browser_session.catalogue, file.parent, @file.name, file.length);
     s.editor.file = file;
     s.editor.copy.length = s.invitation.length;
     s.editor.copy.bytes = s.invitation.bytes;

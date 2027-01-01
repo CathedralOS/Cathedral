@@ -111,10 +111,10 @@ open the document, then use **Ctrl+S** to propose saving an edit. Use
 the linked tools.
 
 On QEMU open **Apps** and press **F** for [Files](wiki/architecture/distribution/workspace.md#files-and-named-documents-in-the-installed-matrix).
-Choose **Documents** with **Left**. Press **F2** to create a named document.
-The current Matrix's bar reviews creation, opening in Folio and saving.
-The guest currently offers a single folder. CINE also supports subfolders
-and choosing another editor such as [Jot](wiki/architecture/distribution/apps/notes.md#jot).
+Choose **Documents** with **Left**. Use **F3** to create a folder and **F2**
+to create a document. **Enter** opens the selection. **Backspace** goes up
+when the search field is empty. The Matrix bar shows the relative path
+for creation, opening in Folio and saving. CINE can also choose another editor such as [Jot](wiki/architecture/distribution/apps/notes.md#jot).
 
 On either target, open two apps, click the four-square grid and press
 **T** to tile them. Click inside a pane to type there. Open the grid and

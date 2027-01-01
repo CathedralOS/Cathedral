@@ -26,7 +26,8 @@ public machine run_files(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     let ok: bool8 = blocks? browse(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, reboot, 0, "outer", sbuf) && blocks? |nested|::nested_enter(
         flow,
         qb,
@@ -43,11 +44,11 @@ public machine run_files(
     ) && blocks? browse(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, reboot, 1, "inner", sbuf);
     match ok {
         true -> {
-            |console|::Console::write_line("PASS: Files role, owner-reviewed Folio document, Applications/Scratch launch and separate nested Notes");
-            true
+            |console|::Console::write_line("PASS: Files role, reviewed memo/memo in Folio, Applications/Scratch launch and separate nested Notes");
         },
-        false -> false
-    }
+        false -> {}
+    };
+    ok
 }
 
 machine browse(
@@ -68,7 +69,8 @@ machine browse(
     requires depth <= 1
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     // The nested bar is 96px higher and its grid contains one fewer pin.
     let bar: u64 = 720 - depth * 96;
     let folder: u64 = 176 + depth * 48;
@@ -259,7 +261,8 @@ machine document(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     mutable q: |ppm|::QueryList;
     |ppm|::q_init(@mutable q);
     // Opening Files and deciding a review must return keyboard input
@@ -289,7 +292,45 @@ machine document(
         "Documents tab",
         sbuf
     );
-    let ready: bool8 = home && match reboot {
+    // Create a folder and a same-named document inside it. A save at
+    // the root must not satisfy the check after the cold reboot.
+    |ppm|::q_init(@mutable q);
+    let created: bool8 = home && (reboot || (blocks? |ses|::key(flow, qb, "f3") && |ppm|::q_add_px(@mutable q, 404, 340, 38, 52, 74) && blocks? |ses|::scan_q(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        @q,
+        |ses|::SER_NONE,
+        "",
+        0,
+        0,
+        "New folder",
+        sbuf
+    ) && blocks? |ses|::type_ascii(flow, qb, "memo") && blocks? |ses|::key(flow, qb, "ret") && blocks? review(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        true,
+        false,
+        sbuf
+    )));
+    |ppm|::q_init(@mutable q);
+    let entered: bool8 = created && |ppm|::q_add_px(@mutable q, 404, 308, 32, 71, 91) && |ppm|::q_add_px(@mutable q, 256, 746, 145, 228, 255)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "folder in Documents", sbuf)
+        && blocks? |ses|::key(flow, qb, "ret");
+    let ready: bool8 = entered && match reboot {
         true -> true,
         false -> {
             |ppm|::q_init(@mutable q);
@@ -320,6 +361,7 @@ machine document(
                 png_s,
                 out_dir,
                 allowed_panic,
+                true,
                 true,
                 sbuf
             )
@@ -362,6 +404,7 @@ machine document(
         out_dir,
         allowed_panic,
         true,
+        true,
         sbuf
     ) && blocks? edit(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, reboot, sbuf);
     edited && blocks? |ses|::click(flow, qb, st, 346, 699) && blocks? |ses|::scan_q(
@@ -395,24 +438,39 @@ machine review(
     out_dir: @[u8],
     allowed_panic: @[u8],
     approve: bool8,
+    nested_path: bool8,
     sbuf: @mutable |qmp|::SerialBuf
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
-    // Look for the title of 'memo' and both chrome buttons before
-    // deciding. The editor and Files have no access to this bar.
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
+    // "memo/memo" starts 30 pixels left of "memo". Check both
+    // components on the trusted bar before clicking either button.
     mutable q: |ppm|::QueryList;
     |ppm|::q_init(@mutable q);
-    |ppm|::q_add_px(@mutable q, 292, 723, 145, 228, 255) && |ppm|::q_add_px(@mutable q, 442, 706, 32, 45, 67) && |ppm|::q_add_px(
-        @mutable q,
-        638,
-        706,
-        83,
-        113,
-        138
-    ) && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "owner review of memo", sbuf)
-        && blocks? |ses|::click(
+    let title: bool8 = match nested_path {
+        true -> |ppm|::q_add_px(@mutable q, 262, 723, 145, 228, 255) && |ppm|::q_add_px(@mutable q, 322, 723, 145, 228, 255),
+        false -> |ppm|::q_add_px(@mutable q, 292, 723, 145, 228, 255)
+    };
+    title && |ppm|::q_add_px(@mutable q, 442, 706, 32, 45, 67) && |ppm|::q_add_px(@mutable q, 638, 706, 83, 113, 138) && blocks? |ses|::scan_q(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        @q,
+        |ses|::SER_NONE,
+        "",
+        0,
+        0,
+        "owner review of memo",
+        sbuf
+    ) && blocks? |ses|::click(
         flow,
         qb,
         st,
@@ -439,7 +497,8 @@ machine edit(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     mutable q: |ppm|::QueryList;
     |ppm|::q_init(@mutable q);
     let opened: bool8 = |ppm|::q_add_px(@mutable q, 393, 269, 18, 54, 67) && |ppm|::q_add_px(@mutable q, 393, 285, 18, 54, 67) && |ppm|::q_add_px(
@@ -492,7 +551,7 @@ machine edit(
                 0,
                 "Folio draft",
                 sbuf
-            ) && blocks? |ses|::key(flow, qb, "f1") && blocks? review(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, false, sbuf)
+            ) && blocks? |ses|::key(flow, qb, "f1") && blocks? review(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, false, true, sbuf)
                 && |ppm|::q_add_px(@mutable refused, 393, 285, 66, 45, 41) && |ppm|::q_add_px(@mutable refused, 416, 300, 156, 202, 255)
                 // Wait for the active task marker too. The editor can repaint
                 // before the owner has retired the previous Save question.
@@ -513,7 +572,7 @@ machine edit(
                 0,
                 "declined save kept the draft",
                 sbuf
-            ) && blocks? |ses|::key(flow, qb, "f1") && blocks? review(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, true, sbuf)
+            ) && blocks? |ses|::key(flow, qb, "f1") && blocks? review(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, true, true, sbuf)
     };
     saved && |ppm|::q_add_px(@mutable q, 393, 285, 18, 54, 67) && |ppm|::q_add_px(@mutable q, 324, 746, 145, 228, 255) && blocks? |ses|::scan_q(
         flow,

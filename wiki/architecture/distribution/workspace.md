@@ -144,14 +144,15 @@ its own objects. There is no in-session guest picker for replacements yet.
   the requesting instance through placement and starts a sibling with
   its own grants. Files receives a result ticket. It cannot select or
   close other tasks, control layout or acquire their storage.
-* In **Documents**, press **F2**, type a name and press **Enter**. Approve
-  creation in the bar. Names use up to 24 lowercase letters, digits or
-  internal spaces. The owner stores a named NTS1 record under its
-  `Documents` folder.
+* In **Documents**, press **F3** for a folder or **F2** for a document.
+  Type a name and press **Enter**. Check the relative path and approve
+  creation in the bar. Use lowercase letters, digits and internal spaces.
+  Press **Enter** on a folder to browse it. **Backspace** goes up when
+  the filter is empty. The owner stores a named NTS1 record for a document.
 * Select the document and press **Enter**. Review its name and **Edit in
   Folio** in the bar. Approving offers one copy of that edition to a fresh
   editor. Type and press **F1**, then review **Save** in the bar. The owner
-  checks the name, object and expected edition before publishing. A declined
+  checks the path, storage binding, object and expected edition before publishing. A declined
   save keeps the draft in Folio. Close the shared editor before opening
   another document.
 
@@ -195,7 +196,17 @@ listed object and revision through the owner's scoped storage connection.
 A changed listing invalidates the selection. The selected image still
 passes through normal admission.
 
-This guest view has one level of documents, one shared editor at a time
-and up to 48 visible entries including applications. Applications are
-listed first. An installation without the Files role binding keeps the
-regular Apps grid.
+Below `Documents` only entries with media type `inode/directory` are
+traversed. An untyped child could contain private data. The owner scans
+breadth first and returns each storage sheet before opening another.
+Applications come first in the 48-entry limit. The guest allows one
+shared editor at a time. An installation without the Files role binding
+keeps the regular Apps grid.
+
+The [review policy](../../../source/distribution/matrix/service/requests/documents.omg)
+requires the complete relative path to fit the bar's 24 bytes, including
+separators, and the resolver's eight components. Longer paths are skipped
+in listings and refused on creation. The owner constructs these paths
+from the listing. Each client supplies only a leaf and a selection from
+the current snapshot. Changing the parent invalidates the selection.
+Saving after closing Files uses the path recorded with the editor.

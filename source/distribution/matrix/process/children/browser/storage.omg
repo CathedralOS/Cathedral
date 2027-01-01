@@ -14,7 +14,9 @@ use {delivery}/transfer.omg;
 use {delivery}/edit.omg;
 use {notes}/operations.omg as notes;
 use {notes}/document/encoding.omg;
+use {policy}/requests/discovery.omg;
 use {policy}/requests/documents.omg;
+use {delivery}/browser.omg;
 use launch/funding.omg;
 
 public machine valid(
@@ -114,21 +116,36 @@ public machine create(
     blocks?
     terminates?
 {
-    let name: [u64; 8] = |documents|::describe(@s.review);
+    let intent: |browser|::Intent = s.browser_session.intent;
+    let parent: u64 = match intent.id == 0 {
+        true -> s.directories.documents,
+        false -> intent.id
+    };
+    // Only the approved leaf goes on disk. The path is for review.
+    let name: [u64; 4] = |documents|::encoded(@intent.name, intent.length);
     mutable words: [u64; 2048];
-    words[0] = name[4];
-    words[1] = name[5];
-    words[2] = name[6];
-    // 64 bytes of name + media metadata followed by an empty NTS1 record.
-    words[4] = 0x616c702f74786574;
-    words[5] = 0x6e69;
-    words[8] = 0x3153544e;
+    words[0] = name[0];
+    words[1] = name[1];
+    words[2] = name[2];
+    let size: u64 = match intent.verb == |browser|::MKDIR {
+        true -> {
+            words[4] = |discovery|::DIRECTORY_LOW;
+            words[5] = |discovery|::DIRECTORY_HIGH;
+            64
+        },
+        false -> {
+            words[4] = 0x616c702f74786574;
+            words[5] = 0x6e69;
+            words[8] = 0x3153544e;
+            68
+        }
+    };
     let frame: [u64; 8] = [
         |matrix|::STORAGE_BASE +% |operations|::CREATE_NAMED,
         0,
         0,
-        s.directories.documents,
-        68,
+        parent,
+        size,
         0,
         0,
         0

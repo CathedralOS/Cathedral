@@ -8,6 +8,62 @@ public const RETURN_FOCUS: u64 = 0x315355434f464443;
 public const CREATE: u64 = 1;
 public const EDIT: u64 = 2;
 public const SAVE: u64 = 3;
+public const MKDIR: u64 = 4;
+
+// The chrome has room for exactly 24 bytes. Assemble only whole, checked
+// components. Never grant access on the strength of a truncated label.
+public data Path [copy] {
+    bytes: [u8; 24];
+    length: u64;
+    depth: u64;
+}
+
+public machine prepend(
+    path: @mutable Path,
+    name: @[u8; 24],
+    n: u64
+) -> bool {
+    let gap: u64 = match path.length == 0 {
+        true -> 0,
+        false -> 1
+    };
+    let size: u64 = n +| gap +| path.length;
+    transition {
+        size > 24 || path.depth >= 8 || !named(name, n) -> (false),
+        _ -> {
+            mutable result: Path;
+            result.length = size;
+            result.depth = path.depth + 1;
+            join(@mutable result.bytes, name, n, @path.bytes, size, 0);
+            $path = result;
+            true
+        }
+    }
+    machine join(
+        out: @mutable [u8; 24],
+        name: @[u8; 24],
+        n: u64,
+        tail: @[u8; 24],
+        size: u64,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        transition i < size && i < 24 {
+            true -> {
+                out[i] = match {
+                    i < n -> name[i],
+                    i == n -> 47,
+                    _ -> tail[(i -| n) -| 1]
+                };
+                transition {
+                    _ -> join(out, name, n, tail, size, i + 1)
+                }
+            },
+            false -> {}
+        }
+    }
+}
 
 public data Question {
     serial: u64;
@@ -50,16 +106,28 @@ public machine ask(
     title: [u8; 24],
     n: u64
 ) -> bool {
-    transition request != 0 && q.action == 0 && q.serial < 0xffffffffffffffff && slot > 0 && slot <= 3 && holder != 0 && action >= CREATE && action <= SAVE
-            && named(@title, n) {
+    mutable path: Path;
+    prepend(@mutable path, @title, n) && ask_path(q, slot, holder, action, request, @path)
+}
+
+public machine ask_path(
+    q: @mutable Question,
+    slot: u64,
+    holder: u64,
+    action: u64,
+    request: u64,
+    path: @Path
+) -> bool {
+    transition request != 0 && q.action == 0 && q.serial < 0xffffffffffffffff && slot > 0 && slot <= 3 && holder != 0 && action >= CREATE && action <= MKDIR
+            && path.length > 0 && path.length <= 24 && path.depth > 0 && path.depth <= 8 {
         true -> {
             q.serial = q.serial + 1;
             q.action = action;
             q.request = request;
             q.slot = slot;
             q.holder = holder;
-            q.title = title;
-            q.length = n;
+            q.title = path.bytes;
+            q.length = path.length;
             true
         },
         false -> (false)
@@ -93,28 +161,41 @@ public machine describe(
             words[1] = q.serial;
             words[2] = q.action;
             words[3] = q.length;
-            pack(@mutable words, q, 0);
+            let title: [u64; 4] = encoded(@q.title, q.length);
+            words[4] = title[0];
+            words[5] = title[1];
+            words[6] = title[2];
         },
-        false -> {
-        }
+        false -> {}
     };
     words
+}
+
+// Shared by the review frame, storage metadata and path lookup.
+// The unused bytes and fourth word remain zero.
+public machine encoded(
+    name: @[u8; 24],
+    n: u64
+) -> [u64; 4] {
+    mutable words: [u64; 4];
+    pack(@mutable words, name, n, 0);
+    words
     machine pack(
-        words: @mutable [u64; 8],
-        q: @Question,
+        words: @mutable [u64; 4],
+        name: @[u8; 24],
+        n: u64,
         i: u64
     )
         terminates by i -> |nat|::Nat::IncreasingTo(24u64)
     {
-        transition i < 24 && i < q.length {
+        transition i < 24 && i < n {
             true -> {
-                words[4 + i / 8] = words[4 + i / 8] | ((q.title[i] as u64) << ((i % 8) * 8));
+                words[i / 8] = words[i / 8] | ((name[i] as u64) << ((i % 8) * 8));
                 transition {
-                    _ -> pack(words, q, i + 1)
+                    _ -> pack(words, name, n, i + 1)
                 }
             },
-            false -> {
-            }
+            false -> {}
         }
     }
 }

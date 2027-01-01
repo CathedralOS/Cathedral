@@ -37,14 +37,20 @@ public machine list(
     let folder: u64 = context.directories.applications;
     let root: u64 = context.directories.documents;
     let apps: bool = realm && (folder == 0 || blocks? page(gate, context, now, |discovery|::Area::Applications, folder, 0, 0));
-    let documents: bool = apps && (root == 0 || blocks? page(gate, context, now, |discovery|::Area::Documents, root, 0, 0));
+    let start: u64 = context.browser_session.catalogue.count;
+    let documents: bool = apps && (root == 0 || (blocks? page(gate, context, now, |discovery|::Area::Documents, root, 0, 0) && blocks? folders(
+        gate,
+        context,
+        now,
+        start
+    )));
     // An ENTRIES exchange may refresh the upstream binding. Discard a
     // mixed scan and require a new selection across binding revisions,
     // even if the replacement happens to use the same object numbers.
     let complete: bool = documents && source == context.store.revision && parent == |listing|::realm(context);
     let same: bool = source == context.browser_source_revision && root == old.documents && folder == old.applications;
     let create: u64 = match root != 0 && context.browser_session.catalogue.count < 48 {
-        true -> 1 << |browser|::CREATE,
+        true -> (1 << |browser|::CREATE) | (1 << |browser|::MKDIR),
         false -> 0
     };
     transition {
@@ -60,6 +66,60 @@ public machine list(
             context.browser_session.catalogue.epoch = 0;
             context.browser_session.catalogue.count = 0;
             false
+        }
+    }
+}
+
+// The snapshot doubles as a bounded breadth-first queue. No ENTRIES
+// sheet stays lent while asking the owner for the next folder.
+machine folders(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    i: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        i >= 48 || i >= context.browser_session.catalogue.count || context.browser_session.catalogue.count >= 48 -> (true),
+        context.browser_session.catalogue.items[i].kind != |browser|::FOLDER -> blocks? folders(gate, context, now, i + 1),
+        _ -> {
+            let id: u64 = context.browser_session.catalogue.items[i].id;
+            transition blocks? page(gate, context, now, |discovery|::Area::Documents, id, 0, 0) {
+                true -> blocks? folders(gate, context, now, i + 1),
+                false -> (false)
+            }
+        }
+    }
+}
+
+public machine path_for(
+    c: @|browser|::Catalogue,
+    parent: u64,
+    name: @[u8; 24],
+    n: u64
+) -> |documents|::Path {
+    mutable path: |documents|::Path;
+    let invalid: |documents|::Path;
+    transition |documents|::prepend(@mutable path, name, n) && ancestors(c, parent, @mutable path, 0) {
+        true -> (path),
+        false -> (invalid)
+    }
+    machine ancestors(
+        c: @|browser|::Catalogue,
+        id: u64,
+        path: @mutable |documents|::Path,
+        depth: u64
+    ) -> bool
+        terminates by depth -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        let e: |browser|::Entry = |browser|::find(c, id);
+        transition {
+            id == 0 -> (true),
+            depth >= 8 || e.kind != |browser|::FOLDER || !|documents|::prepend(path, @e.name, e.length) -> (false),
+            _ -> ancestors(c, e.parent, path, depth + 1)
         }
     }
 }
@@ -92,7 +152,7 @@ machine page(
     let last: u64 = result.words[2];
     let valid: bool = result.words[0] == 0 && count <= |listing|::ROWS && (count == 0 || result.attachment != 0);
     let copied: bool = match valid && count > 0 {
-        true -> blocks? rows(gate, context, result.attachment, count, after, 0, area),
+        true -> blocks? rows(gate, context, result.attachment, count, after, 0, area, parent),
         false -> valid
     };
     blocks? |exchange|::release(gate, result.attachment);
@@ -111,7 +171,8 @@ machine rows(
     count: u64,
     after: u64,
     row: u64,
-    area: |discovery|::Area
+    area: |discovery|::Area,
+    parent: u64
 ) -> bool
     reaches none
     blocks?
@@ -130,9 +191,9 @@ machine rows(
             let ok: bool = first == 0 && second == 0 && header[0] > after;
             transition ok {
                 true -> {
-                    add(context, @header, @media, area);
+                    add(context, @header, @media, area, parent);
                     transition {
-                        _ -> blocks? rows(gate, context, sheet, count, header[0], row + 1, area)
+                        _ -> blocks? rows(gate, context, sheet, count, header[0], row + 1, area, parent)
                     }
                 },
                 false -> (false)
@@ -145,35 +206,43 @@ machine add(
     context: @mutable |shared_state|::State,
     header: @[u64; 8],
     media: @[u64; 8],
-    area: |discovery|::Area
+    area: |discovery|::Area,
+    parent: u64
 ) {
     let program: u64 = header[0];
     let entry: |discovery|::Candidate = |discovery|::classify(@mutable context.directories, area, header, media);
     let apps: bool = entry in |discovery|::Candidate::Program;
     let public_app: bool = program != context.launcher_object && program != context.background_object && program != context.browser_grant.program;
     let i: u64 = context.browser_session.catalogue.count;
-    match ((apps && public_app) || entry in |discovery|::Candidate::Text) && i < 48 {
+    let folder: bool = entry in |discovery|::Candidate::Folder;
+    match ((apps && public_app) || folder || entry in |discovery|::Candidate::Text) && i < 48 {
         true -> {
             let size: u64 = length(header, 0) & 255;
-            let kind: u64 = match apps {
-                true -> |browser|::PROGRAM,
-                false -> |browser|::TEXT
+            let kind: u64 = match {
+                apps -> |browser|::PROGRAM,
+                folder -> |browser|::FOLDER,
+                _ -> |browser|::TEXT
+            };
+            let container: u64 = match apps || parent == context.directories.documents {
+                true -> 0,
+                false -> parent
             };
             let packed: [u64; 8] = [
                 0,
                 1,
                 program,
                 header[1],
-                kind | (size << 8),
+                kind | (size << 8) | ((container & 0xffffffffffff) << 16),
                 header[2],
                 header[3],
                 header[4]
             ];
             let e: |browser|::Entry = |browser|::decode(@packed);
-            match e.id != 0 && (apps || |documents|::named(@e.name, e.length)) {
+            match e.id != 0 && (apps || path_for(@context.browser_session.catalogue, container, @e.name, e.length).length != 0) {
                 true -> {
                     let old: |browser|::Entry = context.browser_session.catalogue.items[i];
-                    match old.id != e.id || old.kind != e.kind || old.revision != e.revision || old.length != e.length || !same_name(@old.name, @e.name, 0) {
+                    match old.id != e.id || old.parent != e.parent || old.kind != e.kind || old.revision != e.revision || old.length != e.length
+                            || !same_name(@old.name, @e.name, 0) {
                         true -> {
                             context.browser_session.catalogue.epoch = 0;
                         },

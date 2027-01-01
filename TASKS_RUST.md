@@ -6,6 +6,36 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Files and storage on the installed desktop
+
+[Files](wiki/architecture/distribution/workspace.md#files-and-named-documents-in-the-installed-matrix)
+can create directories under Documents. Only `inode/directory` descendants
+are traversed. Review binds the complete relative path to the selected
+entry and request. The editor retains the path and the storage binding
+revision. It rechecks the root, path, object and binding before publishing
+with the expected document revision. The reference limits are eight
+components and 24 bytes including separators, with 48 catalogue entries.
+
+Both `desktop-files` boots passed on QEMU/OVMF, q35 TCG with one CPU
+and 256 MiB. The first created `memo/memo`, retained a draft after a
+declined save and published it on approval. The second reopened `ink`
+from the same disk. Both also exercised Scratch and separate nested Notes.
+The installer verified 1,491 records. Comparing the disk to the pre-compaction
+image with `verify-guards` at offset 4,096 and length 33,554,432 passed.
+The hosted Matrix policy executable passed, including path bounds and
+rejection of untyped children and unrepresentable folder IDs.
+
+This was a compatibility run. Use the kernel from the current smoke
+below. Its EFI was byte-identical to the one staged for the desktop.
+For the userland build, an isolated Cathedral checkout at `fc51fda2`
+used Omega `v0.1.0-alpha.5` and its matching library with LLVM 19.
+It used the changed Matrix, chooser and hosted policy sources verbatim.
+The test runner used the same QMP actions and pixel assertions with the
+older boolean spelling and system imports. The temporary harness staged
+the smoke EFI instead of compiling the older checkout's kernel. This
+run exercises the older storage service. The engine checks below test
+the current implementation separately.
+
 ### Host packaging and resolver
 
 On Linux x86-64 with Rust-built Omega `759616677ecea7dd245f66ebfa406ae6cf7ba023`,
