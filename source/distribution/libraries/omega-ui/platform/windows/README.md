@@ -1,6 +1,6 @@
 # Windows adapter
 
-`build.omg` selects the checked `NativeWindowsUi` implementation and binds its
+The adapter's `build.omg` binds the checked `NativeWindowsUi` implementation's
 66 raw Win32 requirements to exact DLL exports for `windows_x86_64`. The portable
 UI core does not own native handles, window policy or Windows resource backing.
 
@@ -11,5 +11,6 @@ message adaptation and conversions. It calls the raw requirements declared in
 this package's Build. Applications select the UI host without repeating DLL names.
 
 Fonts, editing, event dispatch, timing and bitmap presentation remain in their
-named sibling modules. The headless program exercises the portable core; the
-Windows gallery and `tests/native_host` additionally require a Windows runner.
+named sibling modules. The [gallery and native host test](../../../../../../wiki/tools/hosted/ui.md#windows-adapter-and-gallery)
+each select `NativeWindowsUi` in their own build plan. Both run on Windows
+and can be checked under Wine with an X server.

@@ -2,7 +2,7 @@
 
 Cathedral's canonical immediate-mode UI library written in Omega; see [Cathedral build and usage guide](../../../../wiki/tools/hosted/ui.md) and the standalone demo in `source/distribution/applications/omega-ui/`. Run commands below from the Cathedral root.
 
-The library (`src/`) provides a bounded box tree, two-pass layout, input handling, controls, text storage, themes, docking, and software drawing. The Windows adapter adds font measurement, text editing, and cached bitmap drawing while apps own their windows. The Windows gallery (`examples/gallery/`, built to `build/omega-ui/gallery/omega-program.exe`) showcases controls, tasks, virtual lists, waveforms, typography, themes, docking, and a command palette; the headless suite checks the core library without a window.
+The library (`src/`) provides a bounded box tree, two-pass layout, input handling, controls, text storage, themes, docking, and software drawing. The Windows adapter adds font measurement, text editing, and cached bitmap drawing while apps own their windows. The Windows gallery (`examples/gallery/`, built to `build/omega-ui/gallery/omega_ui_gallery.exe`) showcases controls, tasks, virtual lists, waveforms, typography, themes, docking, and a command palette; the headless suite checks the core library without a window.
 
 ## Build and test
 
@@ -16,9 +16,7 @@ build/host/omega-ui/omega_ui_headless_test
 ```
 
 For [guest and image checks](../../../../wiki/tools/hosted/ui.md#demo-and-validation),
-follow the native backend into Cathedral's desktop harness. The Windows
-gallery, Windows adapter and native host test still target an older Omega
-API. The headless and freestanding builds use the current library.
+follow the native backend into Cathedral's desktop harness. See the [Windows adapter checks](../../../../wiki/tools/hosted/ui.md#windows-adapter-and-gallery) for the native editor, bitmap spans and gallery frame comparisons.
 
 ## Using the package
 

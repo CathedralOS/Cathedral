@@ -1,97 +1,318 @@
+use {omega}/language/core/numeric/numeric_policy.omg;
 use windows_host.omg;
 
 use corner_cache.omg;
 use {omega_ui}/paint_boxes.omg;
 use {omega_ui}/types.omg;
 
-
 /*
 The Windows CPU backend consumes the library's ordered box list. It shares
 corner coverage and fill rows with the scalar renderer, validates bitmap spans,
 and reports copy failure so the host can repaint through its fallback path.
 */
-use {omega_ui}/context.omg;
 use {omega_ui}/raster.omg;
 
 use fill_cache.omg;
-public machine render(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], row: i32) reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
-    let left: i32 in Saturating = |raster|::clip_left(pixels, row);
-    let right: i32 in Saturating = |raster|::clip_right(pixels, row);
-    transition paint.height > 0 { true -> start(paint, cache, pixels, row, paint.height, left, right) _ -> done() }
-    machine start(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], row: i32, height: i32, left: i32 in Saturating, right: i32 in Saturating) requires height > 0 {
-        let logical_row: i32 in Saturating = (|types|::mul_i32(row, paint.logical_height) as i32 in Saturating) / (height as i32 in Saturating);
-        transition logical_row >= 140 && logical_row <= 666 { true -> scan(paint, cache, pixels, row, 0, left, right) _ -> done() }
+
+public machine render(
+    paint: @|paint_boxes|::UiBoxList,
+    cache: @mutable |corner_cache|::WindowsCornerCache,
+    pixels: @mutable [i32; 4096],
+    row: i32
+)
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
+    let left: i32 in |numeric_policy|::Saturating = |raster|::clip_left(pixels, row);
+    let right: i32 in |numeric_policy|::Saturating = |raster|::clip_right(pixels, row);
+    transition paint.height > 0 {
+        true -> start(paint, cache, pixels, row, paint.height, left, right),
+        _ -> done()
     }
-    machine scan(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], row: i32, index: i32, left: i32 in Saturating, right: i32 in Saturating) {
-        transition index >= 0 && index < paint.count && index < 64 { true -> box(paint, cache, pixels, row, index, left, right) _ -> done() }
+
+    machine start(
+        paint: @|paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        row: i32,
+        height: i32,
+        left: i32 in |numeric_policy|::Saturating,
+        right: i32 in |numeric_policy|::Saturating
+    )
+        requires height > 0
+        terminates?
+    {
+        let logical_row: i32 in |numeric_policy|::Saturating = (|types|::mul_i32(row, paint.logical_height) as i32 as + |numeric_policy|::Saturating) / (height as i32 as + |numeric_policy|::Saturating);
+        transition logical_row >= 140 && logical_row <= 666 {
+            true -> scan(paint, cache, pixels, row, 0, left, right),
+            _ -> done()
+        }
     }
-    machine box(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], row: i32, index: i32, left: i32 in Saturating, right: i32 in Saturating) requires index >= 0 && index < 64 {
-        let command: &|paint_boxes|::UiBoxCommand = &paint.boxes[index];
+
+    machine scan(
+        paint: @|paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        row: i32,
+        index: i32,
+        left: i32 in |numeric_policy|::Saturating,
+        right: i32 in |numeric_policy|::Saturating
+    )
+        terminates?
+    {
+        transition index >= 0 && index < paint.count && index < 64 {
+            true -> box(paint, cache, pixels, row, index, left, right),
+            _ -> done()
+        }
+    }
+
+    machine box(
+        paint: @|paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        row: i32,
+        index: i32,
+        left: i32 in |numeric_policy|::Saturating,
+        right: i32 in |numeric_policy|::Saturating
+    )
+        requires index >= 0 && index < 64
+        terminates?
+    {
+        let command: @|paint_boxes|::UiBoxCommand = @paint.boxes[index];
         let rectangle: |types|::Rect = |paint_boxes|::box_command_rectangle(command);
-        let overlaps: bool = row >= command.top && (row as i32 in Saturating) >= rectangle.y && row < command.bottom && (row as i32 in Saturating) < rectangle.y + rectangle.h && rectangle.x < right && rectangle.x + rectangle.w > left;
-        transition overlaps { true -> draw(paint, cache, pixels, row, index, command, left, right) _ -> scan(paint, cache, pixels, row, index + 1, left, right) }
+        let overlaps: bool8 = row >= command.top && (row as i32 as + |numeric_policy|::Saturating) >= rectangle.y && row < command.bottom && (row as i32 as + |numeric_policy|::Saturating) < rectangle.y + rectangle.h
+            && rectangle.x < right && rectangle.x + rectangle.w > left;
+        transition overlaps {
+            true -> draw(paint, cache, pixels, row, index, rectangle, left, right),
+            _ -> scan(paint, cache, pixels, row, index + 1, left, right)
+        }
     }
-    machine draw(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], row: i32, index: i32, command: &|paint_boxes|::UiBoxCommand, left: i32 in Saturating, right: i32 in Saturating) {
-        |corner_cache|::draw(cache, pixels, row, |paint_boxes|::box_command_rectangle(command), command.radius, command.background, command.border, command.has_border, command.corner_slot, command.fill_slot, left, right);
-        transition { _ -> scan(paint, cache, pixels, row, index + 1, left, right) }
+
+    machine draw(
+        paint: @|paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        row: i32,
+        index: i32,
+        rectangle: |types|::Rect,
+        left: i32 in |numeric_policy|::Saturating,
+        right: i32 in |numeric_policy|::Saturating
+    )
+        requires index >= 0 && index < 64
+        terminates?
+    {
+        let command: @|paint_boxes|::UiBoxCommand = @paint.boxes[index];
+        |corner_cache|::draw(
+            cache,
+            pixels,
+            row,
+            rectangle,
+            command.radius,
+            command.background,
+            command.border,
+            command.has_border,
+            command.corner_slot,
+            command.fill_slot,
+            left,
+            right
+        );
+        transition {
+            _ -> scan(paint, cache, pixels, row, index + 1, left, right)
+        }
     }
-    machine done() {}
+
+    machine done() {
+    }
 }
 
-public machine mark(paint: &mut |paint_boxes|::UiBoxList, top: i32, bottom: i32) {
-    transition { _ -> row(paint, |types|::clamp_i32(top, 0, 2160), |types|::clamp_i32(bottom, 0, 2160)) }
-    machine row(paint: &mut |paint_boxes|::UiBoxList, index: i32, bottom: i32) {
-        transition index >= 0 && index < bottom && index < 2160 { true -> store(paint, index, bottom) _ -> done() }
+public machine mark(
+    paint: @mutable |paint_boxes|::UiBoxList,
+    top: i32,
+    bottom: i32
+)
+    terminates?
+{
+    let bounded_top: i32 = |types|::clamp_i32(top, 0, 2160);
+    let bounded_bottom: i32 = |types|::clamp_i32(bottom, 0, 2160);
+    transition {
+        _ -> row(paint, bounded_top, bounded_bottom)
     }
-    machine store(paint: &mut |paint_boxes|::UiBoxList, index: i32, bottom: i32) requires index >= 0 && index < 2160 {
+
+    machine row(
+        paint: @mutable |paint_boxes|::UiBoxList,
+        index: i32,
+        bottom: i32
+    )
+        terminates?
+    {
+        transition index >= 0 && index < bottom && index < 2160 {
+            true -> store(paint, index, bottom),
+            _ -> done()
+        }
+    }
+
+    machine store(
+        paint: @mutable |paint_boxes|::UiBoxList,
+        index: i32,
+        bottom: i32
+    )
+        requires index >= 0 && index < 2160
+        terminates?
+    {
         let word: i32 = index / 64;
-        transition word >= 0 && word < 34 { true -> bit(paint, index, bottom, word) _ -> done() }
+        transition {
+            _ -> bit(paint, index, bottom, word)
+        }
     }
-    machine bit(paint: &mut |paint_boxes|::UiBoxList, index: i32, bottom: i32, word: i32) requires index >= 0 && index < 2160 && word >= 0 && word < 34 {
-        let mask: u64 in Wrapping = (1u64 as u64 in Wrapping) << ((index as u64) % 64u64);
-        paint.varying_rows[word] = paint.varying_rows[word] | (mask as u64);
-        transition { _ -> row(paint, index + 1, bottom) }
+
+    machine bit(
+        paint: @mutable |paint_boxes|::UiBoxList,
+        index: i32,
+        bottom: i32,
+        word: i32
+    )
+        requires index >= 0 && index < 2160 && word >= 0 && word < 34
+        terminates?
+    {
+        let mask: u64 in |numeric_policy|::Wrapping = (1u64 as u64 as + |numeric_policy|::Wrapping) << ((index as u64) % 64u64);
+        paint.varying_rows[word] = paint.varying_rows[word] | (mask as - |numeric_policy|::Wrapping);
+        transition {
+            _ -> row(paint, index + 1, bottom)
+        }
     }
-    machine done() {}
+
+    machine done() {
+    }
 }
-public machine mark_box(paint: &mut |paint_boxes|::UiBoxList, rectangle: |types|::Rect, radius: i32 in Saturating, bottom: i32) {
-    mark(paint, |types|::sub_i32(rectangle.y as i32, 1), |types|::add_i32(|types|::add_i32(rectangle.y as i32, radius as i32), 2));
-    mark(paint, |types|::sub_i32(|types|::sub_i32(bottom, radius as i32), 2), |types|::add_i32(bottom, 1));
+
+public machine mark_box(
+    paint: @mutable |paint_boxes|::UiBoxList,
+    rectangle: |types|::Rect,
+    radius: i32 in |numeric_policy|::Saturating,
+    bottom: i32
+)
+    terminates?
+{
+    mark(paint, |types|::sub_i32(rectangle.y as i32, 1), |types|::add_i32(|types|::add_i32(rectangle.y as i32, radius as - |numeric_policy|::Saturating), 2));
+    mark(paint, |types|::sub_i32(|types|::sub_i32(bottom, radius as - |numeric_policy|::Saturating), 2), |types|::add_i32(bottom, 1));
 }
-public machine varying(paint: &|paint_boxes|::UiBoxList, row: i32) -> bool {
+
+public machine varying(
+    paint: @|paint_boxes|::UiBoxList,
+    row: i32
+) -> bool8
+    terminates?
+{
     let word: i32 = row / 64;
-    transition row >= 0 && row < 2160 && word >= 0 && word < 34 { true -> bit(paint, row, word) _ -> (true) }
-    machine bit(paint: &|paint_boxes|::UiBoxList, row: i32, word: i32) -> bool requires word >= 0 && word < 34 {
-        let mask: u64 in Wrapping = (1u64 as u64 in Wrapping) << ((row as u64) % 64u64);
-        (paint.varying_rows[word] & (mask as u64)) != 0
+    transition row >= 0 && row < 2160 && word >= 0 && word < 34 {
+        true -> bit(paint, row, word),
+        _ -> (true)
+    }
+
+    machine bit(
+        paint: @|paint_boxes|::UiBoxList,
+        row: i32,
+        word: i32
+    ) -> bool8
+        requires row >= 0 && row < 2160 && word >= 0 && word < 34
+        terminates?
+    {
+        let mask: u64 in |numeric_policy|::Wrapping = (1u64 as u64 as + |numeric_policy|::Wrapping) << ((row as u64) % 64u64);
+        (paint.varying_rows[word] & (mask as - |numeric_policy|::Wrapping)) != 0
     }
 }
 
-public machine flat_end(paint: &|paint_boxes|::UiBoxList, row: i32, bottom: i32) -> i32 {
-    transition { _ -> scan(paint, row, |types|::min_i32(bottom, 2160)) }
-    machine scan(paint: &|paint_boxes|::UiBoxList, row: i32, bottom: i32) -> i32 {
-        transition row >= 0 && row < bottom && row < 2160 { true -> check(paint, row, bottom) _ -> (row) }
+public machine flat_end(
+    paint: @|paint_boxes|::UiBoxList,
+    row: i32,
+    bottom: i32
+) -> i32
+    terminates?
+{
+    let bounded_bottom: i32 = |types|::min_i32(bottom, 2160);
+    transition {
+        _ -> scan(paint, row, bounded_bottom)
     }
-    machine check(paint: &|paint_boxes|::UiBoxList, row: i32, bottom: i32) -> i32 {
-        transition varying(paint, row) { true -> (row) _ -> scan(paint, |types|::add_i32(row, 1), bottom) }
+
+    machine scan(
+        paint: @|paint_boxes|::UiBoxList,
+        row: i32,
+        bottom: i32
+    ) -> i32
+        terminates?
+    {
+        transition row >= 0 && row < bottom && row < 2160 {
+            true -> check(paint, row, bottom),
+            _ -> (row)
+        }
+    }
+
+    machine check(
+        paint: @|paint_boxes|::UiBoxList,
+        row: i32,
+        bottom: i32
+    ) -> i32
+        terminates?
+    {
+        let next_row: i32 = |types|::add_i32(row, 1);
+        let changed: bool8 = varying(paint, row);
+        transition changed {
+            true -> (row),
+            _ -> scan(paint, next_row, bottom)
+        }
     }
 }
 
-public machine prepare_styles(paint: &mut |paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096]) reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
+public machine prepare_styles(
+    paint: @mutable |paint_boxes|::UiBoxList,
+    cache: @mutable |corner_cache|::WindowsCornerCache,
+    pixels: @mutable [i32; 4096]
+)
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
     |corner_cache|::begin_frame(cache);
-    transition { _ -> scan(paint, cache, pixels, 0) }
-    machine scan(paint: &mut |paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], index: i32) {
-        transition index >= 0 && index < paint.count && index < 64 { true -> style(paint, cache, pixels, index) _ -> done() }
+    transition {
+        _ -> scan(paint, cache, pixels, 0)
     }
-    machine style(paint: &mut |paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], index: i32) requires index >= 0 && index < 64 {
+
+    machine scan(
+        paint: @mutable |paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        index: i32
+    )
+        terminates?
+    {
+        transition index >= 0 && index < paint.count && index < 64 {
+            true -> style(paint, cache, pixels, index),
+            _ -> done()
+        }
+    }
+
+    machine style(
+        paint: @mutable |paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        index: i32
+    )
+        requires index >= 0 && index < 64
+        terminates?
+    {
         let command: |paint_boxes|::UiBoxCommand = paint.boxes[index];
         let slot: i32 = |corner_cache|::style(cache, pixels, command.radius, command.background, command.border, command.has_border);
-        let fill_slot: i32 = |fill_cache|::style(&mut cache.fills, pixels, command.background);
+        let fill_slot: i32 = |fill_cache|::style(@mutable cache.fills, pixels, command.background);
         paint.boxes[index].corner_slot = slot;
         paint.boxes[index].fill_slot = fill_slot;
-        transition { _ -> scan(paint, cache, pixels, index + 1) }
+        transition {
+            _ -> scan(paint, cache, pixels, index + 1)
+        }
     }
-    machine done() {}
+
+    machine done() {
+    }
 }
 
 // One damage rectangle in the host-owned DIB, after its GDI work has completed.
@@ -105,58 +326,224 @@ public data WindowsBitmapTarget {
     bottom: i32;
 }
 
-public machine render_bitmap(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, background: i32, fill_slot: i32) -> bool reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
-    transition background >= 0 && target.pixels > 0 && target.stride == paint.width && target.height == paint.height && target.stride > 0 && target.stride <= 3840 && target.height > 0 && target.height <= 2160
-        && target.left >= 0 && target.right > target.left && target.right <= target.stride && target.top >= 0 && target.bottom > target.top && target.bottom <= target.height {
-        true -> clear(paint, cache, pixels, target, background, fill_slot)
+public machine render_bitmap(
+    paint: @|paint_boxes|::UiBoxList,
+    cache: @mutable |corner_cache|::WindowsCornerCache,
+    pixels: @mutable [i32; 4096],
+    target: @WindowsBitmapTarget,
+    background: i32,
+    fill_slot: i32
+) -> bool8
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
+    transition background >= 0 && target.pixels > 0 && target.stride == paint.width && target.height == paint.height && target.stride > 0 && target.stride <= 3840
+            && target.height > 0 && target.height <= 2160 && target.left >= 0 && target.right > target.left && target.right <= target.stride && target.top >= 0
+            && target.bottom > target.top && target.bottom <= target.height {
+        true -> clear(paint, cache, pixels, target, background, fill_slot),
         _ -> (false)
     }
-    machine clear(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, background: i32, fill_slot: i32) -> bool {
-        |fill_cache|::fill_span(&mut cache.fills, pixels, target.top, target.left as i32 in Saturating, target.right as i32 in Saturating, background, fill_slot);
-        let copied: bool = |windows_host|::WindowsUiHost::copy_bitmap_rows(target.pixels, target.stride, target.height, target.top, target.left, |types|::sub_i32(target.right, target.left), |types|::sub_i32(target.bottom, target.top), pixels);
-        transition copied { true -> command(paint, cache, pixels, target, 0) _ -> (false) }
+
+    machine clear(
+        paint: @|paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        target: @WindowsBitmapTarget,
+        background: i32,
+        fill_slot: i32
+    ) -> bool8
+        terminates?
+    {
+        |fill_cache|::fill_span(
+            @mutable cache.fills,
+            pixels,
+            target.top,
+            target.left as i32 as + |numeric_policy|::Saturating,
+            target.right as i32 as + |numeric_policy|::Saturating,
+            background,
+            fill_slot
+        );
+        let copied: bool8 = |windows_host|::WindowsUiHost::copy_bitmap_rows(
+            target.pixels,
+            target.stride,
+            target.height,
+            target.top,
+            target.left,
+            |types|::sub_i32(target.right, target.left),
+            |types|::sub_i32(target.bottom, target.top),
+            @pixels[..]
+        );
+        transition copied {
+            true -> command(paint, cache, pixels, target, 0),
+            _ -> (false)
+        }
     }
-    machine command(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, index: i32) -> bool {
-        transition index >= 0 && index < paint.count && index < 64 { true -> draw(paint, cache, pixels, target, index) _ -> (true) }
+
+    machine command(
+        paint: @|paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        target: @WindowsBitmapTarget,
+        index: i32
+    ) -> bool8
+        terminates?
+    {
+        transition index >= 0 && index < paint.count && index < 64 {
+            true -> draw(paint, cache, pixels, target, index),
+            _ -> (true)
+        }
     }
-    machine draw(paint: &|paint_boxes|::UiBoxList, cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, index: i32) -> bool requires index >= 0 && index < 64 {
-        let copied: bool = paint_bitmap_box(cache, pixels, target, &paint.boxes[index]);
-        transition copied { true -> command(paint, cache, pixels, target, index + 1) _ -> (false) }
+
+    machine draw(
+        paint: @|paint_boxes|::UiBoxList,
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        target: @WindowsBitmapTarget,
+        index: i32
+    ) -> bool8
+        requires index >= 0 && index < 64
+        terminates?
+    {
+        let copied: bool8 = paint_bitmap_box(cache, pixels, target, @paint.boxes[index]);
+        transition copied {
+            true -> command(paint, cache, pixels, target, index + 1),
+            _ -> (false)
+        }
     }
 }
 
 // Preserve painter order; only an opaque straight interior can repeat a row.
-machine paint_bitmap_box(cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, command: &|paint_boxes|::UiBoxCommand) -> bool reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
+machine paint_bitmap_box(
+    cache: @mutable |corner_cache|::WindowsCornerCache,
+    pixels: @mutable [i32; 4096],
+    target: @WindowsBitmapTarget,
+    command: @|paint_boxes|::UiBoxCommand
+) -> bool8
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
     let left: i32 = |types|::max_i32(target.left, command.x as i32);
     let right: i32 = |types|::min_i32(target.right, (command.x + command.width) as i32);
     let top: i32 = |types|::max_i32(target.top, |types|::max_i32(command.top, command.y as i32));
     let bottom: i32 = |types|::min_i32(target.bottom, |types|::min_i32(command.bottom, (command.y + command.height) as i32));
     transition left >= 0 && right > left && right <= 3840 && top >= 0 && bottom > top && bottom <= 2160 {
-        true -> row(cache, pixels, target, command, left, right, top, bottom)
+        true -> row(cache, pixels, target, command, left, right, top, bottom),
         _ -> (true)
     }
-    machine row(cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, command: &|paint_boxes|::UiBoxCommand, left: i32, right: i32, y: i32, bottom: i32) -> bool
-    requires left >= 0 && right > left && right <= 3840 {
-        transition y < bottom { true -> choose(cache, pixels, target, command, left, right, y, bottom) _ -> (true) }
+
+    machine row(
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        target: @WindowsBitmapTarget,
+        command: @|paint_boxes|::UiBoxCommand,
+        left: i32,
+        right: i32,
+        y: i32,
+        bottom: i32
+    ) -> bool8
+        requires left >= 0 && right > left && right <= 3840
+        terminates?
+    {
+        transition y < bottom {
+            true -> choose(cache, pixels, target, command, left, right, y, bottom),
+            _ -> (true)
+        }
     }
-    machine choose(cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, command: &|paint_boxes|::UiBoxCommand, left: i32, right: i32, y: i32, bottom: i32) -> bool
-    requires left >= 0 && right > left && right <= 3840 {
-        let margin: i32 in Saturating = |types|::max_sat(command.radius, 1);
+
+    machine choose(
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        target: @WindowsBitmapTarget,
+        command: @|paint_boxes|::UiBoxCommand,
+        left: i32,
+        right: i32,
+        y: i32,
+        bottom: i32
+    ) -> bool8
+        requires left >= 0 && right > left && right <= 3840
+        terminates?
+    {
+        let margin: i32 in |numeric_policy|::Saturating = |types|::max_sat(command.radius, (1 as i32 + |numeric_policy|::Saturating));
         let interior_bottom: i32 = (command.y + command.height - margin) as i32;
+        let bounded_bottom: i32 = |types|::min_i32(bottom, interior_bottom);
         transition command.background >= 0 && y >= ((command.y + margin) as i32) && y < interior_bottom {
-            true -> paint(cache, pixels, target, command, left, right, y, bottom, |types|::min_i32(bottom, interior_bottom))
+            true -> paint(cache, pixels, target, command, left, right, y, bottom, bounded_bottom),
             _ -> read(cache, pixels, target, command, left, right, y, bottom)
         }
     }
-    machine read(cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, command: &|paint_boxes|::UiBoxCommand, left: i32, right: i32, y: i32, bottom: i32) -> bool
-    requires left >= 0 && right > left && right <= 3840 {
-        let copied: bool = |windows_host|::WindowsUiHost::read_bitmap_span(target.pixels, target.stride, target.height, y, left, |types|::sub_i32(right, left), &mut pixels[left..right]);
-        transition copied { true -> paint(cache, pixels, target, command, left, right, y, bottom, |types|::add_i32(y, 1)) _ -> (false) }
+
+    machine read(
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        target: @WindowsBitmapTarget,
+        command: @|paint_boxes|::UiBoxCommand,
+        left: i32,
+        right: i32,
+        y: i32,
+        bottom: i32
+    ) -> bool8
+        requires left >= 0 && right > left && right <= 3840
+        terminates?
+    {
+        let copied: bool8 = |windows_host|::WindowsUiHost::read_bitmap_span(
+            target.pixels,
+            target.stride,
+            target.height,
+            y,
+            left,
+            |types|::sub_i32(right, left),
+            @mutable pixels[left..right]
+        );
+        let next_y: i32 = |types|::add_i32(y, 1);
+        transition copied {
+            true -> paint(cache, pixels, target, command, left, right, y, bottom, next_y),
+            _ -> (false)
+        }
     }
-    machine paint(cache: &mut |corner_cache|::WindowsCornerCache, pixels: &mut [i32; 4096], target: &WindowsBitmapTarget, command: &|paint_boxes|::UiBoxCommand, left: i32, right: i32, y: i32, bottom: i32, end: i32) -> bool
-    requires left >= 0 && right > left && right <= 3840 {
-        |corner_cache|::draw(cache, pixels, y, |paint_boxes|::box_command_rectangle(command), command.radius, command.background, command.border, command.has_border, command.corner_slot, command.fill_slot, left as i32 in Saturating, right as i32 in Saturating);
-        let copied: bool = |windows_host|::WindowsUiHost::copy_bitmap_rows(target.pixels, target.stride, target.height, y, left, |types|::sub_i32(right, left), |types|::sub_i32(end, y), pixels);
-        transition copied { true -> row(cache, pixels, target, command, left, right, end, bottom) _ -> (false) }
+
+    machine paint(
+        cache: @mutable |corner_cache|::WindowsCornerCache,
+        pixels: @mutable [i32; 4096],
+        target: @WindowsBitmapTarget,
+        command: @|paint_boxes|::UiBoxCommand,
+        left: i32,
+        right: i32,
+        y: i32,
+        bottom: i32,
+        end: i32
+    ) -> bool8
+        requires left >= 0 && right > left && right <= 3840
+        terminates?
+    {
+        |corner_cache|::draw(
+            cache,
+            pixels,
+            y,
+            |paint_boxes|::box_command_rectangle(command),
+            command.radius,
+            command.background,
+            command.border,
+            command.has_border,
+            command.corner_slot,
+            command.fill_slot,
+            left as i32 as + |numeric_policy|::Saturating,
+            right as i32 as + |numeric_policy|::Saturating
+        );
+        let copied: bool8 = |windows_host|::WindowsUiHost::copy_bitmap_rows(
+            target.pixels,
+            target.stride,
+            target.height,
+            y,
+            left,
+            |types|::sub_i32(right, left),
+            |types|::sub_i32(end, y),
+            @pixels[..]
+        );
+        transition copied {
+            true -> row(cache, pixels, target, command, left, right, end, bottom),
+            _ -> (false)
+        }
     }
 }

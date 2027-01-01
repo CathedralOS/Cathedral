@@ -30,6 +30,33 @@ omega run --psi-work-budget 100000000 tools/hosted/ui/verify-bmp/build.omg -- --
 omega run --psi-work-budget 100000000 tools/hosted/ui/check-outline-snapshots/build.omg -- --self-test
 ```
 
+## Windows adapter and gallery
+
+The [native host test](../../../source/distribution/libraries/omega-ui/tests/native_host/main.omg)
+exercises RichEdit selection and undo, bitmap bounds and clipping. The
+[gallery](../../../source/distribution/libraries/omega-ui/examples/gallery/main.omg)
+exercises the complete Windows drawing path. Each application selects the
+[adapter](../../../source/distribution/libraries/omega-ui/platform/windows/README.md)
+and accepts its host service. The adapter owns all 66 Win32 import bindings.
+
+```sh
+omega build --target windows_x86_64 --build-dir build/omega-ui/native-host source/distribution/libraries/omega-ui/tests/native_host/build.omg
+omega build --target windows_x86_64 --build-dir build/omega-ui/gallery source/distribution/libraries/omega-ui/examples/gallery/build.omg
+```
+
+Copy the three Inter fonts from [the library](../../../source/distribution/libraries/omega-ui/assets/fonts/inter/)
+to `build/omega-ui/gallery/fonts/` beside `omega_ui_gallery.exe`.
+Run `omega_ui_native_host_test.exe` first. Then run `omega_ui_gallery.exe`
+with `OMEGA_HEADLESS=1` from an empty output directory with at least 2 GiB free.
+Both programs should exit with status zero. Wine 10 with a virtual X display
+also exercises this path on Linux. Measure live frame timing on Windows.
+
+Build [verify-bmp](../../../tools/hosted/ui/verify-bmp/build.omg) and
+[check-outline-snapshots](../../../tools/hosted/ui/check-outline-snapshots/build.omg)
+for the host. Pass `snapshots <output-directory>` to `cathedral_omega_ui_verify_bmp`
+and `<output-directory>` to `cathedral_check_outline_snapshots`. These checks
+compare 48 partial and full redraws, background labels and rounded corners.
+
 ## Bounds
 
 Core limits: 128 nodes (including root), 8 nesting levels, 8 KiB frame text, 256 bytes/label, 128 bytes/text field, max viewport 3840x2160, CPU x86-64 System V rendering with grayscale Inter glyphs. Demo key transport does not yet send modifiers/composed text (generic hosts can pass modifier flags). Unicode/IME, clipboard, ARM64, and refresh-rate targets are not yet met.

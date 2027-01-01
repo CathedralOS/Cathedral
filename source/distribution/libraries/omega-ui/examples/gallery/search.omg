@@ -3,7 +3,6 @@ use {omega_ui_windows}/windows_host.omg;
 use {omega_ui}/types.omg;
 use {omega_ui_windows}/text_field.omg;
 
-
 /*
 The host's invisible Unicode edit supplies Windows text semantics, including
 word navigation, selection, clipboard and undo. This record is only its bounded
@@ -11,107 +10,217 @@ paint/filter snapshot; the visible menu uses our own surfaces and typography.
 The query belongs to the launcher, independently of the controls-page demo.
 */
 
-
 public data GallerySearch {
     field: |text_field|::WindowsTextField;
     results: [i32; 6];
     count: i32;
 }
 
-public data GalleryCommand where length <= 16u64 {
+public data GalleryCommand
+    requires self.length <= 16u64
+{
     label: [u8; 16];
     length: u64;
 }
 
-public machine title(command: i32) -> GalleryCommand {
+public machine title(
+    command: i32
+) -> GalleryCommand
+    terminates?
+{
     transition command {
-        0 -> (GalleryCommand { label: "Controls        ", length: 8 })
-        1 -> (GalleryCommand { label: "Tasks           ", length: 5 })
-        2 -> (GalleryCommand { label: "Synthesizer     ", length: 11 })
-        3 -> (GalleryCommand { label: "Appearance      ", length: 10 })
-        4 -> (GalleryCommand { label: "Panels          ", length: 6 })
+        0 -> (GalleryCommand { label: "Controls        ", length: 8 }),
+        1 -> (GalleryCommand { label: "Tasks           ", length: 5 }),
+        2 -> (GalleryCommand { label: "Synthesizer     ", length: 11 }),
+        3 -> (GalleryCommand { label: "Appearance      ", length: 10 }),
+        4 -> (GalleryCommand { label: "Panels          ", length: 6 }),
         _ -> (GalleryCommand { label: "Toggle theme    ", length: 12 })
     }
 }
 
-public machine matches(search_model: &GallerySearch, title: &[u8]) -> bool {
+public machine matches(
+    search_model: @GallerySearch,
+    title: @[u8]
+) -> bool8
+    terminates?
+{
     transition search_model.field.length == 0 {
-        true -> (true)
+        true -> (true),
         _ -> start(search_model, title, 0u64)
     }
-    machine start(search_model: &GallerySearch, title: &[u8], offset: u64) -> bool {
-        transition offset < title.len && offset < 128u64 {
-            true -> character(search_model, title, offset, 0u64)
+
+    machine start(
+        search_model: @GallerySearch,
+        title: @[u8],
+        offset: u64
+    ) -> bool8
+        terminates?
+    {
+        transition offset < title.length && offset < 128u64 {
+            true -> character(search_model, title, offset, 0u64),
             _ -> (false)
         }
     }
-    machine character(search_model: &GallerySearch, title: &[u8], offset: u64, query: u64) -> bool
-    requires offset < 128u64 && query <= 256u64 {
+
+    machine character(
+        search_model: @GallerySearch,
+        title: @[u8],
+        offset: u64,
+        query: u64
+    ) -> bool8
+        requires offset < 128u64 && query <= 256u64
+        terminates?
+    {
         let index: u64 = offset + query;
-        transition query < 256u64 && (query as i32) < search_model.field.length && index < title.len {
-            true -> compare(search_model, title, offset, query, index)
+        transition query < 256u64 && (query as i32) < search_model.field.length && index < title.length {
+            true -> compare(search_model, title, offset, query, index),
             _ -> ((query as i32) == search_model.field.length)
         }
     }
-    machine compare(search_model: &GallerySearch, title: &[u8], offset: u64, query: u64, index: u64) -> bool
-    requires offset < 128u64 && query < 256u64 && index < title.len {
+
+    machine compare(
+        search_model: @GallerySearch,
+        title: @[u8],
+        offset: u64,
+        query: u64,
+        index: u64
+    ) -> bool8
+        requires offset < 128u64 && query < 256u64 && index < title.length
+        terminates?
+    {
         let typed: i32 = search_model.field.text[query] as i32;
         let letter: i32 = title[index] as i32;
         let a: i32 = |types|::select_i32(typed >= 65 && typed <= 90, |types|::add_i32(typed, 32), typed);
         let b: i32 = |types|::select_i32(letter >= 65 && letter <= 90, |types|::add_i32(letter, 32), letter);
         transition a == b {
-            true -> character(search_model, title, offset, query + 1u64)
+            true -> character(search_model, title, offset, query + 1u64),
             _ -> start(search_model, title, offset + 1u64)
         }
     }
 }
 
-public machine refresh(search_model: &mut GallerySearch) reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
-    |text_field|::refresh(&mut search_model.field);
+public machine refresh(
+    search_model: @mutable GallerySearch
+)
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
+    |text_field|::refresh(@mutable search_model.field);
     update_results(search_model);
 }
 
-public machine update_results(search_model: &mut GallerySearch) {
+public machine update_results(
+    search_model: @mutable GallerySearch
+)
+    terminates?
+{
     search_model.count = 0;
-    transition { _ -> command(search_model, 0) }
-    machine command(search_model: &mut GallerySearch, identifier: i32) {
+    transition {
+        _ -> command(search_model, 0)
+    }
+
+    machine command(
+        search_model: @mutable GallerySearch,
+        identifier: i32
+    )
+        terminates?
+    {
         transition identifier >= 0 && identifier < 6 {
-            true -> filter(search_model, identifier)
+            true -> filter(search_model, identifier),
             _ -> done()
         }
     }
-    machine filter(search_model: &mut GallerySearch, identifier: i32) requires identifier >= 0 && identifier < 6 {
+
+    machine filter(
+        search_model: @mutable GallerySearch,
+        identifier: i32
+    )
+        requires identifier >= 0 && identifier < 6
+        terminates?
+    {
         let title: GalleryCommand = title(identifier);
-        let matches: bool = matches(search_model, &title.label[0..title.length]);
+        let matches: bool8 = matches(search_model, @title.label[0..title.length]);
         let count: i32 = search_model.count;
         transition matches && count >= 0 && count < 6 {
-            true -> include(search_model, identifier, count)
+            true -> include(search_model, identifier, count),
             _ -> command(search_model, identifier + 1)
         }
     }
-    machine include(search_model: &mut GallerySearch, identifier: i32, count: i32) requires count >= 0 && count < 6 && identifier >= 0 && identifier < 6 {
+
+    machine include(
+        search_model: @mutable GallerySearch,
+        identifier: i32,
+        count: i32
+    )
+        requires count >= 0 && count < 6 && identifier >= 0 && identifier < 6
+        terminates?
+    {
         search_model.results[count] = identifier;
         search_model.count = count + 1;
-        transition { _ -> command(search_model, identifier + 1) }
+        transition {
+            _ -> command(search_model, identifier + 1)
+        }
     }
-    machine done() {}
+
+    machine done() {
+    }
 }
 
-public machine clear(search_model: &mut GallerySearch) reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
-    |text_field|::clear(&mut search_model.field);
+public machine clear(
+    search_model: @mutable GallerySearch
+)
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
+    |text_field|::clear(@mutable search_model.field);
     update_results(search_model);
 }
-public machine key(search_model: &mut GallerySearch, key: i32, control: bool, shift: bool) reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
-    |text_field|::key(&mut search_model.field, key, control, shift);
+
+public machine key(
+    search_model: @mutable GallerySearch,
+    key: i32,
+    control: bool8,
+    shift: bool8
+)
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
+    |text_field|::key(@mutable search_model.field, key, control, shift);
     update_results(search_model);
 }
-public machine character(search_model: &mut GallerySearch, character: u64) reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
-    |text_field|::character(&mut search_model.field, character);
+
+public machine character(
+    search_model: @mutable GallerySearch,
+    character: u64
+)
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
+    |text_field|::character(@mutable search_model.field, character);
     update_results(search_model);
 }
-public machine new(window: u64) -> GallerySearch {
-    GallerySearch { field: |text_field|::new(window), results: [0, 1, 2, 3, 4, 5], count: 6 }
+
+public machine new(
+    window: u64
+) -> GallerySearch
+    terminates?
+{
+    GallerySearch {
+        field: |text_field|::new(window),
+        results: [0, 1, 2, 3, 4, 5],
+        count: 6
+    }
 }
-public machine boundary(search_model: &GallerySearch, index: i32) -> bool {
-    |text_field|::boundary(&search_model.field, index)
+
+public machine boundary(
+    search_model: @GallerySearch,
+    index: i32
+) -> bool8
+    terminates?
+{
+    |text_field|::boundary(@search_model.field, index)
 }

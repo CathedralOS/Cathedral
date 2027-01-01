@@ -6,6 +6,17 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Windows UI and storage watch checks
+
+The [Windows adapter and gallery](wiki/tools/hosted/ui.md#windows-adapter-and-gallery)
+now build on 7596166. The portable headless test passed on Linux. Under
+Wine 10 and Xvfb the native test and full gallery passed, including 48 RGB
+comparisons, the overlay and four outline checks. The test exposed coalesced
+typing on Undo and self-recursive render dispatch. The adapter now ends
+grouped typing before Select All and the gallery calls the renderers directly.
+Live Windows presentation timing remains unmeasured. The storage watch
+workload passed all three QEMU boots with intact guards.
+
 ### Verification baseline on 7596166
 
 Use the Rust-built Omega at `759616677ecea7dd245f66ebfa406ae6cf7ba023`
@@ -17,8 +28,6 @@ against `1abf9c5d`. The [rendering benchmark](wiki/tools/hosted/rendering.md)
 verified 36 outputs. The Linux [EDU canary](wiki/tools/checks/devices/edu-register.md)
 and both RAM callback controls passed. The separate EDU firmware probe
 remains blocked on [Omega #30983](https://github.com/CathedralOS/Omega/issues/30983).
-The Windows gallery, Windows adapter and native Windows host test remain
-outside this qualification and still use earlier Omega APIs.
 
 ### Hosted pages and firmware declarations
 

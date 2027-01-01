@@ -4,7 +4,6 @@ use {omega_ui}/context.omg;
 use {omega_ui}/types.omg;
 use {omega_ui}/utf16.omg;
 
-
 /*
 The same selected native font_state measure and paint the library's text nodes.
 Measurements return logical units before layout. Windows handles and UTF-16
@@ -12,7 +11,6 @@ conversion stay in this adapter; the core only receives intrinsic dimensions.
 The caller supplies a clipped device and retains its font_state for the whole frame.
 */
 use {omega_ui}/text.omg;
-
 
 public data WindowsUiFonts {
     device: u64;
@@ -23,85 +21,227 @@ public data WindowsUiFonts {
     height: i32;
 }
 
-public machine font(font_state: &WindowsUiFonts, weight: i32) -> u64 {
-    transition weight >= 600 { true -> (font_state.bold) _ -> normal(font_state, weight) }
-    machine normal(font_state: &WindowsUiFonts, weight: i32) -> u64 {
-        transition weight >= 500 { true -> (font_state.medium) _ -> (font_state.regular) }
+public machine font(
+    font_state: @WindowsUiFonts,
+    weight: i32
+) -> u64
+    terminates?
+{
+    transition weight >= 600 {
+        true -> (font_state.bold),
+        _ -> normal(font_state, weight)
+    }
+
+    machine normal(
+        font_state: @WindowsUiFonts,
+        weight: i32
+    ) -> u64
+        terminates?
+    {
+        transition weight >= 500 {
+            true -> (font_state.medium),
+            _ -> (font_state.regular)
+        }
     }
 }
 
-public machine measure(font_state: &WindowsUiFonts, context: &mut |context|::UiContext) reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
-    transition { _ -> scan(font_state, context, 1) }
-    machine scan(font_state: &WindowsUiFonts, context: &mut |context|::UiContext, index: i32) {
-        transition index > 0 && index < context.node_count && index < 128 { true -> node(font_state, context, index) _ -> done() }
+public machine measure(
+    font_state: @WindowsUiFonts,
+    context: @mutable |context|::UiContext
+)
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
+    transition {
+        _ -> scan(font_state, context, 1)
     }
-    machine node(font_state: &WindowsUiFonts, context: &mut |context|::UiContext, index: i32) requires index > 0 && index < 128 {
-        transition context.nodes[index].text.length > 0u64 { true -> text(font_state, context, index) _ -> scan(font_state, context, index + 1) }
+
+    machine scan(
+        font_state: @WindowsUiFonts,
+        context: @mutable |context|::UiContext,
+        index: i32
+    )
+        terminates?
+    {
+        transition index > 0 && index < context.node_count && index < 128 {
+            true -> node(font_state, context, index),
+            _ -> done()
+        }
     }
-    machine text(font_state: &WindowsUiFonts, context: &mut |context|::UiContext, index: i32) requires index > 0 && index < 128 {
-        let bytes: &[u8] = |text|::view(&context.text_store, context.nodes[index].text);
-        let mut wide: |utf16|::UiUtf16Text;
-        let decoded: bool = |utf16|::decode(&mut wide, bytes);
-        transition decoded && wide.length <= 8192u64 && font_state.width > 0 && font_state.height > 0 {
-            true -> extent(font_state, context, index, &wide.units[0..wide.length])
+
+    machine node(
+        font_state: @WindowsUiFonts,
+        context: @mutable |context|::UiContext,
+        index: i32
+    )
+        requires index > 0 && index < 128
+        terminates?
+    {
+        transition context.nodes[index].text.length > 0u64 {
+            true -> text(font_state, context, index),
             _ -> scan(font_state, context, index + 1)
         }
     }
-    machine extent(font_state: &WindowsUiFonts, context: &mut |context|::UiContext, index: i32, text: &[u16])
-    requires index > 0 && index < 128 && font_state.width > 0 && font_state.height > 0 {
+
+    machine text(
+        font_state: @WindowsUiFonts,
+        context: @mutable |context|::UiContext,
+        index: i32
+    )
+        requires index > 0 && index < 128
+        terminates?
+    {
+        let bytes: @[u8] = |text|::view(@context.text_store, context.nodes[index].text);
+        mutable wide: |utf16|::UiUtf16Text;
+        let decoded: bool8 = |utf16|::decode(@mutable wide, bytes);
+        transition decoded && wide.length <= 8192u64 && font_state.width > 0 && font_state.height > 0 {
+            true -> extent(font_state, context, index, @wide.units[0..wide.length]),
+            _ -> scan(font_state, context, index + 1)
+        }
+    }
+
+    machine extent(
+        font_state: @WindowsUiFonts,
+        context: @mutable |context|::UiContext,
+        index: i32,
+        text: @[u16]
+    )
+        requires index > 0 && index < 128 && font_state.width > 0 && font_state.height > 0
+        terminates?
+    {
         let font: u64 = font(font_state, context.nodes[index].content_value as i32);
         let previous: u64 = |windows_host|::WindowsUiHost::select_object(font_state.device, font);
-        let mut extent: |windows_host|::WindowsUiTextExtent;
-        let measured: i32 = |windows_host|::WindowsUiHost::get_text_extent_wide(font_state.device, text, &mut extent);
+        mutable extent: |windows_host|::WindowsUiTextExtent;
+        let measured: i32 = |windows_host|::WindowsUiHost::get_text_extent_wide(font_state.device, text, @mutable extent);
         let restored: u64 = |windows_host|::WindowsUiHost::select_object(font_state.device, previous);
         transition measured != 0 && font != 0u64 {
-            true -> store(font_state, context, index, extent)
+            true -> store(font_state, context, index, extent),
             _ -> scan(font_state, context, index + 1)
         }
     }
-    machine store(font_state: &WindowsUiFonts, context: &mut |context|::UiContext, index: i32, extent: |windows_host|::WindowsUiTextExtent)
-    requires font_state.width > 0 && font_state.height > 0 {
+
+    machine store(
+        font_state: @WindowsUiFonts,
+        context: @mutable |context|::UiContext,
+        index: i32,
+        extent: |windows_host|::WindowsUiTextExtent
+    )
+        requires font_state.width > 0 && font_state.height > 0
+        terminates?
+    {
         let width: i32 = |types|::add_i32(|types|::mul_i32(extent.width, context.width as i32), |types|::sub_i32(font_state.width, 1)) / font_state.width;
         let height: i32 = |types|::add_i32(|types|::mul_i32(extent.height, context.height as i32), |types|::sub_i32(font_state.height, 1)) / font_state.height;
         |context|::set_text_metrics(context, index, width, height);
-        transition { _ -> scan(font_state, context, |types|::add_i32(index, 1)) }
+        let next_index: i32 = |types|::add_i32(index, 1);
+        transition {
+            _ -> scan(font_state, context, next_index)
+        }
     }
-    machine done() {}
+
+    machine done() {
+    }
 }
 
-public machine paint(font_state: &WindowsUiFonts, context: &|context|::UiContext) reaches |windows_host|::WindowsUiHost invokes |windows_host|::WindowsUiHost {
-    transition { _ -> scan(font_state, context, 1) }
-    machine scan(font_state: &WindowsUiFonts, context: &|context|::UiContext, index: i32) {
-        transition index > 0 && index < context.node_count && index < 128 { true -> node(font_state, context, index) _ -> done() }
+public machine paint(
+    font_state: @WindowsUiFonts,
+    context: @|context|::UiContext
+)
+    reaches |windows_host|::WindowsUiHost
+    invokes |windows_host|::WindowsUiHost
+    terminates?
+{
+    transition {
+        _ -> scan(font_state, context, 1)
     }
-    machine node(font_state: &WindowsUiFonts, context: &|context|::UiContext, index: i32) requires index > 0 && index < 128 {
-        transition context.nodes[index].text.length > 0u64 { true -> text(font_state, context, index) _ -> scan(font_state, context, index + 1) }
+
+    machine scan(
+        font_state: @WindowsUiFonts,
+        context: @|context|::UiContext,
+        index: i32
+    )
+        terminates?
+    {
+        transition index > 0 && index < context.node_count && index < 128 {
+            true -> node(font_state, context, index),
+            _ -> done()
+        }
     }
-    machine text(font_state: &WindowsUiFonts, context: &|context|::UiContext, index: i32) requires index > 0 && index < 128 {
-        let bytes: &[u8] = |text|::view(&context.text_store, context.nodes[index].text);
-        let mut wide: |utf16|::UiUtf16Text;
-        let decoded: bool = |utf16|::decode(&mut wide, bytes);
-        transition decoded && wide.length <= 8192u64 && context.width > 0 && context.height > 0 {
-            true -> draw(font_state, context, index, &wide.units[0..wide.length])
+
+    machine node(
+        font_state: @WindowsUiFonts,
+        context: @|context|::UiContext,
+        index: i32
+    )
+        requires index > 0 && index < 128
+        terminates?
+    {
+        transition context.nodes[index].text.length > 0u64 {
+            true -> text(font_state, context, index),
             _ -> scan(font_state, context, index + 1)
         }
     }
-    machine draw(font_state: &WindowsUiFonts, context: &|context|::UiContext, index: i32, text: &[u16])
-    requires index > 0 && index < 128 && context.width > 0 && context.height > 0 {
+
+    machine text(
+        font_state: @WindowsUiFonts,
+        context: @|context|::UiContext,
+        index: i32
+    )
+        requires index > 0 && index < 128
+        terminates?
+    {
+        let bytes: @[u8] = |text|::view(@context.text_store, context.nodes[index].text);
+        mutable wide: |utf16|::UiUtf16Text;
+        let decoded: bool8 = |utf16|::decode(@mutable wide, bytes);
+        transition decoded && wide.length <= 8192u64 && context.width > 0 && context.height > 0 {
+            true -> draw(font_state, context, index, @wide.units[0..wide.length]),
+            _ -> scan(font_state, context, index + 1)
+        }
+    }
+
+    machine draw(
+        font_state: @WindowsUiFonts,
+        context: @|context|::UiContext,
+        index: i32,
+        text: @[u16]
+    )
+        requires index > 0 && index < 128 && context.width > 0 && context.height > 0
+        terminates?
+    {
         let rectangle: |types|::Rect = |context|::paint_rect(context, index);
         let x: i32 = |types|::mul_i32(rectangle.x as i32, font_state.width) / (context.width as i32);
         let y: i32 = |types|::mul_i32(rectangle.y as i32, font_state.height) / (context.height as i32);
         let right: i32 = |types|::mul_i32((rectangle.x + rectangle.w) as i32, font_state.width) / (context.width as i32);
         let bottom: i32 = |types|::mul_i32((rectangle.y + rectangle.h) as i32, font_state.height) / (context.height as i32);
-        let mut target: |windows_host|::WindowsUiRectangle = |windows_host|::WindowsUiRectangle { left: x, top: y, right: right, bottom: bottom };
+        mutable target: |windows_host|::WindowsUiRectangle = |windows_host|::WindowsUiRectangle { left: x, top: y, right: right, bottom: bottom };
         let previous: u64 = |windows_host|::WindowsUiHost::select_object(font_state.device, font(font_state, context.nodes[index].content_value as i32));
         let rgb: i32 = context.nodes[index].content_color;
-        let reference: u32 = |types|::add_i32(|types|::add_i32(|types|::mul_i32(rgb & 255, 65536), rgb & 65280), (rgb / 65536) & 255) as u32;
+        let reference: u32 = color_reference(rgb);
         let color: u32 = |windows_host|::WindowsUiHost::set_text_color(font_state.device, reference);
-        let flags: u32 = match context.nodes[index].text_align { 1 -> 2085u32 2 -> 2086u32 _ -> 2084u32 };
-        let drawn: i32 = |windows_host|::WindowsUiHost::draw_text_rect_wide(font_state.device, text, &mut target, flags);
+        let flags: u32 = match context.nodes[index].text_align {
+            1 -> 2085u32,
+            2 -> 2086u32,
+            _ -> 2084u32
+        };
+        let drawn: i32 = |windows_host|::WindowsUiHost::draw_text_rect_wide(font_state.device, text, @mutable target, flags);
         let restored: u64 = |windows_host|::WindowsUiHost::select_object(font_state.device, previous);
-        transition { _ -> scan(font_state, context, index + 1) }
+        transition {
+            _ -> scan(font_state, context, index + 1)
+        }
     }
-    machine done() {}
+
+    machine done() {
+    }
+}
+
+public machine color_reference(
+    rgb: i32
+) -> u32 {
+    let blue: i32 = rgb & 255;
+    let green: i32 = rgb & 65280;
+    let red: i32 = (rgb / 65536) & 255;
+    transition blue >= 0 && blue <= 255 && green >= 0 && green <= 65280 && red >= 0 && red <= 255 {
+        true -> ((blue * 65536 + green + red) as u32),
+        _ -> (0u32)
+    }
 }
