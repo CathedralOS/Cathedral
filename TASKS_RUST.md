@@ -6,6 +6,24 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Component receipts and image admission
+
+The [packager](tools/packaging/component/packager/main.omg) now writes
+`component-wrapper-v2` receipts for the binary and assembly. The linker has
+no Rust input. The native self-test passed. The Matrix fixture hit a fresh
+cache and missed after changing either output or supplying a v1 receipt.
+The [ELF page checker](tools/boot/image/elf-limits/elf_limits.omg) imports
+the admission constants from the kernel executable contract. From outside
+the checkout it reported 79/496 pages for the boot Matrix shared object.
+The explicit contract gave the same count and a one-page fixture failed.
+Explicit geometry fixtures use Omega declarations.
+
+Formatting, 957 package edges, ELF admission and the 120-entry x86-64 and
+AArch64 gate tables passed. Both installed Files boots with the new guard
+checks passed before the receipt change, including saved Folio content,
+Scratch launch and nested Notes. Subsequent guest builds must regenerate
+the old component receipts.
+
 ### Installed desktop at storage capacity
 
 The [desktop harness](tools/boot/harness/workloads/desktop.omg) compares

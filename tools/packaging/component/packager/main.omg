@@ -1006,7 +1006,7 @@ machine build_inputs_prefix(
     let marker: @[u8] = "WRAPPER_INPUTS\n";
     let wrapper: bool8 = |d|::starts_with(tsv, marker);
     let o0: bool8 = match wrapper {
-        true -> |d|::text_append(dst, "{\n  \"source_capture\": \"component-wrapper-v1\",\n  \"inputs\": {\n"),
+        true -> |d|::text_append(dst, "{\n  \"source_capture\": \"component-wrapper-v2\",\n  \"inputs\": {\n"),
         false -> |d|::text_append(dst, "{\n  \"inputs\": {\n")
     };
     let start: u64 = match wrapper && marker.length <= tsv.length {
@@ -1129,8 +1129,7 @@ machine build_inputs_prefix(
 machine build_outputs_block(
     dst: @mutable |d|::TextBuf,
     h_bin: @|sha|::DigestHex,
-    h_s: @|sha|::DigestHex,
-    h_rs: @|sha|::DigestHex
+    h_s: @|sha|::DigestHex
 ) -> bool8
     reaches none
 {
@@ -1138,8 +1137,29 @@ machine build_outputs_block(
     |d|::text_append(dst, "  \"outputs\": {\n    \"app.bin\": \"") && |d|::text_append(dst, @h_bin.hex[..]) && |d|::text_append(
         dst,
         "\",\n    \"component.S\": \""
-    ) && |d|::text_append(dst, @h_s.hex[..]) && |d|::text_append(dst, "\",\n    \"component.rs\": \"") && |d|::text_append(dst, @h_rs.hex[..])
-        && |d|::text_append(dst, "\"\n  }\n}\n")
+    ) && |d|::text_append(dst, @h_s.hex[..]) && |d|::text_append(dst, "\"\n  }\n}\n")
+}
+
+// A receipt lists exactly the files the native linker consumes.
+machine test_wrapper_receipt(
+) -> bool8
+    reaches none
+{
+    let binary: |sha|::DigestHex = |sha|::DigestHex {
+        ok: true,
+        hex: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    };
+    let assembly: |sha|::DigestHex = |sha|::DigestHex {
+        ok: true,
+        hex: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    };
+    mutable block: |d|::TextBuf;
+    let expected: @[u8] = "  \"outputs\": {\n    \"app.bin\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"component.S\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n  }\n}\n";
+    let header: @[u8] = "{\n  \"source_capture\": \"component-wrapper-v2\",\n";
+    build_inputs_prefix(@mutable block, "WRAPPER_INPUTS\n", "linux_x86_64") && |d|::starts_with(
+        @block.bytes[0..|d|::clamp_u64(block.len, |d|::TEXT_CAP)],
+        header
+    ) && build_outputs_block(@mutable block, @binary, @assembly) && |d|::bytes_eq(@block.bytes[0..|d|::clamp_u64(block.len, |d|::TEXT_CAP)], expected)
 }
 
 machine cmd_check_cache(
@@ -1154,12 +1174,11 @@ machine cmd_check_cache(
     mutable p_rcpt: |d|::PathBuf;
     mutable p_bin: |d|::PathBuf;
     mutable p_s: |d|::PathBuf;
-    mutable p_rs: |d|::PathBuf;
     let ok_p: bool8 = |d|::p_join(@mutable p_rcpt, out_dir, "receipt.json") && |d|::p_join(@mutable p_bin, out_dir, "app.bin") && |d|::p_join(
         @mutable p_s,
         out_dir,
         "component.S"
-    ) && |d|::p_join(@mutable p_rs, out_dir, "component.rs");
+    );
     mutable tsv_buf: |d|::TextBuf;
     mutable rcpt_buf: |d|::TextBuf;
     let ok_r: bool8 = ok_p && (blocks? read_text_file(inputs_tsv_path, @mutable tsv_buf)) && (blocks? read_text_file(pslice(@p_rcpt), @mutable rcpt_buf));
@@ -1175,9 +1194,8 @@ machine cmd_check_cache(
                 true -> {
                     let hb: |sha|::DigestHex = blocks? sha256_file(pslice(@p_bin));
                     let hs: |sha|::DigestHex = blocks? sha256_file(pslice(@p_s));
-                    let hr: |sha|::DigestHex = blocks? sha256_file(pslice(@p_rs));
                     mutable out_blk: |d|::TextBuf;
-                    let ok_ob: bool8 = hb.ok && hs.ok && hr.ok && build_outputs_block(@mutable out_blk, @hb, @hs, @hr);
+                    let ok_ob: bool8 = hb.ok && hs.ok && build_outputs_block(@mutable out_blk, @hb, @hs);
                     let ob_len: u64 = |d|::clamp_u64(out_blk.len, |d|::TEXT_CAP);
                     match ok_ob && |d|::ends_with(rcpt_s, @out_blk.bytes[0..ob_len]) {
                         true -> 0,
@@ -1207,15 +1225,14 @@ machine cmd_finish(
 {
     mutable p_bin: |d|::PathBuf;
     mutable p_s: |d|::PathBuf;
-    mutable p_rs: |d|::PathBuf;
     mutable p_rcpt: |d|::PathBuf;
     let ok_p: bool8 = |d|::p_join(@mutable p_bin, out_dir, "app.bin") && |d|::p_join(@mutable p_s, out_dir, "component.S") && |d|::p_join(
-        @mutable p_rs,
+        @mutable p_rcpt,
         out_dir,
-        "component.rs"
-    ) && |d|::p_join(@mutable p_rcpt, out_dir, "receipt.json");
+        "receipt.json"
+    );
     let outcome: i32 = match ok_p {
-        true -> blocks? emit_all(target, bin_so, symbol, entry, profile_path, inputs_tsv_path, pslice(@p_bin), pslice(@p_s), pslice(@p_rs), pslice(@p_rcpt)),
+        true -> blocks? emit_all(target, bin_so, symbol, entry, profile_path, inputs_tsv_path, pslice(@p_bin), pslice(@p_s), pslice(@p_rcpt)),
         false -> fail("finish: output path buffer overflow")
     };
     outcome
@@ -1229,7 +1246,6 @@ machine cmd_finish(
         inputs_tsv_path: @[u8],
         p_bin: @[u8],
         p_s: @[u8],
-        p_rs: @[u8],
         p_rcpt: @[u8]
     ) -> i32
         blocks?
@@ -1251,17 +1267,10 @@ machine cmd_finish(
         ) && |d|::text_append(@mutable asm_buf, entry) && |d|::text_append(@mutable asm_buf, "\n");
         let alen: u64 = |d|::clamp_u64(asm_buf.len, |d|::TEXT_CAP);
 
-        mutable rs_buf: |d|::TextBuf;
-        let ok_rs: bool8 = |d|::text_append(@mutable rs_buf, "pub const ENTRY: usize = ") && |d|::text_append(@mutable rs_buf, entry) && |d|::text_append(
-            @mutable rs_buf,
-            ";\npub static BYTES: &[u8] = include_bytes!(r#\""
-        ) && |d|::text_append_posix_path(@mutable rs_buf, p_bin) && |d|::text_append(@mutable rs_buf, "\"#);\n");
-        let rslen: u64 = |d|::clamp_u64(rs_buf.len, |d|::TEXT_CAP);
-
-        let ok_w: bool8 = sz.ok && ok_asm && ok_rs && (blocks? write_file(p_s, @asm_buf.bytes[0..alen])) && (blocks? write_file(p_rs, @rs_buf.bytes[0..rslen]));
+        let ok_w: bool8 = sz.ok && ok_asm && (blocks? write_file(p_s, @asm_buf.bytes[0..alen]));
         transition ok_w {
-            true -> blocks? write_receipt(target, bin_so, symbol, entry, sz.size, profile_path, inputs_tsv_path, p_bin, p_s, p_rs, p_rcpt),
-            false -> fail("finish: failed to write component.S / component.rs")
+            true -> blocks? write_receipt(target, bin_so, symbol, entry, sz.size, profile_path, inputs_tsv_path, p_bin, p_s, p_rcpt),
+            false -> fail("finish: failed to write component.S")
         }
     }
 
@@ -1275,7 +1284,6 @@ machine cmd_finish(
         inputs_tsv_path: @[u8],
         p_bin: @[u8],
         p_s: @[u8],
-        p_rs: @[u8],
         p_rcpt: @[u8]
     ) -> i32
         blocks?
@@ -1287,8 +1295,7 @@ machine cmd_finish(
         let h_so: |sha|::DigestHex = blocks? sha256_file(bin_so);
         let h_bin: |sha|::DigestHex = blocks? sha256_file(p_bin);
         let h_s: |sha|::DigestHex = blocks? sha256_file(p_s);
-        let h_rs: |sha|::DigestHex = blocks? sha256_file(p_rs);
-        let ok_in: bool8 = h_so.ok && h_bin.ok && h_s.ok && h_rs.ok && (blocks? read_text_file(inputs_tsv_path, @mutable tsv_buf)) && (blocks? read_text_file(
+        let ok_in: bool8 = h_so.ok && h_bin.ok && h_s.ok && (blocks? read_text_file(inputs_tsv_path, @mutable tsv_buf)) && (blocks? read_text_file(
             profile_path,
             @mutable prof_buf
         ));
@@ -1315,7 +1322,7 @@ machine cmd_finish(
                 ) && |d|::text_append(@mutable rcpt, ",\n  \"bytes\": ") && |d|::text_append(@mutable rcpt, @sz_str[0..sz_len]) && |d|::text_append(
                     @mutable rcpt,
                     ",\n"
-                ) && build_outputs_block(@mutable out_blk, @h_bin, @h_s, @h_rs) && |d|::text_append(
+                ) && build_outputs_block(@mutable out_blk, @h_bin, @h_s) && |d|::text_append(
                     @mutable rcpt,
                     @out_blk.bytes[0..|d|::clamp_u64(out_blk.len, |d|::TEXT_CAP)]
                 );
@@ -1535,7 +1542,7 @@ public machine main()
     {
         let outcome: i32 = match |d|::bytes_eq(cmd, "--self-test") {
             true ->
-                match |d|::run_self_tests() {
+                match |d|::run_self_tests() && test_wrapper_receipt() {
                     true -> {
                         |console|::Console::write_line("PASS: omega-component/packager self-test");
                         0

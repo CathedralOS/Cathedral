@@ -1,8 +1,8 @@
-// Streaming ELF64 PT_LOAD page counter and MAX_IMAGE_PAGES source parser.
-// Replaces the pure logic and unit tests from `tools/boot-harness-rs/elf_limits.py`
-// and `tools/boot-harness-rs/elf_limits_test.py`.
+// Count ELF64 load pages using the same limits as kernel admission.
+use {contracts}/executable.omg;
 
-public const PAGE_BYTES: u64 = 4096;
+public const PAGE_BYTES: u64 = |executable|::PAGE;
+public const IMAGE_PAGES: u64 = |executable|::IMAGE_PAGES;
 public const ELF_OK: u64 = 0;
 public const ELF_ERR_NOT_ELF64: u64 = 1;
 public const ELF_ERR_BAD_PHDRS: u64 = 2;
@@ -111,7 +111,7 @@ machine slice_eq(
     }
 }
 
-// Parse `^pub const MAX_IMAGE_PAGES: usize = ([0-9_]+);$` from Rust source text.
+// Explicit geometry fixtures may use the current contract or the earlier limit name.
 public machine parse_max_image_pages(
     src: @[u8]
 ) -> LimitResult
@@ -224,29 +224,31 @@ public machine parse_max_image_pages(
     ) -> LimitResult
         terminates?
     {
-        let omg_prefix: @[u8] = "public const MAX_IMAGE_PAGES: u64 = ";
-        let rs_prefix: @[u8] = "pub const MAX_IMAGE_PAGES: usize = ";
-        transition {
-            line.length >= 38 -> try_omg(line, omg_prefix, rs_prefix),
-            line.length >= 37 -> chk_rs_prefix(line, rs_prefix),
-            _ -> (LimitResult { ok: false, limit: 0 })
+        let current: LimitResult = read_declaration(line, "public const IMAGE_PAGES: u64 = ");
+        transition current.ok {
+            true -> current,
+            false -> read_declaration(line, "public const MAX_IMAGE_PAGES: u64 = ")
         }
     }
 
-    machine try_omg(
+    machine read_declaration(
         line: @[u8],
-        omg_prefix: @[u8],
-        rs_prefix: @[u8]
+        prefix: @[u8]
     ) -> LimitResult
-        requires line.length >= 38 && omg_prefix.length == 36 && rs_prefix.length == 35
         terminates?
     {
-        let last: u64 = line.length - 1;
-        let condition: bool8 = slice_eq(@line[0..36], omg_prefix) && line[last] == 59;
-        transition condition {
-            true -> parse_omg_num(@line[36..last]),
-            false -> chk_rs_prefix(line, rs_prefix)
-        }
+        let parsed: LimitResult = match prefix.length < line.length {
+            false -> (LimitResult { ok: false, limit: 0 }),
+            true -> {
+                let last: u64 = line.length - 1;
+                let valid: bool8 = slice_eq(@line[0..prefix.length], prefix) && line[last] == 59;
+                match valid {
+                    true -> parse_omg_num(@line[prefix.length..last]),
+                    false -> (LimitResult { ok: false, limit: 0 })
+                }
+            }
+        };
+        parsed
     }
 
     machine parse_omg_num(
@@ -270,21 +272,6 @@ public machine parse_max_image_pages(
         transition s[n - 3] == 117 && s[n - 2] == 54 && s[n - 1] == 52 {
             true -> parse_digits(@s[0..(n - 3)], 0, 0, false),
             false -> parse_digits(s, 0, 0, false)
-        }
-    }
-
-    machine chk_rs_prefix(
-        line: @[u8],
-        prefix: @[u8]
-    ) -> LimitResult
-        requires line.length >= 37 && prefix.length == 35
-        terminates?
-    {
-        let last: u64 = line.length - 1;
-        let condition: bool8 = slice_eq(@line[0..35], prefix) && line[last] == 59;
-        transition condition {
-            true -> parse_digits(@line[35..last], 0, 0, false),
-            false -> (LimitResult { ok: false, limit: 0 })
         }
     }
 
@@ -893,10 +880,10 @@ public machine self_test(
     ) -> bool8
         terminates?
     {
-        let l1: LimitResult = parse_max_image_pages("// comment\npub const MAX_IMAGE_PAGES: usize = 496;\nconst X: usize = 1;\n");
-        let l2: LimitResult = parse_max_image_pages("pub const MAX_IMAGE_PAGES: usize = 1_024;\r\n");
-        let l3: LimitResult = parse_max_image_pages("pub const OTHER: usize = 10;\n");
-        let l4: LimitResult = parse_max_image_pages("pub const MAX_IMAGE_PAGES: usize = ___;\n");
+        let l1: LimitResult = parse_max_image_pages("// comment\npublic const IMAGE_PAGES: u64 = 496u64;\nconst EXTRA: u64 = 1;\n");
+        let l2: LimitResult = parse_max_image_pages("public const MAX_IMAGE_PAGES: u64 = 1_024;\r\n");
+        let l3: LimitResult = parse_max_image_pages("public const OTHER: u64 = 10;\n");
+        let l4: LimitResult = parse_max_image_pages("public const IMAGE_PAGES: u64 = ___;\n");
         let parse_ok: bool8 = l1.ok && l1.limit == 496 && l2.ok && l2.limit == 1024 && !l3.ok && !l4.ok;
 
         mutable exact: SynthBuf;

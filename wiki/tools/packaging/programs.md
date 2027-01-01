@@ -122,20 +122,27 @@ emit VEX instructions with AVX disabled in the target feature policy
 Check generated code and run a user workload after compiler changes.
 The kernel-only smoke test uses its own Ring-3 probe.
 
-The four stock apps also have hosted tests at `source/distribution/applications/{background,chooser,colors,notes}/bridge/test` that call the shipped adapter with a host packet and verify state size, alignment, and protocol version. On Linux x86-64, set `OMEGA_BIN` and run from the Cathedral root:
+### Receipt and load limits
 
-```sh
-set -e
-for app in background chooser colors notes; do
-    project="source/distribution/applications/$app/bridge/test"
-    "$OMEGA_BIN" packages update --target linux_x86_64 --project "$project"
-    "$OMEGA_BIN" run --target linux_x86_64 "$project/build.omg"
-    "$OMEGA_BIN" build --target linux_x86_64 --build-dir "build/host-adapters/$app" "$project/build.omg"
-    "build/host-adapters/$app/omega-program"
-done
-```
+The [component packager](../../../tools/packaging/component/packager/main.omg)
+records the two linker inputs, `app.bin` and `component.S`. Component wrapper
+receipts use `component-wrapper-v2`. The previous format is a cache miss.
+An older output directory can still contain a generated Rust file. The
+packager no longer writes or requires it.
 
-## Current Omega and the executable-owned gate
+The [ELF page checker](../../../tools/boot/image/elf-limits/main.omg)
+counts each load segment including zero-filled memory. It imports the page
+size and image limit from the [kernel executable contract](../../../source/kernel/contracts/executable.omg).
+Run `cathedral_elf_limits <elf-path>` from any working directory.
+For a boundary test, `--geometry <path>` reads a literal Omega declaration
+such as `public const IMAGE_PAGES: u64 = 1u64;` from the given fixture.
+
+The [boundary check](../../../tools/checks/boundary/boundary.omg) verifies
+ELF admission and both architecture entry tables. For installed application
+behavior, run [the desktop checks](../boot/harness.md#choosing-a-test),
+including `desktop-files` and `desktop-storage-capacity`.
+
+## Earlier standalone migration and the executable-owned gate
 
 The [standalone source migration](https://github.com/CathedralOS/Cathedral/tree/752ef2f9dc6490fc35b6dfda175273aead52bc1e) updates the runtime, Colors, and Background to current Omega. Its runtime passed review with all 62 function-table bindings. On 2026-11-29, a Linux compiler with the layout-query and staged-contract fixes compiled the staged regression, then rejected the full Colors process during native binding verification:
 
