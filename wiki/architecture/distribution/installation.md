@@ -60,6 +60,30 @@ Treat the selections as published only after the installer verifies the
 disk and exits successfully. Receipt persistence failure is reported
 separately because the disk may already have advanced.
 
+### Checking a named desktop app
+
+The [named installer](../../tools/boot/harness.md#install-a-named-application)
+runs the executable validator and size check before calling the volume
+tool. For the `@app=` directive, the [streaming file reader](../../../tools/storage/installer/store.omg)
+passes the chunks used to compute the candidate manifest through a
+[bounded declaration reader](../../../tools/storage/installer/compatibility.omg).
+It captures at most 168 bytes at the start of the read-only segment,
+including records split across two content chunks.
+
+The installer asks [Matrix's launch policy](../../../source/distribution/matrix/service/children/launch/imports.omg)
+to match the declaration against every service the stock desktop could
+offer. Required contracts must have compatible versions, and an app
+needs a compatible Interaction import. An unavailable optional service
+can be omitted. A grant still depends on the launching Matrix, its
+configuration and the resources available at the time. The check cannot
+establish publisher identity or data-format compatibility.
+
+Before publishing a new revision for **each** affected root, the
+[realm installer](../../../tools/storage/installer/realms.omg) compares the
+actual stored manifest with the one checked in the first pass. A changed
+input aborts the transaction. Keep the host checkout and release files
+trusted and fixed while installing.
+
 ### Activation
 
 F5 installs updates offline. There are no running guest

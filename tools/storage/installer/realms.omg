@@ -613,12 +613,45 @@ public machine do_realm_programs(
             invalid_name -> fail("realm: expected one top-level application name"),
             is_app && !selected -> fail("realm: expected an unused name or the exact previous application manifest"),
             is_app && src.length > 5 ->
-                blocks? dry_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai, path, @src[5..src.length], has_prev, prev_dig),
+                blocks? dry_prog(
+                    eng,
+                    vol,
+                    args,
+                    add_start,
+                    idx,
+                    triples,
+                    roots,
+                    snap,
+                    blocked,
+                    path_ai,
+                    path,
+                    @src[5..src.length],
+                    |hst|::FileKind::DesktopApp,
+                    has_prev,
+                    prev_dig
+                ),
             is_bad_dir -> fail("realm: unknown directive"),
             is_folder -> blocks? apply_non_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, 1u64),
             is_mcfg -> blocks? apply_non_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, 2u64),
             is_copy -> blocks? apply_non_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, 3u64),
-            _ -> blocks? dry_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai, path, src, has_prev, prev_dig)
+            _ ->
+                blocks? dry_prog(
+                    eng,
+                    vol,
+                    args,
+                    add_start,
+                    idx,
+                    triples,
+                    roots,
+                    snap,
+                    blocked,
+                    path_ai,
+                    path,
+                    src,
+                    |hst|::FileKind::Program,
+                    has_prev,
+                    prev_dig
+                )
         }
     }
 
@@ -670,6 +703,7 @@ public machine do_realm_programs(
         path_ai: u64,
         path: @[u8],
         src: @[u8],
+        file_kind: |hst|::FileKind,
         has_prev: bool8,
         prev_dig: @[u8; 32]
     ) -> bool8
@@ -683,11 +717,11 @@ public machine do_realm_programs(
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
-        let dry: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, src, true, true);
+        let dry: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, src, file_kind, true);
         transition dry {
             |hst|::PutContentOutcome::Ok { manifest, len } ->
                 blocks? check_prog_block(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai, path, src, @manifest, has_prev, prev_dig),
-            _ -> fail("realm: addition is not a recognized program")
+            _ -> fail("realm: unreadable program or incompatible desktop service requirements")
         }
     }
 
@@ -1205,7 +1239,7 @@ public machine do_realm_programs(
     {
         transition ex {
             |hst|::OptU64::Some { value as id } -> blocks? maybe_update_prog(eng, vol, id, parent, name, src, cur_dig, has_prev, prev_dig),
-            |hst|::OptU64::None -> blocks? alloc_and_put_prog(eng, vol, parent, name, src),
+            |hst|::OptU64::None -> blocks? alloc_and_put_prog(eng, vol, parent, name, src, cur_dig),
             _ -> (false)
         }
     }
@@ -1255,7 +1289,7 @@ public machine do_realm_programs(
             !valid_type -> false,
             eq_cur -> blocks? |hst|::store_describe(eng, vol, 0u8, id, name, "application/x-executable"),
             eq_prev && head.revision == 0xFFFF_FFFF_FFFF_FFFFu64 -> (false),
-            eq_prev && head.revision < 0xFFFF_FFFF_FFFF_FFFFu64 -> blocks? put_prog_at(eng, vol, id, parent, head.revision + 1u64, false, name, src),
+            eq_prev && head.revision < 0xFFFF_FFFF_FFFF_FFFFu64 -> blocks? put_prog_at(eng, vol, id, parent, head.revision + 1u64, false, name, src, cur_dig),
             _ -> (true)
         }
     }
@@ -1265,7 +1299,8 @@ public machine do_realm_programs(
         vol: @mutable |hvol|::HostVolume,
         parent: u64,
         name: @[u8],
-        src: @[u8]
+        src: @[u8],
+        cur_dig: @[u8; 32]
     ) -> bool8
         blocks?
         terminates?
@@ -1273,7 +1308,7 @@ public machine do_realm_programs(
     {
         let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
         transition id_opt {
-            |hst|::OptU64::Some { value as id } -> blocks? put_prog_at(eng, vol, id, parent, 1u64, true, name, src),
+            |hst|::OptU64::Some { value as id } -> blocks? put_prog_at(eng, vol, id, parent, 1u64, true, name, src, cur_dig),
             _ -> (false)
         }
     }
@@ -1286,23 +1321,18 @@ public machine do_realm_programs(
         rev: u64,
         is_new: bool8,
         name: @[u8],
-        src: @[u8]
+        src: @[u8],
+        cur_dig: @[u8; 32]
     ) -> bool8
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
-        let pr: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, src, true, false);
+        let pr: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, src, |hst|::FileKind::Program, false);
         let published: bool8 = match pr {
             |hst|::PutContentOutcome::Ok { manifest, len } ->
-                blocks? |roots|::publish_revision(eng, vol, id, parent, rev, is_new, @manifest, len) && blocks? |hst|::store_describe(
-                    eng,
-                    vol,
-                    0,
-                    id,
-                    name,
-                    "application/x-executable"
-                ),
+                |io|::bytes_eq(@manifest[..], @cur_dig[..]) && blocks? |roots|::publish_revision(eng, vol, id, parent, rev, is_new, @manifest, len)
+                    && blocks? |hst|::store_describe(eng, vol, 0, id, name, "application/x-executable"),
             _ -> (false)
         };
         published

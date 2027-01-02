@@ -2,6 +2,7 @@
 // operations (streaming chunked content publication, metadata, path resolution,
 // subtree copy, reachability collection), and Matrix config encoding.
 use {kernel}/executable.omg;
+use installer/compatibility.omg;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -1332,6 +1333,17 @@ public machine store_put_bytes(
     }
 }
 
+public data FileKind [copy] {
+    case Data;
+    case Program;
+    case DesktopApp;
+}
+
+data FileCheck {
+    kind: FileKind;
+    scan: |compatibility|::Scan;
+}
+
 // Stream a host file (up to MAX_BYTES) into root `root` without allocating a 2 MiB buffer.
 // Program content requires a recognized executable header.
 // If `dry_run` is true, computes only the manifest digest and length without mutating `eng`.
@@ -1340,16 +1352,18 @@ public machine store_put_file(
     vol: @mutable |hvol|::HostVolume,
     root: u8,
     path: @[u8],
-    require_program: bool8,
+    kind: FileKind,
     dry_run: bool8
 ) -> PutContentOutcome
     blocks?
     terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
 {
+    mutable check: FileCheck;
+    check.kind = kind;
     let opened: |fs|::OpenResult = blocks? |io|::open_ro(path);
     transition opened {
-        |fs|::OpenResult::Ok { file } -> blocks? with_file(eng, vol, root, file, require_program, dry_run),
+        |fs|::OpenResult::Ok { file } -> blocks? with_file(eng, vol, root, file, @mutable check, dry_run),
         _ -> (PutContentOutcome::Err)
     }
 
@@ -1358,7 +1372,7 @@ public machine store_put_file(
         vol: @mutable |hvol|::HostVolume,
         root: u8,
         f: |fs|::File,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8
     ) -> PutContentOutcome
         blocks?
@@ -1366,7 +1380,7 @@ public machine store_put_file(
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery
     {
         let fl: |io|::FileLenOutcome = blocks? |io|::file_len(f);
-        let res: PutContentOutcome = blocks? match_len(eng, vol, root, f, fl, require_program, dry_run);
+        let res: PutContentOutcome = blocks? match_len(eng, vol, root, f, fl, check, dry_run);
         _ = blocks? |fs|::Filesystem::close(f);
         res
     }
@@ -1377,7 +1391,7 @@ public machine store_put_file(
         root: u8,
         f: |fs|::File,
         fl: |io|::FileLenOutcome,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8
     ) -> PutContentOutcome
         blocks?
@@ -1385,7 +1399,7 @@ public machine store_put_file(
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     {
         transition fl {
-            |io|::FileLenOutcome::Ok { len } -> blocks? check_size(eng, vol, root, f, len, require_program, dry_run),
+            |io|::FileLenOutcome::Ok { len } -> blocks? check_size(eng, vol, root, f, len, check, dry_run),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1396,7 +1410,7 @@ public machine store_put_file(
         root: u8,
         f: |fs|::File,
         len: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8
     ) -> PutContentOutcome
         blocks?
@@ -1405,9 +1419,9 @@ public machine store_put_file(
     {
         transition {
             len > |records|::MAX_BYTES -> (PutContentOutcome::Err),
-            require_program && len < 4u64 -> (PutContentOutcome::Err),
-            len <= |records|::INLINE_BYTES -> blocks? do_inline(eng, vol, root, f, len, require_program, dry_run),
-            _ -> blocks? do_chunked(eng, vol, root, f, len, require_program, dry_run)
+            !(check.kind in FileKind::Data) && len < 4u64 -> (PutContentOutcome::Err),
+            len <= |records|::INLINE_BYTES -> blocks? do_inline(eng, vol, root, f, len, check, dry_run),
+            _ -> blocks? do_chunked(eng, vol, root, f, len, check, dry_run)
         }
     }
 
@@ -1417,7 +1431,7 @@ public machine store_put_file(
         root: u8,
         f: |fs|::File,
         len: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8
     ) -> PutContentOutcome
         requires len <= |records|::INLINE_BYTES
@@ -1427,7 +1441,7 @@ public machine store_put_file(
     {
         mutable data: [u8; 128];
         let ok: bool8 = blocks? |io|::read_exact_at(f, @mutable data[0..len], len, 0u64);
-        let condition: bool8 = ok && (!require_program || program_prefix(@data[0..len], len));
+        let condition: bool8 = ok && (check.kind in FileKind::Data || (check.kind in FileKind::Program && program_prefix(@data[0..len], len)));
         transition condition {
             true -> blocks? finish_inline(eng, vol, root, @data[0..len], len, dry_run),
             _ -> (PutContentOutcome::Err)
@@ -1500,7 +1514,7 @@ public machine store_put_file(
         root: u8,
         f: |fs|::File,
         len: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8
     ) -> PutContentOutcome
         requires len > |records|::INLINE_BYTES && len <= |records|::MAX_BYTES
@@ -1510,7 +1524,7 @@ public machine store_put_file(
     {
         let count: u64 = |layout|::chunk_count(len, 4032u32);
         transition count >= 1u64 && count <= 521u64 {
-            true -> blocks? stream_chunks(eng, vol, root, f, len, count, require_program, dry_run),
+            true -> blocks? stream_chunks(eng, vol, root, f, len, count, check, dry_run),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1522,7 +1536,7 @@ public machine store_put_file(
         f: |fs|::File,
         len: u64,
         count: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8
     ) -> PutContentOutcome
         requires len <= |records|::MAX_BYTES && count >= 1u64 && count <= 521u64
@@ -1542,7 +1556,7 @@ public machine store_put_file(
         mbuf[15] = ((count >> 16u64) & 0xffu64) as u8;
         mbuf[16] = ((count >> 24u64) & 0xffu64) as u8;
         mutable cbuf: [u8; 4032];
-        blocks? loop_fch(eng, vol, root, f, len, count, 0u64, require_program, dry_run, @mutable cbuf, @mutable mbuf)
+        blocks? loop_fch(eng, vol, root, f, len, count, 0u64, check, dry_run, @mutable cbuf, @mutable mbuf)
     }
 
     machine loop_fch(
@@ -1553,7 +1567,7 @@ public machine store_put_file(
         len: u64,
         count: u64,
         idx: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8,
         cbuf: @mutable [u8; 4032],
         mbuf: @mutable [u8; 16689]
@@ -1563,8 +1577,10 @@ public machine store_put_file(
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     {
-        transition idx < count {
-            true -> blocks? step_fch(eng, vol, root, f, len, count, idx, require_program, dry_run, cbuf, mbuf),
+        let rejected: bool8 = idx == count && check.kind in FileKind::DesktopApp && !|compatibility|::compatible(@check.scan);
+        transition {
+            rejected -> (PutContentOutcome::Err),
+            idx < count -> blocks? step_fch(eng, vol, root, f, len, count, idx, check, dry_run, cbuf, mbuf),
             _ -> blocks? maybe_put_m(eng, vol, root, @mbuf[0..(17u64 + count * 32u64)], len, dry_run)
         }
     }
@@ -1577,7 +1593,7 @@ public machine store_put_file(
         len: u64,
         count: u64,
         idx: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8,
         cbuf: @mutable [u8; 4032],
         mbuf: @mutable [u8; 16689]
@@ -1589,7 +1605,7 @@ public machine store_put_file(
     {
         let start: u64 = idx * 4032u64;
         transition start < len {
-            true -> blocks? read_fch(eng, vol, root, f, len, count, idx, start, require_program, dry_run, cbuf, mbuf),
+            true -> blocks? read_fch(eng, vol, root, f, len, count, idx, start, check, dry_run, cbuf, mbuf),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1603,7 +1619,7 @@ public machine store_put_file(
         count: u64,
         idx: u64,
         start: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8,
         cbuf: @mutable [u8; 4032],
         mbuf: @mutable [u8; 16689]
@@ -1616,9 +1632,13 @@ public machine store_put_file(
         let rem: u64 = len - start;
         let clen: u64 = min_4032(rem);
         let ok: bool8 = blocks? |io|::read_exact_at(f, @mutable cbuf[0..clen], clen, start);
-        let condition: bool8 = ok && (!require_program || idx != 0u64 || program_prefix(@cbuf[0..clen], len));
+        let condition: bool8 = ok && match check.kind {
+            FileKind::DesktopApp -> |compatibility|::collect(@mutable check.scan, @cbuf[0..clen], start, len),
+            FileKind::Program -> idx != 0 || program_prefix(@cbuf[0..clen], len),
+            FileKind::Data -> true
+        };
         transition condition {
-            true -> blocks? store_fch(eng, vol, root, f, len, count, idx, clen, require_program, dry_run, cbuf, mbuf),
+            true -> blocks? store_fch(eng, vol, root, f, len, count, idx, clen, check, dry_run, cbuf, mbuf),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1632,7 +1652,7 @@ public machine store_put_file(
         count: u64,
         idx: u64,
         clen: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8,
         cbuf: @mutable [u8; 4032],
         mbuf: @mutable [u8; 16689]
@@ -1645,8 +1665,8 @@ public machine store_put_file(
         let cd: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @cbuf[0..clen]);
         |io|::copy_bytes(@mutable mbuf[..], 17u64 + idx * 32u64, @cd[..], 0u64, 32u64);
         transition dry_run {
-            true -> blocks? loop_fch(eng, vol, root, f, len, count, idx + 1u64, require_program, dry_run, cbuf, mbuf),
-            _ -> blocks? write_ch(eng, vol, root, f, len, count, idx, clen, require_program, dry_run, cd, cbuf, mbuf)
+            true -> blocks? loop_fch(eng, vol, root, f, len, count, idx + 1u64, check, dry_run, cbuf, mbuf),
+            _ -> blocks? write_ch(eng, vol, root, f, len, count, idx, clen, check, dry_run, cd, cbuf, mbuf)
         }
     }
 
@@ -1659,7 +1679,7 @@ public machine store_put_file(
         count: u64,
         idx: u64,
         clen: u64,
-        require_program: bool8,
+        check: @mutable FileCheck,
         dry_run: bool8,
         cd: [u8; 32],
         cbuf: @mutable [u8; 4032],
@@ -1684,7 +1704,7 @@ public machine store_put_file(
             _ -> true
         };
         transition ok1 && ok2 {
-            true -> blocks? loop_fch(eng, vol, root, f, len, count, idx + 1u64, require_program, dry_run, cbuf, mbuf),
+            true -> blocks? loop_fch(eng, vol, root, f, len, count, idx + 1u64, check, dry_run, cbuf, mbuf),
             _ -> (PutContentOutcome::Err)
         }
     }

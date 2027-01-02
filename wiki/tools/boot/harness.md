@@ -374,6 +374,16 @@ the CXE layout, service declaration and size before invoking the offline
 [volume installer](../storage/volume.md#installation-and-upgrades). It does
 not establish publisher identity. Guest launch and service checks still apply.
 
+The volume installer also [checks required service versions](../../architecture/distribution/installation.md#checking-a-named-desktop-app)
+before selecting the new release. To test this on a disposable desktop
+copy, install the original Signal as Lighthouse. Keep its selected
+manifest. In the external project change **only** contract 2 to require
+`minimum` and `maximum` of 2 and rebuild. Updating with that manifest
+must fail and leave the disk byte-identical. Change the same import to
+`required: false`, rebuild and retry using the original manifest. This
+update should succeed. Roll back with the digest of the optional release
+and verify the launcher selects the original package again.
+
 **Keep the digest from `STOCK_SELECTED Lighthouse` only after a successful
 exit and verified publication.** Save it with the release files separately
 from `$disk.stock`, which belongs to desktop upgrades. Large backups can

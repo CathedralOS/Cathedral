@@ -190,7 +190,8 @@ manifest. Inspection does not authenticate releases or verify guest admission.
 
 For a single independent app use
 [`--install-app`](../boot/harness.md#install-a-named-application). Its
-`@app=<path>` installer directive checks the exact template selection.
+`@app=<path>` installer directive checks the exact template selection and
+[stock service compatibility](../../architecture/distribution/installation.md#checking-a-named-desktop-app).
 A dash requires absence. Ordinary profile triples have different rules
 for preserving private selections during distribution upgrades. The
 low-level volume CLI expects a prevalidated executable.

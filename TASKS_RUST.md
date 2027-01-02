@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Check desktop service compatibility before selecting an independent release
+
+- Read up to 168 service declaration bytes from the same chunks used to compute a named app's manifest. Reuse Matrix's stock offer filter and the platform version matcher. An optional unavailable import stays optional. Compare every stored program manifest with its dry-run digest before publishing a revision. Authority remains with the launch owner and broker.
+- The volume CLI self-test splits the required flag across two content chunks. All 26 hosted tools, layout and ABI checks passed. In a new external workspace, built Signal requiring Storage v2 and another release marking that same import optional. On a copy of the recovered QEMU disk, --install-app rejected the required release and left the disk byte-identical. The optional version, UI update, rollback, retirement and restore all succeeded. Both rollback and restore selected the initial manifest, and the disk reopened.
+
 ### Recover the external Signal app through an interrupted publication
 
 - Added desktop-signal-recovery and an offline torn-fixture using the writer lock. Require consecutive valid generations, matching guards and an exact readable prior tree before writing. Replay a missing final sector of the replacement superblock, then require the prior records to compare exactly. Only disposable images are used.
