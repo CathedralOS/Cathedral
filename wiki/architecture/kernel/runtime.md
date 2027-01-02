@@ -61,6 +61,14 @@ checks task rights. [Hardware I/O](../../../source/kernel/boot/uefi/runtime/devi
   These single-instance drivers require a unique vendor and product match. The driver
   validates its own BARs before enabling the selected function. Bridge traversal and
   hotplug are outside this boot scan.
+- [VirtIO PCI transport](../../../source/kernel/boot/uefi/runtime/devices/pci/virtio.omg)
+  handles the PCI_CFG selector, bounded reset, feature negotiation and activation.
+  Its [capability and notification checks](../../../source/kernel/arch/board/virtio/transport.omg)
+  apply each driver's minimum device window, check aligned ranges and reject overflow.
+  The command register is written separately from PCI status. Queue storage is
+  prepared after reset reads back zero, with bus mastering disabled until activation.
+  Run `omega build --compare-tests --build-dir build/checks/virtio source/kernel/arch/build.omg`
+  for command and aperture tests, then boot `desktop` for absolute pointer input.
 - [VirtIO input](../../../source/kernel/boot/uefi/runtime/devices/virtio_input.omg), [queue pairs](../../../source/kernel/boot/uefi/runtime/devices/queue_pair.omg) and
   [AC'97](../../../source/kernel/boot/uefi/runtime/devices/ac97_hw.omg) own device-specific state.
   [Playback ownership](../../../source/kernel/boot/uefi/runtime/devices/ac97_playback.omg)

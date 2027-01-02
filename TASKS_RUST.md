@@ -6,6 +6,19 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Shared modern VirtIO PCI transport
+
+Extracted capability policy and PCI_CFG transport from the input driver.
+Disable bus mastering with a 16-bit command write. Require confirmed reset
+before queue reuse, explicit VERSION_1 and feature acceptance before setup
+and successful driver-ready readback before publishing live tablet state.
+Drivers supply their own minimum device window. See the [runtime
+guide](wiki/architecture/kernel/runtime.md). All three TransportTests passed
+Psi and native. Rebuilt after the build guard rejected mid-build changes.
+QEMU desktop passed both boots, absolute/relative clicks, Notes, Colors,
+guards and 2,359 verified records. The preceding AC'97 kernel also passed
+desktop-audio including all five recording checks.
+
 ### AC'97 DMA reference safety
 
 [Playback ownership](wiki/architecture/kernel/runtime.md#ac97-ring-lifetime)

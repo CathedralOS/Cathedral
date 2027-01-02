@@ -1,0 +1,381 @@
+// VirtIO PCI transport over the optional PCI_CFG capability. The boot
+// runtime serializes selector and data operations in the kernel.
+use devices/pci/pci_config.omg as config;
+use {arch}/board/pci/pci.omg;
+use {arch}/board/virtio/transport.omg as layout;
+use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/math/nat.omg;
+
+// --- VirtIO 1.0 §4.1.4.7 PCI_CFG window helpers -----------------------------
+
+machine cfg_select(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32,
+    len: u32
+)
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
+    |config|::write8(bus, dev, func, cfg_off + 4u8, bar);
+    |config|::write32(bus, dev, func, cfg_off + 8u8, bar_off);
+    |config|::write32(bus, dev, func, cfg_off + 12u8, len);
+}
+
+public machine read8(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32
+) -> u8
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
+    cfg_select(bus, dev, func, cfg_off, bar, bar_off, 1u32);
+    |config|::read8(bus, dev, func, cfg_off + 16u8)
+}
+
+public machine write8(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32,
+    val: u8
+)
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
+    cfg_select(bus, dev, func, cfg_off, bar, bar_off, 1u32);
+    |config|::write8(bus, dev, func, cfg_off + 16u8, val);
+}
+
+public machine read16(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32
+) -> u16
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
+    cfg_select(bus, dev, func, cfg_off, bar, bar_off, 2u32);
+    |config|::read16(bus, dev, func, cfg_off + 16u8)
+}
+
+public machine write16(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32,
+    val: u16
+)
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
+    cfg_select(bus, dev, func, cfg_off, bar, bar_off, 2u32);
+    |config|::write16(bus, dev, func, cfg_off + 16u8, val);
+}
+
+public machine read32(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32
+) -> u32
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
+    cfg_select(bus, dev, func, cfg_off, bar, bar_off, 4u32);
+    |config|::read32(bus, dev, func, cfg_off + 16u8)
+}
+
+public machine write32(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32,
+    val: u32
+)
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
+    cfg_select(bus, dev, func, cfg_off, bar, bar_off, 4u32);
+    |config|::write32(bus, dev, func, cfg_off + 16u8, val);
+}
+
+public machine scan_pci_caps(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    start_ptr: u8
+) -> |layout|::VirtioPciCaps
+    requires dev < 32u8 && func < 8u8
+    reaches |assembly|::PortIo
+{
+    mutable caps: |layout|::VirtioPciCaps = |layout|::empty_caps();
+    step(bus, dev, func, @mutable caps, start_ptr, 0u64);
+    caps
+
+    machine step(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @mutable |layout|::VirtioPciCaps,
+        ptr: u8,
+        count: u64
+    )
+        requires dev < 32u8 && func < 8u8 && count <= 48u64
+        reaches |assembly|::PortIo
+        terminates by count -> |nat|::Nat::IncreasingTo(48u64)
+    {
+        transition count < 48u64 && ptr >= 0x40u8 && ptr <= 0xFCu8 && (ptr & 3) == 0 {
+            true -> inspect(bus, dev, func, caps, ptr, count),
+            _ -> done()
+        }
+    }
+
+    machine inspect(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @mutable |layout|::VirtioPciCaps,
+        ptr: u8,
+        count: u64
+    )
+        requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xFCu8 && count < 48u64
+        reaches |assembly|::PortIo
+        terminates by count -> |nat|::Nat::IncreasingTo(48u64)
+    {
+        let d0: u32 = |config|::read32(bus, dev, func, ptr);
+        let id: u8 = |pci|::cap_id(d0);
+        let next: u8 = |pci|::cap_next(d0);
+        let clen: u8 = |pci|::cap_len(d0);
+        let ctype: u8 = |pci|::cap_cfg_type(d0);
+        maybe_record(bus, dev, func, caps, ptr, id, clen, ctype);
+        step(bus, dev, func, caps, next, count + 1u64)
+    }
+
+    machine maybe_record(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @mutable |layout|::VirtioPciCaps,
+        ptr: u8,
+        id: u8,
+        clen: u8,
+        ctype: u8
+    )
+        requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xFCu8
+        reaches |assembly|::PortIo
+    {
+        transition id == |pci|::CAP_ID_VENDOR_SPECIFIC && ptr <= 0xF0u8 {
+            true -> read_fields(bus, dev, func, caps, ptr, clen, ctype),
+            _ -> done()
+        }
+    }
+
+    machine read_fields(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @mutable |layout|::VirtioPciCaps,
+        ptr: u8,
+        clen: u8,
+        ctype: u8
+    )
+        requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xF0u8
+        reaches |assembly|::PortIo
+    {
+        let d1: u32 = |config|::read32(bus, dev, func, ptr + 4u8);
+        let d2: u32 = |config|::read32(bus, dev, func, ptr + 8u8);
+        let d3: u32 = |config|::read32(bus, dev, func, ptr + 12u8);
+        let d4: u32 = read_extra(bus, dev, func, ptr, clen);
+        |layout|::record_pci_cap(caps, ptr, ctype, clen, |pci|::cap_bar(d1), d2, d3, d4);
+    }
+
+    machine read_extra(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        ptr: u8,
+        clen: u8
+    ) -> u32
+        requires dev < 32u8 && func < 8u8
+        reaches |assembly|::PortIo
+    {
+        transition clen >= 20u8 && ptr <= 0xECu8 {
+            true -> |config|::read32(bus, dev, func, ptr + 16u8),
+            _ -> (0u32)
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// A 16-bit command write avoids clearing write-one-to-clear PCI status bits.
+machine command(
+    bus: u8,
+    device: u8,
+    function: u8,
+    master: bool8
+) -> bool8
+    requires device < 32 && function < 8
+    reaches |assembly|::PortIo
+{
+    let current: u16 = |config|::read16(bus, device, function, |pci|::REG_COMMAND_STATUS);
+    let outcome: bool8 = match current != 0xffff {
+        true -> {
+            let wanted: u16 = |pci|::polled_command(current, master);
+            |config|::write16(bus, device, function, |pci|::REG_COMMAND_STATUS, wanted);
+            |config|::read16(bus, device, function, |pci|::REG_COMMAND_STATUS) == wanted
+        },
+        false -> false
+    };
+    outcome
+}
+
+// A previous user may have left a queue active. Keep DMA off until
+// reset completes and the new queue is fully populated and visible.
+public machine reset(
+    bus: u8,
+    device: u8,
+    function: u8,
+    caps: @|layout|::VirtioPciCaps
+) -> bool8
+    requires device < 32 && function < 8 && caps.pci_cfg_cap_offset <= 0xec
+    reaches |assembly|::PortIo
+{
+    let disabled: bool8 = command(bus, device, function, false);
+    let outcome: bool8 = match disabled && caps.common_offset <= 0xffffffc0 {
+        true -> {
+            let status: u32 = caps.common_offset + |layout|::COMMON_DEVICE_STATUS;
+            write8(bus, device, function, caps.pci_cfg_cap_offset, caps.common_bar, status, 0);
+            wait_reset(bus, device, function, caps.pci_cfg_cap_offset, caps.common_bar, status, 1024)
+        },
+        false -> false
+    };
+    outcome
+
+    machine wait_reset(
+        bus: u8,
+        device: u8,
+        function: u8,
+        selector: u8,
+        bar: u8,
+        status: u32,
+        remaining: u64
+    ) -> bool8
+        requires device < 32 && function < 8 && selector <= 0xec
+        reaches |assembly|::PortIo
+        terminates by remaining
+    {
+        let outcome: bool8 = match remaining > 0 {
+            true ->
+                match read8(bus, device, function, selector, bar, status) == 0 {
+                    true -> true,
+                    false -> wait_reset(bus, device, function, selector, bar, status, remaining - 1)
+                },
+            false -> false
+        };
+        outcome
+    }
+}
+
+public data Features [copy] {
+    case Accepted(low: u32);
+    case Refused;
+}
+
+const DRIVER: u8 = |layout|::STATUS_ACKNOWLEDGE | |layout|::STATUS_DRIVER;
+const FEATURES: u8 = DRIVER | |layout|::STATUS_FEATURES_OK;
+const READY: u8 = FEATURES | |layout|::STATUS_DRIVER_OK;
+
+public machine negotiate(
+    bus: u8,
+    device: u8,
+    function: u8,
+    caps: @|layout|::VirtioPciCaps,
+    wanted: u32
+) -> Features
+    requires device < 32 && function < 8 && caps.pci_cfg_cap_offset <= 0xec && caps.common_offset <= 0xffffffc0
+    reaches |assembly|::PortIo
+{
+    let clean: bool8 = reset(bus, device, function, caps);
+    transition clean {
+        true -> select_features(bus, device, function, caps.pci_cfg_cap_offset, caps.common_bar, caps.common_offset, wanted),
+        false -> (Features::Refused)
+    }
+
+    machine select_features(
+        bus: u8,
+        device: u8,
+        function: u8,
+        selector: u8,
+        bar: u8,
+        base: u32,
+        wanted: u32
+    ) -> Features
+        requires device < 32 && function < 8 && selector <= 0xec && base <= 0xffffffc0
+        reaches |assembly|::PortIo
+    {
+        write8(bus, device, function, selector, bar, base + |layout|::COMMON_DEVICE_STATUS, |layout|::STATUS_ACKNOWLEDGE);
+        write8(bus, device, function, selector, bar, base + |layout|::COMMON_DEVICE_STATUS, DRIVER);
+        write32(bus, device, function, selector, bar, base + |layout|::COMMON_DEVICE_FEATURE_SELECT, 0);
+        let low: u32 = read32(bus, device, function, selector, bar, base + |layout|::COMMON_DEVICE_FEATURE);
+        write32(bus, device, function, selector, bar, base + |layout|::COMMON_DEVICE_FEATURE_SELECT, 1);
+        let high: u32 = read32(bus, device, function, selector, bar, base + |layout|::COMMON_DEVICE_FEATURE);
+        let outcome: Features = match (high & |layout|::FEATURE_HI_VERSION_1) != 0 {
+            true -> {
+                write32(bus, device, function, selector, bar, base + |layout|::COMMON_DRIVER_FEATURE_SELECT, 0);
+                write32(bus, device, function, selector, bar, base + |layout|::COMMON_DRIVER_FEATURE, low & wanted);
+                write32(bus, device, function, selector, bar, base + |layout|::COMMON_DRIVER_FEATURE_SELECT, 1);
+                write32(bus, device, function, selector, bar, base + |layout|::COMMON_DRIVER_FEATURE, |layout|::FEATURE_HI_VERSION_1);
+                write8(bus, device, function, selector, bar, base + |layout|::COMMON_DEVICE_STATUS, FEATURES);
+                match read8(bus, device, function, selector, bar, base + |layout|::COMMON_DEVICE_STATUS) == FEATURES {
+                    true -> Features::Accepted { low: low & wanted },
+                    false -> Features::Refused
+                }
+            },
+            false -> Features::Refused
+        };
+        outcome
+    }
+}
+
+public machine activate(
+    bus: u8,
+    device: u8,
+    function: u8,
+    caps: @|layout|::VirtioPciCaps
+) -> bool8
+    requires device < 32 && function < 8 && caps.pci_cfg_cap_offset <= 0xec && caps.common_offset <= 0xffffffc0
+    reaches |assembly|::PortIo
+{
+    let status: u32 = caps.common_offset + |layout|::COMMON_DEVICE_STATUS;
+    let outcome: bool8 = match command(bus, device, function, true) {
+        true -> {
+            write8(bus, device, function, caps.pci_cfg_cap_offset, caps.common_bar, status, READY);
+            read8(bus, device, function, caps.pci_cfg_cap_offset, caps.common_bar, status) == READY
+        },
+        false -> false
+    };
+    outcome
+}

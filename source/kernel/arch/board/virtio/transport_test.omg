@@ -1,0 +1,62 @@
+use board/virtio/transport.omg;
+use board/pci/pci.omg;
+
+public trait TransportTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine require(
+    condition: bool8
+)
+    crashes? Trap
+{
+    transition condition {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine polled_commands()
+    satisfies TransportTests::run
+{
+    require(|pci|::polled_command(0x105, false) == 0x502);
+    require(|pci|::polled_command(0x105, true) == 0x506);
+}
+
+machine truncated_capabilities()
+    satisfies TransportTests::run
+{
+    mutable caps: |transport|::VirtioPciCaps = |transport|::empty_caps();
+    |transport|::record_pci_cap(@mutable caps, 0x40, 1, 16, 4, 0xfffffff0, 56, 0);
+    |transport|::record_pci_cap(@mutable caps, 0x50, 2, 20, 6, 0, 16, 4);
+    |transport|::record_pci_cap(@mutable caps, 0x64, 4, 16, 4, 2, 16, 0);
+    |transport|::record_pci_cap(@mutable caps, 0xf0, 5, 20, 0, 0, 0, 0);
+    require(!caps.has_common && !caps.has_notify && !caps.has_device && !caps.has_pci_cfg);
+}
+
+machine device_windows()
+    satisfies TransportTests::run
+{
+    mutable caps: |transport|::VirtioPciCaps = |transport|::empty_caps();
+    |transport|::record_pci_cap(@mutable caps, 0x40, 1, 16, 4, 0, 56, 0);
+    |transport|::record_pci_cap(@mutable caps, 0x50, 2, 20, 4, 0x1000, 8, 2);
+    |transport|::record_pci_cap(@mutable caps, 0x64, 4, 16, 4, 0x2000, 8, 0);
+    |transport|::record_pci_cap(@mutable caps, 0x74, 5, 20, 0, 0, 0, 0);
+    require(|transport|::caps_complete(@caps, 8));
+    require(!|transport|::caps_complete(@caps, 16));
+    let last: bool8 = match |transport|::notify_bar_offset(@caps, 3) {
+        |transport|::NotifyOffsetOutcome::Ok { offset } -> offset == 0x1006,
+        _ -> false
+    };
+    require(last);
+    require(|transport|::notify_bar_offset(@caps, 4) in |transport|::NotifyOffsetOutcome::Invalid);
+    caps.notify_multiplier = 1;
+    require(|transport|::notify_bar_offset(@caps, 1) in |transport|::NotifyOffsetOutcome::Invalid);
+}

@@ -1,0 +1,217 @@
+// Modern VirtIO PCI common configuration and notification windows.
+// OASIS VirtIO 1.1 §§2.4, 3.1, 4.1.
+public const CAP_COMMON_CFG: u8 = 1u8;
+public const CAP_NOTIFY_CFG: u8 = 2u8;
+public const CAP_ISR_CFG: u8 = 3u8;
+public const CAP_DEVICE_CFG: u8 = 4u8;
+public const CAP_PCI_CFG: u8 = 5u8;
+
+// VirtIO 1.0 device status flags (§2.1).
+public const STATUS_RESET: u8 = 0u8;
+public const STATUS_ACKNOWLEDGE: u8 = 1u8;
+public const STATUS_DRIVER: u8 = 2u8;
+public const STATUS_DRIVER_OK: u8 = 4u8;
+public const STATUS_FEATURES_OK: u8 = 8u8;
+public const STATUS_FAILED: u8 = 128u8;
+
+// Feature word 1 bit 0 = VIRTIO_F_VERSION_1 (bit 32).
+public const FEATURE_HI_VERSION_1: u32 = 1u32;
+
+// VirtIO PCI common configuration structure register offsets (§4.1.4.3).
+public const COMMON_DEVICE_FEATURE_SELECT: u32 = 0x00u32;
+public const COMMON_DEVICE_FEATURE: u32 = 0x04u32;
+public const COMMON_DRIVER_FEATURE_SELECT: u32 = 0x08u32;
+public const COMMON_DRIVER_FEATURE: u32 = 0x0Cu32;
+public const COMMON_NUM_QUEUES: u32 = 0x12u32;
+public const COMMON_DEVICE_STATUS: u32 = 0x14u32;
+public const COMMON_QUEUE_SELECT: u32 = 0x16u32;
+public const COMMON_QUEUE_SIZE: u32 = 0x18u32;
+public const COMMON_QUEUE_ENABLE: u32 = 0x1Cu32;
+public const COMMON_QUEUE_NOTIFY_OFF: u32 = 0x1Eu32;
+public const COMMON_QUEUE_DESC_LO: u32 = 0x20u32;
+public const COMMON_QUEUE_DESC_HI: u32 = 0x24u32;
+public const COMMON_QUEUE_DRIVER_LO: u32 = 0x28u32;
+public const COMMON_QUEUE_DRIVER_HI: u32 = 0x2Cu32;
+public const COMMON_QUEUE_DEVICE_LO: u32 = 0x30u32;
+public const COMMON_QUEUE_DEVICE_HI: u32 = 0x34u32;
+
+public const VIRTQ_DESC_F_WRITE: u16 = 2u16;
+public const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1u16;
+
+// Discovered VirtIO 1.0 PCI capability locations (all accessed through the
+// standard VIRTIO_PCI_CAP_PCI_CFG capability window so 64-bit BARs never
+// require extra kernel page-table mappings).
+public data VirtioPciCaps [copy] {
+    has_common: bool8;
+    common_bar: u8;
+    common_offset: u32;
+    common_length: u32;
+    has_notify: bool8;
+    notify_bar: u8;
+    notify_offset: u32;
+    notify_length: u32;
+    notify_multiplier: u32;
+    has_device: bool8;
+    device_bar: u8;
+    device_offset: u32;
+    device_length: u32;
+    has_pci_cfg: bool8;
+    pci_cfg_cap_offset: u8;
+}
+
+public machine empty_caps(
+) -> VirtioPciCaps
+    reaches none
+{
+    VirtioPciCaps {
+        has_common: false,
+        common_bar: 0u8,
+        common_offset: 0u32,
+        common_length: 0u32,
+        has_notify: false,
+        notify_bar: 0u8,
+        notify_offset: 0u32,
+        notify_length: 0u32,
+        notify_multiplier: 0u32,
+        has_device: false,
+        device_bar: 0u8,
+        device_offset: 0u32,
+        device_length: 0u32,
+        has_pci_cfg: false,
+        pci_cfg_cap_offset: 0u8
+    }
+}
+
+public machine record_pci_cap(
+    caps: @mutable VirtioPciCaps,
+    cap_off: u8,
+    cfg_type: u8,
+    cap_len: u8,
+    bar: u8,
+    bar_offset: u32,
+    region_len: u32,
+    extra_dword: u32
+)
+    reaches none
+{
+    let config_end: u16 = (cap_off as u16) + (cap_len as u16);
+    let bar_end: u64 = (bar_offset as u64) + (region_len as u64);
+    let valid_region: bool8 = bar < 6 && bar_end <= 0x100000000u64 && (bar_offset & 3) == 0;
+    transition cap_off >= 0x40 && (cap_off & 3) == 0 && config_end <= 256 && (valid_region || cfg_type == CAP_PCI_CFG) {
+        true -> apply(caps, cap_off, cfg_type, cap_len, bar, bar_offset, region_len, extra_dword),
+        _ -> done()
+    }
+
+    machine apply(
+        caps: @mutable VirtioPciCaps,
+        cap_off: u8,
+        cfg_type: u8,
+        cap_len: u8,
+        bar: u8,
+        bar_offset: u32,
+        region_len: u32,
+        extra_dword: u32
+    )
+        reaches none
+    {
+        transition {
+            cfg_type == CAP_COMMON_CFG && cap_len >= 16u8 && region_len >= 56u32 && !caps.has_common -> set_common(caps, bar, bar_offset, region_len),
+            cfg_type == CAP_NOTIFY_CFG && cap_len >= 20u8 && region_len >= 2u32 && !caps.has_notify ->
+                set_notify(caps, bar, bar_offset, region_len, extra_dword),
+            cfg_type == CAP_DEVICE_CFG && cap_len >= 16u8 && region_len >= 8u32 && !caps.has_device -> set_device(caps, bar, bar_offset, region_len),
+            cfg_type == CAP_PCI_CFG && cap_len >= 20u8 && cap_off >= 0x40u8 && cap_off <= 0xECu8 && !caps.has_pci_cfg -> set_pci_cfg(caps, cap_off),
+            _ -> done()
+        }
+    }
+
+    machine set_common(
+        caps: @mutable VirtioPciCaps,
+        bar: u8,
+        off: u32,
+        len: u32
+    )
+        reaches none
+    {
+        caps.has_common = true;
+        caps.common_bar = bar;
+        caps.common_offset = off;
+        caps.common_length = len;
+    }
+
+    machine set_notify(
+        caps: @mutable VirtioPciCaps,
+        bar: u8,
+        off: u32,
+        len: u32,
+        mul: u32
+    )
+        reaches none
+    {
+        caps.has_notify = true;
+        caps.notify_bar = bar;
+        caps.notify_offset = off;
+        caps.notify_length = len;
+        caps.notify_multiplier = mul;
+    }
+
+    machine set_device(
+        caps: @mutable VirtioPciCaps,
+        bar: u8,
+        off: u32,
+        len: u32
+    )
+        reaches none
+    {
+        caps.has_device = true;
+        caps.device_bar = bar;
+        caps.device_offset = off;
+        caps.device_length = len;
+    }
+
+    machine set_pci_cfg(
+        caps: @mutable VirtioPciCaps,
+        cap_off: u8
+    )
+        reaches none
+    {
+        caps.has_pci_cfg = true;
+        caps.pci_cfg_cap_offset = cap_off;
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Each driver supplies its minimum device-specific window.
+public machine caps_complete(
+    caps: @VirtioPciCaps,
+    device_bytes: u32
+) -> bool8
+    reaches none
+{
+    caps.has_common && caps.has_notify && caps.has_device && caps.has_pci_cfg && caps.device_length >= device_bytes
+}
+
+// Compute the BAR-relative byte offset for notifying virtqueue `queue_notify_off`,
+// rejecting out-of-range offsets.
+public data NotifyOffsetOutcome [copy] {
+    case Ok(offset: u32);
+    case Invalid;
+}
+
+public machine notify_bar_offset(
+    caps: @VirtioPciCaps,
+    queue_notify_off: u16
+) -> NotifyOffsetOutcome
+    reaches none
+{
+    let delta: u64 = (queue_notify_off as u64) * (caps.notify_multiplier as u64);
+    let end: u64 = delta + 2u64;
+    let total: u64 = (caps.notify_offset as u64) + delta;
+    transition caps.has_notify && end <= (caps.notify_length as u64) && (total & 1) == 0 && total <= 0xfffffffeu64 {
+        true -> (NotifyOffsetOutcome::Ok { offset: total as u32 }),
+        _ -> (NotifyOffsetOutcome::Invalid)
+    }
+}
