@@ -6,6 +6,23 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### AC'97 DMA reference safety
+
+[Playback ownership](wiki/architecture/kernel/runtime.md#ac97-ring-lifetime)
+now checks port status and PCI command readback. On timeout keep the BDL
+and any attached reference until reboot. Reserve a checked pin before
+exposing descriptors and enabling bus mastering. Detach only queues the
+reference for settlement. The previous immediate decrement followed by a
+second decrement at settlement could consume a separate reader's reference.
+
+Three runtime PlaybackTests passed Omega --compare-tests on Psi and native
+including reattachment before settlement, a second reader, invalid halt
+samples, lost PCI enable state and reference overflow. The tests inject
+the failed stop decision in pure state. QEMU audio-test (multifunction)
+passed the seven-process playback and stale-DMA checks with 7,231 nonzero
+frames. Smoke and OsEmu full (27/27) passed. The desktop-audio rerun is in
+progress.
+
 ### Shared PCI discovery and funded EDU regression
 
 EDU and AC'97 use one read-only root bus scan. Both require a unique

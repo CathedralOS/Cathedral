@@ -1,0 +1,119 @@
+// Pure state transitions for PCI audio playback. Only ac97_hw performs I/O.
+use {core_user_tasks}/retirement.omg as ret;
+use {kernel_contracts}/memory.omg as kmem;
+
+public const AC97_DMA_PAGES: u64 = 4u64;
+public const PO_CR_RPBM: u8 = 0x01u8;
+public const PO_CR_RR: u8 = 0x02u8;
+public const PO_SR_DCH: u16 = 0x0001u16;
+public data Ac97Driver [copy] {
+    present: bool8;
+    codec_ready: bool8;
+    pci_bus: u8;
+    pci_dev: u8;
+    pci_func: u8;
+    nambar: u16;
+    nabmbar: u16;
+    bdl_frame: u64;
+    has_bdl: bool8;
+    dma_attached: bool8;
+    dma_region: u64;
+    dma_owner_slot: u64;
+    dma_pages: u64;
+    staged_handle: u64;
+}
+
+public machine empty_driver(
+) -> Ac97Driver
+    reaches none
+{
+    Ac97Driver {
+        present: false,
+        codec_ready: false,
+        pci_bus: 0u8,
+        pci_dev: 0u8,
+        pci_func: 0u8,
+        nambar: 0u16,
+        nabmbar: 0u16,
+        bdl_frame: 0u64,
+        has_bdl: false,
+        dma_attached: false,
+        dma_region: 0u64,
+        dma_owner_slot: 0u64,
+        dma_pages: 0u64,
+        staged_handle: 0u64
+    }
+}
+
+// A stopped stream may still have run set at end of the buffer.
+// Never accept an absent device's all-ones port read as a halt.
+public machine playback_stopped(
+    control: u8,
+    status: u16
+) -> bool8 {
+    status != 0xffff && (control & (PO_CR_RR | PO_CR_RPBM)) == 0 && (status & PO_SR_DCH) != 0
+}
+
+public machine confirm_stop(
+    drv: @mutable Ac97Driver,
+    stopped: bool8,
+    master_disabled: bool8
+) -> bool8 {
+    let outcome: bool8 = match drv.present && stopped && master_disabled {
+        true -> true,
+        false -> {
+            quarantine(drv);
+            false
+        }
+    };
+    outcome
+}
+
+// Preserve the BDL, owner and region reference on any uncertain stop.
+// Further operations fail until a fresh boot installs a new driver.
+public machine quarantine(
+    drv: @mutable Ac97Driver
+) {
+    drv.present = false;
+    drv.codec_ready = false;
+    drv.staged_handle = 0;
+}
+
+// No access to region counters here. The retirement worker consumes
+// this reference once, even if a new DMA transfer has started meanwhile.
+public machine surrender_playback_pin(
+    drv: @mutable Ac97Driver,
+    retirement: @mutable |ret|::Retirement
+) {
+    match drv.present && drv.dma_attached {
+        true -> {
+            |ret|::retirement_unref_later(retirement, drv.dma_region);
+            drv.dma_attached = false;
+            drv.dma_region = 0;
+            drv.dma_owner_slot = 0;
+            drv.dma_pages = 0;
+        },
+        false -> {}
+    };
+}
+
+public machine reserve_playback_pin(
+    drv: @mutable Ac97Driver,
+    readers: @mutable u64,
+    region: u64,
+    owner: u64
+) -> bool8 {
+    let count: u64 = $readers;
+    let outcome: bool8 = match drv.present && !drv.dma_attached && region < |kmem|::MAX_REGIONS && count < 0xffffffffffffffffu64 {
+        true -> {
+            $readers = count + 1;
+            drv.dma_attached = true;
+            drv.dma_region = region;
+            drv.dma_owner_slot = owner;
+            drv.dma_pages = AC97_DMA_PAGES;
+            true
+        },
+        false -> false
+    };
+    outcome
+}

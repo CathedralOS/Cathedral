@@ -63,7 +63,38 @@ checks task rights. [Hardware I/O](../../../source/kernel/boot/uefi/runtime/devi
   hotplug are outside this boot scan.
 - [VirtIO input](../../../source/kernel/boot/uefi/runtime/devices/virtio_input.omg), [queue pairs](../../../source/kernel/boot/uefi/runtime/devices/queue_pair.omg) and
   [AC'97](../../../source/kernel/boot/uefi/runtime/devices/ac97_hw.omg) own device-specific state.
+  [Playback ownership](../../../source/kernel/boot/uefi/runtime/devices/ac97_playback.omg)
+  covers the descriptor list and one read reference for the four-page audio ring.
 - [Firmware snapshot](../../../source/kernel/boot/uefi/runtime/devices/firmware_snapshot.omg) exposes copied table data.
   [Serial](../../../source/kernel/boot/uefi/runtime/devices/serial.omg) also serves kernel diagnostics.
 
 See the [runtime](#uefi-kernel-runtime) for how interrupts and task execution meet.
+
+
+## AC'97 ring lifetime
+
+The kernel binds with PCI bus mastering disabled. Before enabling it, the
+driver takes a checked reference on the caller's four pages, populates the
+kernel descriptor list, orders the writes and installs the list address.
+User code can drop its own memory handle during playback.
+
+Detach, reset, device release and owner retirement use the same stop path.
+The kernel polls for at most 1,024 samples. Run and reset must both be clear,
+the halted bit must be set and PCI bus mastering must read back disabled.
+Only then may the kernel clear the in-memory list and surrender its pin.
+The retirement worker performs the single decrement. A replacement transfer
+can start before that decrement runs.
+
+An unconfirmed stop disables further access for this boot. The driver keeps
+its descriptor frame and any outstanding pin. A bus-master disable request
+alone cannot prove that outstanding transfers have finished. This is a
+deliberate loss of audio availability and memory until reboot. It assumes
+a device that follows the hardware protocol and provides no isolation
+against a malicious DMA controller.
+
+Run the [state tests](../../../source/kernel/boot/uefi/runtime/devices/ac97_test.omg)
+with `omega build --compare-tests --build-dir build/checks/playback source/kernel/boot/uefi/runtime/build.omg`.
+They exercise invalid status, timeout and PCI readback decisions, reference
+overflow, duplicate close and a second attachment alongside another reader.
+The [boot harness](../../tools/boot/harness.md) `audio-test` exercises actual
+device I/O and the user-handle drop while pinned on QEMU.

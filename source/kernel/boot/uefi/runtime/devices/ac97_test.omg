@@ -1,0 +1,91 @@
+use devices/ac97_playback.omg as audio;
+use {core_user_tasks}/memory/regions.omg;
+use {core_user_tasks}/retirement.omg;
+use {core_user_tasks}/capacity/funding.omg;
+
+public trait PlaybackTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine require(
+    condition: bool8
+)
+    crashes? Trap
+{
+    transition condition {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine observed_halt()
+    satisfies PlaybackTests::run
+{
+    require(|audio|::playback_stopped(0, 1));
+    require(|audio|::playback_stopped(0, 0x1d));
+    require(!|audio|::playback_stopped(1, 1));
+    require(!|audio|::playback_stopped(2, 1));
+    require(!|audio|::playback_stopped(0, 0));
+    require(!|audio|::playback_stopped(0, 0xffff));
+    require(!|audio|::playback_stopped(0xff, 1));
+    mutable driver: |audio|::Ac97Driver = |audio|::empty_driver();
+    driver.present = true;
+    require(|audio|::confirm_stop(@mutable driver, true, true));
+    require(!|audio|::confirm_stop(@mutable driver, true, false) && !driver.present);
+}
+
+machine quarantine_keeps_frames()
+    satisfies PlaybackTests::run
+{
+    mutable driver: |audio|::Ac97Driver = |audio|::empty_driver();
+    driver.present = true;
+    driver.has_bdl = true;
+    driver.bdl_frame = 17;
+    driver.codec_ready = true;
+    driver.staged_handle = 42;
+    mutable count: u64 = 0xffffffffffffffffu64;
+    require(!|audio|::reserve_playback_pin(@mutable driver, @mutable count, 8, 4));
+    require(count == 0xffffffffffffffffu64 && !driver.dma_attached);
+    count = 0;
+    require(|audio|::reserve_playback_pin(@mutable driver, @mutable count, 8, 4));
+    require(!|audio|::confirm_stop(@mutable driver, false, true));
+    require(!|audio|::confirm_stop(@mutable driver, true, true));
+    mutable pending: |retirement|::Retirement;
+    |audio|::surrender_playback_pin(@mutable driver, @mutable pending);
+    require(!driver.present && !driver.codec_ready && driver.staged_handle == 0);
+    require(driver.dma_attached && driver.dma_region == 8 && driver.dma_owner_slot == 4);
+    require(driver.has_bdl && driver.bdl_frame == 17 && driver.dma_pages == 4);
+    require(count == 1 && !pending.retirement_pending && pending.pending_unrefs[8] == 0);
+    require(!|audio|::reserve_playback_pin(@mutable driver, @mutable count, 9, 5));
+}
+
+// One unrelated reader and a second attachment must both survive
+// deferred settlement of the first attachment, even after repeated close.
+machine preserve_other_readers()
+    satisfies PlaybackTests::run
+{
+    mutable driver: |audio|::Ac97Driver = |audio|::empty_driver();
+    driver.present = true;
+    mutable memory: |regions|::Regions;
+    mutable pending: |retirement|::Retirement;
+    mutable accounts: |funding|::Funding;
+    memory.entries[3].read_refs = 1;
+    require(|audio|::reserve_playback_pin(@mutable driver, @mutable memory.entries[3].read_refs, 3, 4));
+    require(!|audio|::reserve_playback_pin(@mutable driver, @mutable memory.entries[3].read_refs, 3, 4));
+    |audio|::surrender_playback_pin(@mutable driver, @mutable pending);
+    |audio|::surrender_playback_pin(@mutable driver, @mutable pending);
+    require(memory.entries[3].read_refs == 2 && pending.pending_unrefs[3] == 1 && !driver.dma_attached);
+    require(|audio|::reserve_playback_pin(@mutable driver, @mutable memory.entries[3].read_refs, 3, 4));
+    _ = |retirement|::retirement_settle(@mutable pending, @mutable memory, @mutable accounts);
+    require(memory.entries[3].read_refs == 2 && driver.dma_attached && !pending.retirement_pending);
+    |audio|::surrender_playback_pin(@mutable driver, @mutable pending);
+    _ = |retirement|::retirement_settle(@mutable pending, @mutable memory, @mutable accounts);
+    require(memory.entries[3].read_refs == 1 && !pending.retirement_pending);
+}
