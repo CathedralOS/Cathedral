@@ -80,6 +80,13 @@ for replacement rules. `REALM_PROGRAM` lists candidates. `STOCK_SELECTED`
 identifies the template digest to pass on the next successful update.
 Use it only after a verified install. Diagnostics list private overrides.
 
+For a single independent app use
+[`--install-app`](../boot/harness.md#install-a-named-application). Its
+`@app=<path>` installer directive checks the exact template selection.
+A dash requires absence. Ordinary profile triples have different rules
+for preserving private selections during distribution upgrades. The
+low-level volume CLI expects a prevalidated executable.
+
 To remove a top-level named application from the launcher, supply
 `@retire` in place of the source and the exact selected manifest, for example
 

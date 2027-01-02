@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Install an external CXE under a caller-chosen name
+
+- [Named install](wiki/tools/boot/harness.md#install-a-named-application) preflights an absolute CXE with elf-trim and the desktop size check. The offline installer requires an unused name on create or the exact selected template manifest for replacement. Keep per-app selection digests separately from the desktop receipt. Content digests can repeat after a rollback.
+- On a disposable existing disk, installed Signal as Lighthouse from a path with spaces, updated, rolled back, retired and restored. All five QEMU launches passed, including saved state, catalogue checks, guards and a byte-identical distribution receipt. Duplicate, stale, invalid-path, missing, reserved, malformed CXE and stale retirement attempts failed without changing the image.
+- Format, harness, 26 host tests, 959 dependency edges and boundary checks passed. After factoring the path and selection checks, repeated the duplicate refusal and successful replacement on that disk. Runtime testing was Linux x86-64.
+
 ### Remove and restore independently built applications
 
 - Offline `@retire` requires the exact template program manifest. It publishes a non-executable head, changes the type index, retains child data and preserves private copies. Retain the selected marker digest and original CXE for reinstallation. This is not secure erasure.

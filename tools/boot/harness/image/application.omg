@@ -1,0 +1,92 @@
+// Named applications use the same guarded desktop volume as the boot harness.
+// The desktop receipt remains owned by the distribution updater.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use image/bundle.omg;
+use projects/tools.omg as reg;
+use util.omg as u;
+
+public machine install(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    lib_root: @[u8],
+    disk: @[u8],
+    name: @[u8],
+    source: @[u8],
+    previous: @[u8]
+) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable volume: |u|::PathBuf;
+    mutable validator: |u|::PathBuf;
+    mutable runner: |u|::PathBuf;
+    mutable directive: |u|::PathBuf;
+    let valid: bool8 = |bundle|::absolute_path(disk) && name.length > 0 && (previous.length == 64 || |u|::bytes_eq(previous, "-"));
+    let ready: bool8 = valid && match |u|::bytes_eq(source, "@retire") {
+        true -> previous.length == 64 && |u|::p_set(@mutable directive, source),
+        false ->
+            |bundle|::absolute_path(source) && !|u|::bytes_eq(source, disk) && |u|::p_set(@mutable directive, "@app=") && |u|::p_append(
+                @mutable directive,
+                source
+            ) && blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, "elf-trim", @mutable validator) && blocks? check(
+                repo,
+                |u|::pslice(@validator),
+                source
+            ) && blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, "qemu-runner", @mutable runner) && blocks? |bundle|::run_size_check(
+                repo,
+                |u|::pslice(@runner),
+                source
+            )
+    };
+    let status: i32 = match {
+        !ready -> |u|::fail("Expected an absolute desktop disk path, app name, valid absolute CXE path or @retire, and previous manifest (- for a new app)"),
+        !(blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, "volume-cli", @mutable volume)) -> 1,
+        _ -> blocks? publish(repo, |u|::pslice(@volume), disk, name, |u|::pslice(@directive), previous)
+    };
+    status
+}
+
+machine check<'a>(
+    repo: @[u8],
+    exe: @[u8],
+    source: @'a [u8]
+) -> bool8
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    let env: [@'a [u8]; 0] = [];
+    let args: [@'a [u8]; 2] = ["--check-cathedral", source];
+    blocks? |u|::spawn_inherit(exe, @args[..], repo, @env[..]) == 0
+}
+
+machine publish<'a>(
+    repo: @[u8],
+    exe: @[u8],
+    disk: @'a [u8],
+    name: @'a [u8],
+    source: @'a [u8],
+    previous: @'a [u8]
+) -> i32
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    let env: [@'a [u8]; 0] = [];
+    let args: [@'a [u8]; 9] = [
+        "install",
+        disk,
+        "4096",
+        "33554432",
+        "desktop",
+        "0",
+        name,
+        source,
+        previous
+    ];
+    blocks? |u|::spawn_inherit(exe, @args[..], repo, @env[..])
+}

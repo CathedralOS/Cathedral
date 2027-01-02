@@ -280,6 +280,56 @@ The second boot checks that Tone is still present and Signal is gone
 manifest to restore the executable. The last boot checks that Signal
 reopens On and still accepts and saves changes. Each boot checks guards.
 
+## Install a named application
+
+Use [an external build](../packaging/programs.md#build-in-a-separate-workspace)
+or an existing trusted CXE. Start with an initialized, offline desktop
+disk. Stop QEMU and keep the disk, package and directories under exclusive
+control until the command exits. The example uses the saved desktop
+created by `interactive-stage`. For a trial, work on a copy of the disk
+and its adjacent `.stock` file.
+
+```sh
+h="$PWD/build/host/harness/cathedral_harness"
+disk="$PWD/build/boot-harness-rs/cathedral-storage.raw"
+release="$project/build/omega-cxe/signal/program.cxe"
+"$h" --install-app "$PWD" "$OMEGA_BIN" linux_x86_64 "$disk" Lighthouse \
+  "$release" - "$OMEGA_LIBRARY_ROOT"
+```
+
+Use an unused top-level name. The name identifies the object in storage.
+The displayed title and icon come from the package. This command checks
+the CXE layout, service declaration and size before invoking the offline
+[volume installer](../storage/volume.md#installation-and-upgrades). It does
+not establish publisher identity. Guest launch and service checks still apply.
+
+**Keep the digest from `STOCK_SELECTED Lighthouse` only after a successful
+exit and verified publication.** Save it with the release files separately
+from `$disk.stock`, which belongs to desktop upgrades. Large backups can
+accumulate next to the disk. Launch the saved desktop to see the app.
+
+To update, set `previous` to the selected 64-digit manifest digest and
+`release` to the absolute path of the new CXE. For a rollback, supply the
+older CXE with the *current* digest. Rolling back code retains current data.
+The older version must understand that data.
+
+```sh
+"$h" --install-app "$PWD" "$OMEGA_BIN" linux_x86_64 "$disk" Lighthouse \
+  "$release" "$previous" "$OMEGA_LIBRARY_ROOT"
+```
+
+Refresh `previous` from each successful result. To remove the shared app, run
+
+```sh
+"$h" --install-app "$PWD" "$OMEGA_BIN" linux_x86_64 "$disk" Lighthouse \
+  @retire "$previous" "$OMEGA_LIBRARY_ROOT"
+```
+
+Use the returned marker digest for reinstallation. See
+[retirement](../../architecture/distribution/installation.md#retiring-an-application)
+for private copies and retained data. Digests identify content. A rollback
+to identical content gives the same manifest again.
+
 ## Try an independently built app
 
 [Build one app with `--build-cxe`](../packaging/programs.md#build-a-cathedral-executable)

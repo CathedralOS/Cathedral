@@ -77,7 +77,8 @@ Edit `$project/source/signal` and repeat the last command. Keep
 `build/omega-cxe/signal/program.cxe` and its `receipt.cxe.json` together
 in that project. The builder also caches the component there. A failed
 command can leave the previous good image in place. Check the exit code
-before publishing. Use the [QEMU preview](../boot/harness.md#try-an-independently-built-app)
+before publishing. [Install under a new name](../boot/harness.md#install-a-named-application)
+on an offline desktop disk to keep the app across boots. Use the [QEMU preview](../boot/harness.md#try-an-independently-built-app)
 to run the resulting executable.
 
 ### App title and icon
