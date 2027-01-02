@@ -99,7 +99,7 @@ directories. Hosted checks run in the terminal with simulated services.
 ## Omega toolchain
 
 The tested Linux x86-64 pair is Rust-built Omega main at
-[`e284716718439b7d3927a6717069e7818ac42d04`](https://github.com/CathedralOS/Omega/commit/e284716718439b7d3927a6717069e7818ac42d04)
+[`bfa4d2df61f2ac8094a5033ed0abb187163df869`](https://github.com/CathedralOS/Omega/commit/bfa4d2df61f2ac8094a5033ed0abb187163df869)
 and its own `source/library`. It includes the static interrupt installer
 from [#30190](https://github.com/CathedralOS/Omega/pull/30190). The stock
 release predates this interface. A successful host tool build alone
@@ -113,7 +113,7 @@ settings from the QEMU run.
 ```sh
 export OMEGA_ROOT="$(cd ../Omega && pwd)"
 git -C "$OMEGA_ROOT" rev-parse HEAD
-(cd "$OMEGA_ROOT" && CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo build --locked --release -p omega)
+(cd "$OMEGA_ROOT" && cargo build --locked --release -p omega --bin omega --jobs 3)
 export OMEGA_BIN="$OMEGA_ROOT/target/release/omega"
 export OMEGA_LIBRARY_ROOT="$OMEGA_ROOT/source/library"
 export PATH="$OMEGA_ROOT/target/release:$PATH"
@@ -220,6 +220,29 @@ color and produce a fresh commit record. After close and reclamation
 the guest boots again on the same disk, verifies the changed state and
 switches back. Both boots check disk guards. Inspect `signal-on.png`
 and `signal-off.png` under `build/boot-harness-rs/desktop-signal/`.
+
+### Recover Signal after an interrupted save
+
+Build and stage the original Signal as above. From the Cathedral checkout run
+
+```sh
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 \
+  desktop-signal-recovery 600000 256 "$QEMU" "$OVMF" "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+```
+
+1. Launch Signal, switch it on and let it close. Keep the complete
+   `signal-on.raw` snapshot in the mode's output directory.
+2. Cold boot, check On and save Off. With QEMU stopped, the
+   [torn write fixture](../storage/volume.md#interrupt-one-publication)
+   restores the previous final sector of the newest superblock. The
+   complete logical contents must now match the On snapshot.
+3. Cold boot the damaged disk. Signal must show On, accept the edit,
+   commit Off and close.
+4. Reopen Off to verify that the retry survived. Save On and close.
+   All four boots check the guard regions.
+
+This simulates a specific missing sector after the other writes reached
+the disk. It leaves the saved interactive disk alone.
 
 ### Copy from Signal to Notes
 
@@ -664,7 +687,7 @@ disk verification can fall outside these intervals. Reject failed runs
 from a timing sample and retain their diagnostics. The serial, pixel and
 disk assertions still determine success.
 
-Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `virtio-volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `edu-window-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-signal`, `desktop-signal-clipboard`, `desktop-signal-grow`, `desktop-signal-update`, `desktop-signal-denied`, `desktop-signal-remove`, `desktop-files`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
+Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `virtio-volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `edu-window-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-signal`, `desktop-signal-recovery`, `desktop-signal-clipboard`, `desktop-signal-grow`, `desktop-signal-update`, `desktop-signal-denied`, `desktop-signal-remove`, `desktop-files`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 
 The `matrix-desktop-test` profile installs the nested Matrix and Colors probe in storage and runs a fresh boot followed by a cold boot on the same disk. `matrix-desktop-pressure-test` installs the spinner under the same nested Matrix and checks focus and scanout under its CPU ceiling. During provider loss, the [recovery probe](../../../source/distribution/desktop/lab/desktop/probes/providers.omg) submits each toggle once and [checks the durable result](../../../source/distribution/desktop/lab/desktop/probes/saves.omg) before checking the pixels. A timed-out health read can be repeated safely. Repeating the toggle would undo the change. `matrix-database-test` checks both private data roots against the seeded image. `database-recovery-test` injects provider stalls and lost replies in the guest.
 

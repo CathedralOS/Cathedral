@@ -381,8 +381,12 @@ machine run_desktop_boots<'a>(
     let pre1: [@'a [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp1];
     let rc1: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre1[..], memory_mib, qemu_exe, oa, staged, disk_arg, false);
     let grow: bool8 = |u|::bytes_eq(mode, "desktop-signal-grow");
+    let recover: bool8 = |u|::bytes_eq(mode, "desktop-signal-recovery");
+    mutable prior: |u|::PathBuf;
     let outcome: i32 = match {
         rc1 != 0 -> rc1,
+        recover && (!staged.has_disk || !|u|::p_join(out_dir, "signal-on.raw", @mutable prior) || !(blocks? |u|::copy_file(|u|::pslice(@staged.disk_path), |u|::pslice(@prior)))) ->
+            |u|::fail("boot: could not snapshot Signal after its first save"),
         grow && !(blocks? grow_disks(repo, vcli_bin, out_dir, |u|::pslice(@staged.disk_path))) -> |u|::fail("boot: offline desktop growth failed"),
         |bnd|::signal_replacement(mode) && !(blocks? |bnd|::replace_signal(repo, out_dir, |u|::pslice(@staged.disk_path), vcli_bin, false, |u|::bytes_eq(mode, "desktop-signal-remove"))) ->
             |u|::fail("boot: Signal upgrade failed"),
@@ -396,6 +400,30 @@ machine run_desktop_boots<'a>(
             let rc2: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre2[..], memory_mib, qemu_exe, oa, staged, disk_arg, grow);
             match {
                 rc2 != 0 -> rc2,
+                recover -> {
+                    // A completed Off save supplies the real replacement pages.
+                    // Model a missing final sector, then reopen On and save Off again.
+                    let interrupted: bool8 = blocks? tear(repo, vcli_bin, |u|::pslice(@staged.disk_path), |u|::pslice(@prior));
+                    let retried: i32 = match interrupted {
+                        false -> |u|::fail("boot: Signal interrupted save did not restore all previous records"),
+                        true -> blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre2[..], memory_mib, qemu_exe, oa, staged, disk_arg, false)
+                    };
+                    // The rollback probe expects the original app to open Off.
+                    // This time the code is unchanged and Off is the retried save.
+                    let reopened: [@'a [u8]; 7] = [
+                        "--run",
+                        out_dir,
+                        timeout_ms,
+                        font_hex,
+                        aux_bin,
+                        wl,
+                        "1,1,0,8,80,0,0,0|rollback|"
+                    ];
+                    match retried == 0 {
+                        true -> blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @reopened[..], memory_mib, qemu_exe, oa, staged, disk_arg, false),
+                        false -> retried
+                    }
+                },
                 |bnd|::signal_replacement(mode) -> {
                     let reverted: bool8 = blocks? |bnd|::replace_signal(repo, out_dir, |u|::pslice(@staged.disk_path), vcli_bin, true, false);
                     let rollback: [@'a [u8]; 7] = [
@@ -421,6 +449,21 @@ machine run_desktop_boots<'a>(
         }
     };
     outcome
+
+    machine tear<'b>(
+        repo: @[u8],
+        volume_cli: @[u8],
+        disk: @'b [u8],
+        prior: @'b [u8]
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |launch_auth|::ProgramLaunch
+    {
+        let arguments: [@'b [u8]; 5] = ["torn-fixture", disk, prior, "4096", extent(false)];
+        let environment: [@'b [u8]; 0] = [];
+        blocks? |u|::spawn_inherit(volume_cli, @arguments[..], repo, @environment[..]) == 0
+    }
 }
 
 machine run_verify_desktop(

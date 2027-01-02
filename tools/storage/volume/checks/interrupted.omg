@@ -1,0 +1,68 @@
+// Fault injection on a disposable copy after exactly one new commit.
+// Preserve all data pages and the intact slot. Substitute only the last
+// sector of the new slot from the corresponding pre-commit disk image.
+use {omega}/language/core/authority/filesystem_authority.omg as authority;
+use {omega}/language/core/collections/slice.omg as slices;
+use {system}/filesystem/filesystem.omg as fs;
+use {eng}/superblock.omg;
+use {vol}/header.omg;
+use volume/checks/verify.omg;
+use volume/objects/tree.omg;
+use volume/disk/io.omg;
+
+public machine interrupt(
+    image: |fs|::File,
+    prior: |fs|::File,
+    offset: u64,
+    extent: u64
+) -> bool8
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
+{
+    mutable before: |superblock|::Superblock;
+    mutable after: |superblock|::Superblock;
+    let left: |io|::SizeResult = blocks? |io|::file_size(prior);
+    let right: |io|::SizeResult = blocks? |io|::file_size(image);
+    let valid: bool8 = left.ok && right.ok && left.size == right.size && extent <= left.size && offset <= left.size - extent && blocks? |io|::check_guards(
+        prior,
+        image,
+        offset,
+        extent,
+        left.size
+    ) && blocks? |verify|::open_and_load_sb(prior, offset, extent, @mutable before) && blocks? |verify|::open_and_load_sb(image, offset, extent, @mutable after)
+        && before.generation < after.generation && after.generation - before.generation == 1 && |superblock|::bytes16_equal(@before.volume_id, @after.volume_id)
+        && before.page_count == after.page_count;
+    transition valid && before.page_count <= |superblock|::MAX_PAGES && offset % 512 == 0 && offset <= 0x3fffffffffffffff {
+        true -> blocks? replace_sector(image, prior, offset + |header|::DATA_START, @before, @after),
+        false -> false
+    }
+}
+
+machine replace_sector(
+    image: |fs|::File,
+    prior: |fs|::File,
+    data_start: u64,
+    before: @|superblock|::Superblock,
+    after: @|superblock|::Superblock
+) -> bool8
+    requires data_start <= 0x4000000000002000 && before.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+{
+    let previous: u64 = data_start + 4096 * |superblock|::superblock_slot(before.generation);
+    let current: u64 = data_start + 4096 * |superblock|::superblock_slot(after.generation);
+    mutable old_page: [u8; 4096];
+    mutable new_page: [u8; 4096];
+    mutable expected: [u8; 4096];
+    |superblock|::superblock_encode(before, @mutable expected);
+    let intact: bool8 = blocks? |io|::read_page_at(image, previous, @mutable old_page) && |slices|::bytes_equal(@old_page[..], @expected[..])
+        && blocks? |tree|::compare_all_records(prior, image, data_start, before, before);
+    |superblock|::superblock_encode(after, @mutable expected);
+    let changing: bool8 = intact && blocks? |io|::read_page_at(image, current, @mutable new_page) && |slices|::bytes_equal(@new_page[..], @expected[..])
+        && blocks? |io|::read_page_at(prior, current, @mutable old_page) && !|slices|::bytes_equal(@old_page[3584..4096], @new_page[3584..4096]);
+    let written: bool8 = changing && blocks? |io|::write_all_at(image, @old_page[3584..4096], current + 3584) && blocks? |fs|::Filesystem::sync_data(image) in |fs|::UnitResult::Ok;
+    written && blocks? |io|::read_page_at(image, current, @mutable new_page) && |slices|::bytes_equal(@new_page[0..3584], @expected[0..3584])
+        && |slices|::bytes_equal(@new_page[3584..4096], @old_page[3584..4096]) && |superblock|::superblock_decode(@new_page) in |superblock|::SuperDecodeOutcome::Damaged
+}

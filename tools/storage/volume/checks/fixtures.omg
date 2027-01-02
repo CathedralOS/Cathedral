@@ -5,6 +5,7 @@
 //   configure-fixture <IMAGE> <OFFSET> <BYTES> <missing|renamed>
 //   seed <IMAGE> <OFFSET> <BYTES> <PARENT0> <FILE0> ...
 
+use volume/checks/interrupted.omg;
 use arguments.omg as argv;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/authority/filesystem_authority.omg as authority;
@@ -60,6 +61,55 @@ machine open_ro_path(
     reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
 {
     blocks? |fs|::Filesystem::open(path as + |paths|::Path)
+}
+
+public machine torn_fixture(
+    path: @[u8],
+    prior_path: @[u8],
+    offset_arg: @[u8],
+    extent_arg: @[u8]
+) -> bool8
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
+{
+    let offset: |cli|::ParseU64Result = |cli|::parse_u64_dec(offset_arg);
+    let extent: |cli|::ParseU64Result = |cli|::parse_u64_dec(extent_arg);
+    let ready: bool8 = match offset.ok && extent.ok && |bytes|::no_nul(path) && |bytes|::no_nul(prior_path) {
+        true ->
+            match blocks? open_ro_path(prior_path) {
+                |fs|::OpenResult::Ok { file } -> {
+                    let changed: bool8 = blocks? patch(path, file, offset.value, extent.value);
+                    let closed: bool8 = blocks? |fs|::Filesystem::close(file) in |fs|::UnitResult::Ok;
+                    changed && closed
+                },
+                _ -> false
+            },
+        false -> false
+    };
+    ready
+
+    machine patch(
+        path: @[u8],
+        prior: |fs|::File,
+        offset: u64,
+        extent: u64
+    ) -> bool8
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
+    {
+        let result: bool8 = match blocks? open_fixture(path) {
+            |fs|::OpenResult::Ok { file } -> {
+                let torn: bool8 = blocks? |interrupted|::interrupt(file, prior, offset, extent);
+                let closed: bool8 = blocks? |fs|::Filesystem::close(file) in |fs|::UnitResult::Ok;
+                torn && closed
+            },
+            _ -> false
+        };
+        result
+    }
 }
 
 machine has_prefix(

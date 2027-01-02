@@ -720,7 +720,7 @@ machine cmd_verify_unchanged(
         let sb: |io|::SizeResult = blocks? |io|::file_size(file_b);
         let geom_ok: bool8 = sa.ok && sb.ok && sa.size == sb.size && region_bytes <= sa.size && offset <= sa.size - region_bytes && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START;
         let guards_ok: bool8 = match geom_ok {
-            true -> blocks? check_guards(file_a, file_b, offset, region_bytes, sa.size),
+            true -> blocks? |io|::check_guards(file_a, file_b, offset, region_bytes, sa.size),
             _ -> false
         };
         let logical_ok: bool8 = match guards_ok && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START {
@@ -737,28 +737,6 @@ machine cmd_verify_unchanged(
             true -> emit_unchanged(diff.diff_bytes),
             _ -> fail("verify-unchanged: volume identity, guard bytes, or records changed")
         }
-    }
-
-    machine check_guards(
-        file_a: |fs|::File,
-        file_b: |fs|::File,
-        offset: u64,
-        region_bytes: u64,
-        total: u64
-    ) -> bool8
-        requires region_bytes <= total && offset <= total - region_bytes
-        blocks?
-        terminates?
-        reaches |authority|::FilesystemContentRead
-    {
-        let head_ok: bool8 = blocks? |io|::ranges_equal(file_a, file_b, 0u64, offset);
-        let tail_start: u64 = offset + region_bytes;
-        let tail_len: u64 = total - tail_start;
-        let tail_ok: bool8 = match head_ok {
-            true -> blocks? |io|::ranges_equal(file_a, file_b, tail_start, tail_len),
-            _ -> false
-        };
-        tail_ok
     }
 
     machine check_logical(
@@ -1474,6 +1452,11 @@ public machine run(
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
         let outcome: i32 = match {
+            |cli|::slice_eq(cmd, "torn-fixture") ->
+                match blocks? |fixtures|::torn_fixture(a1, a2, a3, a4) {
+                    true -> blocks? cmd_verify_unchanged(a2, a1, a3, a4),
+                    false -> fail("torn-fixture: expected consecutive valid snapshots of one volume and a replaceable final sector")
+                },
             |cli|::slice_eq(cmd, "verify-unchanged") -> blocks? cmd_verify_unchanged(a1, a2, a3, a4),
             |cli|::slice_eq(cmd, "verify-guards") -> blocks? |lab|::cmd_verify_guards(a1, a2, a3, a4),
             |cli|::slice_eq(cmd, "grow") -> blocks? run_grow(a1, a2, a3, a4),

@@ -41,6 +41,7 @@ volume-cli grow <IMAGE> <OFFSET> <OLD_BYTES> <NEW_BYTES>
 volume-cli seed <IMAGE> <OFFSET> <BYTES> (<PARENT> <FILE>)...
 volume-cli failure-fixture <IMAGE> <OFFSET> <BYTES> <TARGET> <CONTENT_FILE>
 volume-cli startup-path-fixture <IMAGE> <OFFSET> <BYTES> <login|users>
+volume-cli torn-fixture <DISPOSABLE_NEWER_COPY> <PRIOR_IMAGE> <OFFSET> <BYTES>
 volume-cli capacity-fixture <IMAGE> <OFFSET> <BYTES>
 volume-cli configure-fixture <IMAGE> <OFFSET> <BYTES> <missing|renamed>
 volume-cli patch-lab <OP> <IMAGE> <BYTES>
@@ -101,6 +102,23 @@ exercises equality, a valid gap and misrouting in both directions.
 `inspect` reads metadata only. If it succeeds and `open` fails, preserve
 the disk and check the last backup separately. A valid checksum on a
 superblock cannot establish that every page has the correct owner.
+
+### Interrupt one publication
+
+Use `torn-fixture` on **disposable test copies only**. It overwrites one
+512-byte sector of the first image under the disk writer lock. Both disks
+must be offline. Keep the prior image fixed. See the
+[Signal recovery test](../boot/harness.md#recover-signal-after-an-interrupted-save)
+for a complete run.
+
+The [fixture](../../../tools/storage/volume/checks/interrupted.omg)
+requires matching guards, identity, extent and consecutive engine
+generations. It checks both selected trees and walks the old tree on
+the newer disk before writing. It replaces the final sector of the
+new superblock with the bytes previously at that address, syncs, reads
+back the page and requires a damaged checksum. Reopening must reproduce
+every previous record. A failed write or post-write check may leave a
+modified test copy. Discard it and restart from the original images.
 
 ### Grow an offline copy
 

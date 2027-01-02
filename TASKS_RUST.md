@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Recover the external Signal app through an interrupted publication
+
+- Added desktop-signal-recovery and an offline torn-fixture using the writer lock. Require consecutive valid generations, matching guards and an exact readable prior tree before writing. Replay a missing final sector of the replacement superblock, then require the prior records to compare exactly. Only disposable images are used.
+- Four QEMU boots on Rust-built Omega bfa4d2df passed with four guard checks and harness exit 0. Signal saved On, saved Off, recovered On after the simulated tear and retried Off. The final boot opened Off and saved On. The recovered image differed physically at 6,968 bytes from the original snapshot while matching its records. Independent negative tests rejected unrelated images, a damaged prior tree and mismatched guards without modifying their files.
+- Fresh external builds passed desktop-signal-update, desktop-signal-denied, desktop-signal-remove and desktop-signal-grow. The grow step copied 2,419 populated records and the enlarged disk reopened both apps' state. Updated the tested compiler and build command in the boot guide.
+
 ### Share the display row bound and remove unreachable fallbacks
 
 - Keep one framebuffer chunk-length helper and one source for the scanout limits. Existing clipping and nonempty span preconditions prove the four removed tests. The Omega display service compiled without the four unreachable-arm diagnostics.
