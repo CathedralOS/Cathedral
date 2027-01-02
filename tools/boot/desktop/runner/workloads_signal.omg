@@ -1,0 +1,171 @@
+// The fixture comes from an independent CXE. Exercise the ordinary paged
+// catalogue on both boots, without adding Signal to the stock profile.
+use ppm.omg;
+use qmp.omg;
+use session.omg as ses;
+use desktop_common.omg as desktop;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console/console.omg;
+use {system}/network/network.omg as net;
+use {system}/time/time_host.omg;
+
+public machine run_signal(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    reboot: bool8,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
+    mutable icon: |ppm|::QueryList;
+    |ppm|::q_init(@mutable icon);
+    let page: bool8 = blocks? |ses|::click(flow, qb, st, 797, 720) && |ppm|::q_add_px(@mutable icon, 619, 720, 255, 102, 119) && |ppm|::q_add_px(
+        @mutable icon,
+        635,
+        720,
+        68,
+        221,
+        170
+    ) && blocks? |ses|::scan_q(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        @icon,
+        |ses|::SER_NONE,
+        "",
+        0,
+        0,
+        "Signal icon on the second page",
+        sbuf
+    );
+    let opened: bool8 = page && blocks? |ses|::click(flow, qb, st, 634, 720) && blocks? panel(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        reboot,
+        0,
+        sbuf
+    );
+    let before_edit: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+    let changed: bool8 = opened && blocks? |desktop|::focus_app(flow, qb, st) && blocks? |ses|::key(flow, qb, "ret") && blocks? panel(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        !reboot,
+        before_edit,
+        sbuf
+    );
+    let before_close: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+    mutable blank: |ppm|::QueryList;
+    |ppm|::q_init(@mutable blank);
+    let done: bool8 = changed && blocks? |desktop|::app_close(flow, qb, st) && |ppm|::q_add_px(@mutable blank, 13, 18, 16, 24, 39) && blocks? |ses|::scan_q(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        @blank,
+        |ses|::SER_CONTAINS,
+        "Cathedral matrix: reclaimed 1 ",
+        before_close,
+        0,
+        "Signal closed and reclaimed",
+        sbuf
+    );
+    match done {
+        true -> |console|::Console::write_line("PASS: Signal launched from the catalogue, restored, changed and closed"),
+        false -> {}
+    };
+    done
+}
+
+machine panel(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    on: bool8,
+    edit_offset: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
+    mutable expected: |ppm|::QueryList;
+    |ppm|::q_init(@mutable expected);
+    let left: u64 = 320;
+    let right: u64 = 704;
+    let pattern: bool8 = match on {
+        true -> |ppm|::q_add_px(@mutable expected, left, 320, 24, 38, 55) && |ppm|::q_add_px(@mutable expected, right, 320, 65, 216, 172),
+        false -> |ppm|::q_add_px(@mutable expected, left, 320, 250, 105, 120) && |ppm|::q_add_px(@mutable expected, right, 320, 24, 38, 55)
+    };
+    let evidence: u8 = match edit_offset == 0 {
+        true -> |ses|::SER_NONE,
+        false -> |ses|::SER_CONTAINS
+    };
+    mutable capture: |qmp|::SmallBuf;
+    let screenshot: @[u8] = match on {
+        true -> "signal-on.png",
+        false -> "signal-off.png"
+    };
+    pattern && blocks? |ses|::scan_q(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        @expected,
+        evidence,
+        "Cathedral objects heap: committed ",
+        edit_offset,
+        0,
+        "Signal marker on the expected side",
+        sbuf
+    ) && |ses|::join_path(out_dir, screenshot, @mutable capture) && blocks? |ppm|::copy_file_stream(
+        png_s,
+        @capture.bytes[0..|qmp|::clamp_u64(capture.len, 1024)]
+    )
+}

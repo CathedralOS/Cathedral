@@ -6,6 +6,17 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### External Signal cold boot test
+
+[desktop-signal](wiki/tools/boot/harness.md#verify-an-external-cxe-across-cold-boots)
+passed both boots with intact disk guards on the Rust build of Omega
+`e2847167`. The installer selected the independently linked CXE as
+Preview and verified 1,996 records. Both boots verified the icon, state
+before and after Enter, a new storage commit, and process reclamation.
+The second boot reopened the first boot's changed state. Signal uses the
+existing interaction and storage protocols. Upgrades, rollback, removal
+and negative authority cases are separate work.
+
 ### Retired the unused app-host packet interface
 
 No build plan or shipped program referred to the temporary Rust host
@@ -27,7 +38,7 @@ root produced different native code from the stock checkout. Reproducibility
 across paths still needs investigation.
 
 Harness self-test, local `--build-cxe` and the malformed package path
-controls passed. Installed Signal, state across cold boots, upgrades
+controls passed. Upgrades
 and removal still need guest verification.
 
 ### QEMU verification on Omega main e2847167
