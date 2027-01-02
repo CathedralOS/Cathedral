@@ -6,6 +6,20 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Lifecycle and management probes on Omega 8706322e
+
+The Notes management and admitted-fault probes now request the same 16
+stack pages as stock Notes. The default eight pages faulted in the
+management probe after loading its note. The stack guard remains unmapped.
+The launcher checks use the generic tile for programs without an icon.
+Lifecycle counts each refusal and follows the repositioned pins when
+a notice is visible. Management waits for stable text after saving and
+after editing before checking the hung application's image.
+
+Both full QEMU modes passed with intact disk guards, including the
+original and recovered launcher, stale ticket denial and cold reopen.
+Soak is the last outstanding desktop mode on this merge revision.
+
 ### Interrupt installer merged and desktop recovery rechecked
 
 [Omega #30190](https://github.com/CathedralOS/Omega/pull/30190) merged as
