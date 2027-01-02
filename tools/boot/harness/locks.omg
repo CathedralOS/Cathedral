@@ -1,0 +1,98 @@
+// Keep the file in place so every caller locks the same object. Each
+// successful acquisition owns an open handle until release, including
+// when the protected operation fails.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
+use util.omg as u;
+
+public data Acquisition {
+    case Held(file: |fs|::File);
+    case Failed;
+}
+
+public machine desktop(
+    disk: @[u8]
+) -> Acquisition
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable path: |u|::PathBuf;
+    let ready: bool8 = |u|::p_set(@mutable path, disk) && |u|::p_append(@mutable path, ".lock");
+    let lock: Acquisition = match ready {
+        true -> blocks? acquire(|u|::pslice(@path), false),
+        false -> Acquisition::Failed
+    };
+    lock
+}
+
+public machine acquire(
+    path: @[u8],
+    wait: bool8
+) -> Acquisition
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let result: Acquisition = match blocks? open_lock(path) {
+        |fs|::OpenResult::Ok { file } -> {
+            let acquired: bool8 = match wait {
+                true ->
+                    match blocks? |fs|::Filesystem::lock(file) {
+                        |fs|::UnitResult::Ok -> true,
+                        _ -> false
+                    },
+                false ->
+                    match blocks? |fs|::Filesystem::try_lock(file) {
+                        |fs|::TryLockResult::Acquired -> true,
+                        _ -> false
+                    }
+            };
+            match acquired {
+                true -> Acquisition::Held { file: file },
+                false -> {
+                    _ = blocks? |fs|::Filesystem::close(file);
+                    Acquisition::Failed
+                }
+            }
+        },
+        _ -> Acquisition::Failed
+    };
+    result
+}
+
+public machine release(
+    file: |fs|::File
+) -> bool8
+    blocks?
+    reaches none
+{
+    let unlocked: |fs|::UnitResult = blocks? |fs|::Filesystem::unlock(file);
+    let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+    unlocked in |fs|::UnitResult::Ok && closed in |fs|::UnitResult::Ok
+}
+
+machine open_lock(
+    path: @[u8]
+) -> |fs|::OpenResult
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let valid: bool8 = |byte_obs|::no_nul(path);
+    let options: |fs|::OpenOptions = |fs|::OpenOptions {
+        read: true,
+        write: true,
+        append: false,
+        truncate: false,
+        create: true,
+        create_new: false
+    };
+    let opened: |fs|::OpenResult = match valid {
+        true -> blocks? |fs|::Filesystem::open_with(path as + |paths|::Path, options),
+        false -> |fs|::OpenResult::Error { kind: |fs|::ErrorKind::InvalidInput }
+    };
+    opened
+}

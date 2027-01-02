@@ -7,6 +7,7 @@ use {omega}/language/core/collections/byte_observation.omg as byte_obs;
 use {system}/filesystem/filesystem.omg as fs;
 use {system}/filesystem/filesystem_host.omg as paths;
 use util.omg as u;
+use locks.omg;
 use projects/resolver.omg;
 use projects/build_record.omg as record;
 
@@ -176,21 +177,32 @@ public machine ensure_tool(
         out_bin,
         target
     ) && |u|::p_join(|u|::pslice(@out_dir), "source.sha256", @mutable stamp) && |u|::build_lib_env(repo, lib_root, @mutable lib_env);
-    let outcome: bool8 = match ok_p {
+    mutable lock_path: |u|::PathBuf;
+    let ready: bool8 = ok_p && |u|::p_join(|u|::pslice(@out_dir), "prepare.lock", @mutable lock_path) && blocks? |u|::ensure_dir(|u|::pslice(@out_dir));
+    // Wait before looking at the stamp. A competing build may have
+    // published a reusable result or failed and left the stamp absent.
+    let outcome: bool8 = match ready {
+        false -> false,
         true ->
-            blocks? check_or_build(
-                repo,
-                compiler,
-                target,
-                name,
-                |u|::pslice(@pkg_dir),
-                |u|::pslice(@build_omg),
-                |u|::pslice(@out_dir),
-                @out_bin.bytes[0..|u|::clamp_u64(out_bin.len, |u|::PATH_CAP)],
-                |u|::pslice(@stamp),
-                |u|::pslice(@lib_env)
-            ),
-        false -> false
+            match blocks? |locks|::acquire(|u|::pslice(@lock_path), true) {
+                |locks|::Acquisition::Held { file } -> {
+                    let available: bool8 = blocks? check_or_build(
+                        repo,
+                        compiler,
+                        target,
+                        name,
+                        |u|::pslice(@pkg_dir),
+                        |u|::pslice(@build_omg),
+                        |u|::pslice(@out_dir),
+                        @out_bin.bytes[0..|u|::clamp_u64(out_bin.len, |u|::PATH_CAP)],
+                        |u|::pslice(@stamp),
+                        |u|::pslice(@lib_env)
+                    );
+                    let released: bool8 = blocks? |locks|::release(file);
+                    available && released
+                },
+                _ -> false
+            }
     };
     outcome
 
@@ -274,7 +286,7 @@ public machine ensure_tool(
         terminates?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
-        let outcome: bool8 = match (blocks? |u|::ensure_dir(out_dir)) && (blocks? |u|::remove_file_if_exists(stamp_path)) {
+        let outcome: bool8 = match blocks? |u|::remove_file_if_exists(stamp_path) {
             true -> {
                 let av: [@'a [u8]; 6] = ["build", "--target", target, "--build-dir", out_dir, build_omg];
                 let rc: i32 = blocks? |resolver|::launch_compiler(repo, compiler, target, lib_env, @av[..]);

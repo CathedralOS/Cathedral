@@ -62,7 +62,7 @@ separately because the disk may already have advanced.
 
 ### Activation
 
-F5 works offline with an exclusive disk lock. There are no running guest
+F5 installs updates offline. There are no running guest
 targets to notify. The next launch resolves the selected revision. The
 [session owner](session.md#live-update-notices) can submit an independent
 notice to a live application through its Matrix. A submitted notice alone establishes neither readiness nor a
@@ -75,7 +75,12 @@ installer printed an incorrect digest.
 
 ### Complete F5 installation
 
-F5 keeps the saved image locked, writes a content-named
+Saved launches and named installation through the harness coordinate
+through the [adjacent lock file](../../../tools/boot/harness/locks.omg).
+Stop any separately launched QEMU and other disk writers before using
+these commands. The low-level volume CLI does not participate.
+
+F5 writes a content-named
 `.before-compact-<digest>.raw` backup and stages programs and metadata
 together on a private scratch image. The desktop profile uses a 32 MiB
 volume with a separate 8 MiB logical quota. See the

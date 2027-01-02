@@ -188,6 +188,16 @@ Acceleration requires Windows Hypervisor Platform on x86-64 Windows
 (`qemu-system-x86_64 -accel help` should list `whpx`) or access to
 `/dev/kvm` on x86-64 Linux. If unavailable, use the software modes.
 
+### Concurrent host tool preparation
+
+The [host tool registry](../../../tools/boot/harness/projects/tools.omg)
+takes an exclusive lock on `build/host/<tool>/prepare.lock` before reading
+the build stamp. Competing harness commands wait and recheck the completed
+artifact. Keep that lock file in place. This coordinates preparation of
+each host tool. Use separate output directories for concurrent guest
+builds, and avoid changing the compiler, target or sources while using
+the tools.
+
 ## Verify an external CXE across cold boots
 
 [Build Signal in its own workspace](../packaging/programs.md#build-in-a-separate-workspace).
@@ -627,9 +637,15 @@ and [timing-report](../../../tools/boot/timing/serial/build.omg).
 
 Click **NEW USER** to create a user, click its avatar to enter, then click **Notes**, **Colors**, or **Split** and click the app to focus it. Notes: type, F1 save/check, F2 reload. Colors: Enter changes color. Both apps have an **X** button (Notes asks Save / Discard / Cancel for unsaved drafts, or Discard / Cancel without storage). Entering a user replaces the boot picker with the full display and bottom taskbar; restart QEMU to switch users. The picker lists users horizontally; the user's launcher shows app tiles. Default QEMU input uses an absolute virtual mouse with PS/2 fallback. The taskbar's SETTINGS saves bar height and outer spacing and applies them immediately without closing apps; Cancel discards local edits, and SAVED; RESTART means live apply failed after commit (retry Save or restart). Build logs and serial output appear in the integrated terminal; close QEMU or press Ctrl+C to stop.
 
-Close any running QEMU before starting F5. The installer and QEMU enforce file locks on the saved storage extent.
+Close any running QEMU before starting F5. The harness holds
+`cathedral-storage.raw.lock` beside the saved disk during `interactive` and
+`interactive-stage`, including the launched guest's run. `--install-app`
+takes the same lock for its disk. The commands reject a busy disk. The
+empty file can remain after exit. Never delete it to bypass contention.
+Use the same path for every operation. Alternate links, direct QEMU
+launches and low-level volume commands can bypass this coordination.
 
-The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Keep the [stock receipt](../../architecture/distribution/installation.md#named-realm-programs) `cathedral-storage.raw.stock` with the disk. A missing or incomplete receipt stops the update. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each packaged program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before replacing the locked saved disk. Errors leave the original disk intact before replacement. A repeat install can still compact the volume and create a backup when it reports zero updated root programs. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
+The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Keep the [stock receipt](../../architecture/distribution/installation.md#named-realm-programs) `cathedral-storage.raw.stock` with the disk. A missing or incomplete receipt stops the update. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each packaged program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before updating the saved disk. Errors leave the original disk intact before replacement. A repeat install can still compact the volume and create a backup when it reports zero updated root programs. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
 
 Full-image replacement is offline maintenance, not a power-loss-atomic commit. Errors attempt rollback; an interruption mid-copy requires restoring the content-named backup. Extent and root caps remain lab limits, and maintenance errors abort without formatting.
 

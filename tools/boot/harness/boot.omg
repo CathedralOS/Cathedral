@@ -4,6 +4,7 @@ use workloads/storage_case.omg as lab;
 use {system}/time/time.omg;
 use {system}/time/time_host.omg;
 use timing.omg;
+use locks.omg;
 use workloads/network_peer.omg as peer;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -70,6 +71,23 @@ public machine cmd_boot(
                         @staged
                     ),
                 false -> |u|::fail("boot: cannot refresh Preview. Check build/preview.cxe and run the full preview build for this mode first.")
+            }
+        },
+        |modes|::uses_saved_disk(mode) -> {
+            mutable disk: |u|::PathBuf;
+            mutable parent: |u|::PathBuf;
+            let ready: bool8 = |bnd|::saved_disk_path(repo, @mutable disk) && |u|::p_join(repo, "build/boot-harness-rs", @mutable parent) && blocks? |u|::ensure_dir(|u|::pslice(@parent));
+            match ready {
+                false -> |u|::fail("boot: cannot prepare saved disk directory"),
+                true ->
+                    match blocks? |locks|::desktop(|u|::pslice(@disk)) {
+                        |locks|::Acquisition::Held { file } -> {
+                            let status: i32 = blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir);
+                            _ = blocks? |locks|::release(file);
+                            status
+                        },
+                        _ -> |u|::fail("boot: saved disk busy or lock unavailable")
+                    }
             }
         },
         _ -> blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir)

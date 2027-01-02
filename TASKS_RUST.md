@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Concurrent tool preparation and saved desktop updates
+
+- The harness waits on a per-tool lock before checking the cache. Saved desktop preparation and use take a nonblocking adjacent disk lock shared with named installation. The low-level CLI, alternate file names and independently launched guests still require operator coordination.
+- Reproduced a clean concurrent build failure. After the fix two callers succeeded with one compilation. A failed compilation left no stamp and two successful retries reproduced the tool. A held disk lock rejected both saved modes and named installation without changing the disk. Named publication succeeded after release.
+- On Linux, a fresh interactive-stage install, named Lighthouse install and full stock refresh verified 1,914, 1,992 and 1,992 records respectively. On a copy of the refreshed disk the external app started and saved in QEMU. A new independent build updated the same object, restored the state and saved again after a cold boot. Both guard checks passed. The locked harness also passed 26 host checks, the layout and ABI checks, full smoke and OsEmu 27/27.
+
 ### Omega contract and runtime navigation
 
 Removed references to retired Rust tree paths in the common contracts and libraries, preserving upstream attributions. Compared all 41 touched files against the formatted HEAD sources with comments and blank lines removed. No other differences. Format, layout, ABI, fresh external CXE build and smoke passed. Two clean directories with identical Signal source each reproduced its own CXE. All 154 machine labels, declarations with owner IDs removed and byte counts matched, with different owner IDs and ordering between directories. See [build identity](wiki/tools/packaging/programs.md#build-identity-and-release-files).
