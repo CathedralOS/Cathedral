@@ -4,6 +4,36 @@
 
 For runnable commands use the [Omega test selector](../../../tools/boot/harness.md#choosing-a-test).
 
+## Child fault reports
+
+The [Matrix supervisor](../../../../source/distribution/matrix/process/children/lifecycle/retirement.omg)
+keeps the usual child exit marker. A fault also produces one 64-byte
+[diagnostic](../../../../source/platform/libraries/task-diagnostics/fault.omg)
+after the supervisor receives the exit record. The former separate address
+and instruction lines used child kinds 2a and 2b. Read the following fields
+from the new line, in order.
+
+```text
+Fault 1 0e 00000007 W protect 0000008003418000 0000008000001a4f
+```
+
+The decimal slot belongs to that Matrix. A question mark means no slot
+was supplied. The hexadecimal vector and CPU error precede the reason,
+fault address and instruction pointer. On x86 page faults, R, W and X
+identify reads, writes and instruction fetches. A non-present mapping
+shows `missing`. A permission violation shows `protect`. The raw error
+preserves the other CPU flags. For other exceptions the address field is
+dashes. Treat the console as diagnostic output only. Any console writer
+can print text, and the parent still uses the kernel exit record to decide
+recovery and what to tell a launch requester.
+
+Run `ipc-test` and inspect `build/boot-harness-rs/ipc-test/serial.log`.
+The [channels supervisor](../../../../source/distribution/lab/channels/process/shared.omg)
+checks faults for writing a read-only mapping and executing a non-executable
+one. The latter must have identical instruction and fault addresses.
+Both probes require the original byte to survive. The formatter also runs
+under `omega build --compare-tests --build-dir build/checks/fault source/platform/libraries/task-diagnostics/build.omg`.
+
 ## Standalone Omega process witness
 
 [Source](../../../../source/distribution/lab/user-entry/)

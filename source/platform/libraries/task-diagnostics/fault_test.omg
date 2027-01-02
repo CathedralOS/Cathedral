@@ -1,0 +1,42 @@
+use fault.omg;
+public trait FaultTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine line(
+    words: @[u64; 8],
+    expected: @[u8; 64],
+    index: u64
+) -> bool8
+    requires index <= 64
+    terminates by 64u64 - index
+{
+    transition {
+        index >= 64 -> (true),
+        ((words[index / 8] >>((index % 8) * 8)) & 255) != (expected[index] as u64) -> (false),
+        _ -> line(words, expected, index + 1)
+    }
+}
+
+machine page_and_opcode()
+    satisfies FaultTests::run
+{
+    let denied: [u64; 8] = |fault|::record(3, 14, 7, 0x12345678abcdefff, 0x422);
+    let expected: [u8; 64] = "Fault 3 0e 00000007 W protect 12345678abcdefff 0000000000000422\n";
+    let opcode: [u64; 8] = |fault|::record(1, 6, 0, 0x100000, 0x888);
+    let masked: [u8; 64] = "Fault 1 06 00000000 opcode    ---------------- 0000000000000888\n";
+    let execute: [u64; 8] = |fault|::record(11, 14, 21, 0, 0);
+    let nx: [u8; 64] = "Fault ? 0e 00000015 X protect 0000000000000000 0000000000000000\n";
+    let ok: bool8 = line(@denied, @expected, 0) && line(@opcode, @masked, 0) && line(@execute, @nx, 0);
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}

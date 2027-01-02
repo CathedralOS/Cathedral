@@ -1,3 +1,4 @@
+use {diagnostics}/fault.omg;
 // Shared-memory IPC: payloads, backpressure, hostile headers, RO/NX, death and retained funding.
 use {omega}/language/core/math/nat.omg;
 use {runtime}/kernel.omg;
@@ -737,8 +738,17 @@ machine protection(
     mutable check: [u64; 8];
     _ = blocks? shared_load(gate, output, 0u64, @mutable check);
     _ = blocks? |kernel|::Kernel::memory_release(gate, output);
-    transition out.status == 0u64 && out.kind == |helpers|::EXIT_FAULT && out.value == 14u64 && out.address == pkt.words[0] && (out.error & 0x17u64) == exp_err
-            && check[0] == 0xc3u64 {
+    let faulted: bool8 = out.status == 0 && out.kind == |helpers|::EXIT_FAULT && out.value == 14 && out.address == pkt.words[0] && (out.error & 0x17) == exp_err
+        && out.ip != 0 && (mode != 44 || out.ip == out.address) && check[0] == 0xc3;
+    match faulted {
+        true -> {
+            // The IPC lab has no Matrix slot. This task holds the child exit.
+            let detail: [u64; 8] = |fault|::record(10, out.value, out.error, out.address, out.ip);
+            _ = |kernel|::Kernel::write(gate, @detail, 64);
+        },
+        false -> {}
+    };
+    transition faulted {
         true -> 0u64,
         _ -> 7035u64
     }

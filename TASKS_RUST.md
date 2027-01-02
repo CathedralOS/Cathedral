@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### One child fault per console record
+
+- Matrix and the channel probes now print the returned child fault in one bounded record. Keep the kernel exit format, observation rights and launch status unchanged. Share record packing across the Matrix probes.
+- Psi/native formatter checks and QEMU `ipc-test` passed with a read-only write fault and a non-executable fetch whose instruction pointer equalled its fault address. The original page byte survived both attempts.
+- QEMU `matrix-desktop-pressure-test` passed including cold boot. `desktop-soak` returned the same root counts after each of four cycles across both boots (9 private pages, 54 reader pages, 416 frames and 18 free slots). Layout checked 968 edges and the ABI check passed.
+
 ### USB keyboard reports through Notes
 
 The [USB replay](wiki/tools/checks/devices/usb-keyboard.md) checked a

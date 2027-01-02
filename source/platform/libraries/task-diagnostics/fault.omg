@@ -1,0 +1,105 @@
+// An x86 task exit already belongs to the collecting supervisor. Format
+// one 64-byte console write with no lookup of the exited address space.
+public machine record(
+    slot: u64,
+    vector: u64,
+    error: u64,
+    address: u64,
+    instruction: u64
+) -> [u64; 8] {
+    mutable text: [u8; 64] = "Fault ? ?? ???????? exception ---------------- 0000000000000000\n";
+    match slot < 10 {
+        true -> {
+            text[6] = (48 + slot) as u8;
+        },
+        false -> {}
+    };
+    match vector <= 255 {
+        true -> hex(@mutable text, 10, vector, 2),
+        false -> {}
+    };
+    match error <= 0xffffffff {
+        true -> hex(@mutable text, 19, error, 8),
+        false -> {}
+    };
+    match vector == 14 {
+        true -> hex(@mutable text, 46, address, 16),
+        false -> {}
+    };
+    hex(@mutable text, 63, instruction, 16);
+    let description: [u8; 9] = reason(vector, error);
+    mutable words: [u64; 8];
+    pack(@mutable words, @text, @description, 0);
+    words
+}
+
+machine reason(
+    vector: u64,
+    error: u64
+) -> [u8; 9] {
+    let detail: [u8; 9] = match {
+        vector == 0 -> "divide   ",
+        vector == 3 -> "break    ",
+        vector == 6 -> "opcode   ",
+        vector == 13 -> "general  ",
+        vector != 14 -> "exception",
+        (error & 8) != 0 -> "reserved ",
+        (error & 16) != 0 && (error & 1) != 0 -> "X protect",
+        (error & 16) != 0 -> "X missing",
+        (error & 2) != 0 && (error & 1) != 0 -> "W protect",
+        (error & 2) != 0 -> "W missing",
+        (error & 1) != 0 -> "R protect",
+        _ -> "R missing"
+    };
+    detail
+}
+
+machine hex(
+    text: @mutable [u8; 64],
+    end: u64,
+    value: u64,
+    digits: u64
+)
+    requires end <= 64 && digits <= end
+    terminates by digits
+{
+    match digits > 0 {
+        true -> {
+            let nibble: u64 = value & 15;
+            text[end - 1] = match nibble < 10 {
+                true -> (48 + nibble) as u8,
+                false -> (87 + nibble) as u8
+            };
+        },
+        false -> {}
+    };
+    transition digits > 0 {
+        true -> hex(text, end - 1, value >> 4, digits - 1),
+        false -> {}
+    }
+}
+
+machine pack(
+    words: @mutable [u64; 8],
+    text: @[u8; 64],
+    detail: @[u8; 9],
+    index: u64
+)
+    requires index <= 64
+    terminates by 64u64 - index
+{
+    match index < 64 {
+        true -> {
+            let byte: u8 = match index >= 20 && index < 29 {
+                true -> detail[index - 20],
+                false -> text[index]
+            };
+            words[index / 8] = words[index / 8] | ((byte as u64) << ((index % 8) * 8));
+        },
+        false -> {}
+    };
+    transition index < 64 {
+        true -> pack(words, text, detail, index + 1),
+        false -> {}
+    }
+}
