@@ -1,0 +1,222 @@
+use {system}/calling/calling.omg as abi;
+use {system}/calling/platforms/posix/byte_view_calling.omg as views;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use host/files.omg;
+
+// macOS x86-64 POSIX file I/O bound to /usr/lib/libSystem.B.dylib.
+public boundary trait Raw: |abi|::Calling<|views|::SystemVByteViewCalling> {
+    machine open(
+        path: @[u8; 27],
+        flags: i32,
+        mode: i32
+    ) -> i32
+        blocks?
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::FilesystemMetadataQuery;
+
+    machine inspect(
+        file: i32,
+        stat: @mutable [u64; 18]
+    ) -> i32
+        reaches |fs|::FilesystemMetadataQuery;
+
+    machine lock(
+        file: i32,
+        operation: i32
+    ) -> i32
+        reaches |fs|::FilesystemMetadataQuery;
+
+    machine seek(
+        file: i32,
+        offset: i64,
+        origin: i32
+    ) -> i64
+        reaches |fs|::FilesystemMetadataQuery;
+
+    machine read(
+        file: i32,
+        buffer: @mutable [u8]
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead;
+
+    machine write(
+        file: i32,
+        buffer: @[u8]
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentWrite;
+
+    machine sync(
+        file: i32
+    ) -> i32
+        reaches |fs|::FilesystemContentWrite;
+
+    machine close(
+        file: i32
+    ) -> i32
+        reaches none;
+}
+
+// macOS x86-64 64-bit inode struct stat (144 bytes):
+// st_mode is uint16_t at byte offset 4 (high half of stat[0] bits 32..47),
+// st_size is int64_t at byte offset 96 (stat[12]).
+machine regular(
+    file: i64
+) -> i64
+    reaches |fs|::FilesystemMetadataQuery
+{
+    mutable stat: [u64; 18];
+    let ok: bool8 = file >= 0 && file <= 2147483647 && Raw::inspect(file as i32, @mutable stat) == 0;
+    let mode: u64 = (stat[0] >> 32) & 0xf000;
+    let size: u64 = stat[12];
+    transition ok && mode == 0x8000 && size <= 9223372036854775807 {
+        true -> size as i64,
+        _ -> -1
+    }
+}
+
+public MacosFiles satisfies |files|::Files {
+    machine open_workspace(
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::FilesystemMetadataQuery
+    {
+        let path: [u8; 27] = "build/native-workspace.bin\x00";
+        // O_CLOEXEC (0x1000000) | O_CREAT (0x200) | O_NOFOLLOW (0x100) | O_NONBLOCK (0x4) | O_RDWR (0x2), mode 0600.
+        let file: i32 = blocks? Raw::open(@path, 0x1000306, 384);
+        let outcome: i64 = match file >= 0 {
+            true ->
+                match regular(file as i64) >= 0 && Raw::lock(file, 6) == 0 {
+                    true -> file as i64,
+                    _ -> {
+                        _ = Raw::close(file);
+                        -1
+                    }
+                },
+            _ -> -1
+        };
+        outcome
+    }
+
+    machine length(
+        file: i64
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemMetadataQuery
+    {
+        regular(file)
+    }
+
+    machine seek(
+        file: i64,
+        offset: i64
+    ) -> bool8
+        blocks?
+        reaches |fs|::FilesystemMetadataQuery
+    {
+        file >= 0 && file <= 2147483647 && offset >= 0 && offset <= 153657344 && Raw::seek(file as i32, offset, 0) == offset
+    }
+
+    machine flush(
+        file: i64
+    ) -> bool8
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        file >= 0 && file <= 2147483647 && Raw::sync(file as i32) == 0
+    }
+
+    machine close(
+        file: i64
+    )
+        blocks?
+        reaches none
+    {
+        match file >= 0 && file <= 2147483647 {
+            true -> {
+                _ = Raw::close(file as i32);
+            },
+            _ -> {}
+        };
+    }
+
+    machine read(
+        file: i64,
+        buffer: @mutable [u8; 20480]
+    ) -> bool8
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        file >= 0 && file <= 2147483647 && (blocks? Raw::read(file as i32, @mutable buffer[..20480])) == 20480 as i64
+    }
+
+    machine write(
+        file: i64,
+        buffer: @[u8; 20480]
+    ) -> bool8
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        file >= 0 && file <= 2147483647 && (blocks? Raw::write(file as i32, @buffer[..20480])) == 20480 as i64
+    }
+
+    machine read_program(
+        file: i64,
+        buffer: @mutable [u8; 2097152],
+        count: u32
+    ) -> bool8
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        let outcome: bool8 = match file >= 0 && file <= 2147483647 && count <= 2097152 {
+            true -> (blocks? Raw::read(file as i32, @mutable buffer[..count])) == count as i64,
+            _ -> false
+        };
+        outcome
+    }
+
+    machine write_program(
+        file: i64,
+        buffer: @[u8; 2097152],
+        count: u32
+    ) -> bool8
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        let outcome: bool8 = match file >= 0 && file <= 2147483647 && count <= 2097152 {
+            true -> (blocks? Raw::write(file as i32, @buffer[..count])) == count as i64,
+            _ -> false
+        };
+        outcome
+    }
+
+    machine read_arena(
+        file: i64,
+        buffer: @mutable [u8; 4194304],
+        count: u32
+    ) -> bool8
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        let outcome: bool8 = match file >= 0 && file <= 2147483647 && count <= 4194304 {
+            true -> (blocks? Raw::read(file as i32, @mutable buffer[..count])) == count as i64,
+            _ -> false
+        };
+        outcome
+    }
+
+    machine write_arena(
+        file: i64,
+        buffer: @[u8; 4194304],
+        count: u32
+    ) -> bool8
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        let outcome: bool8 = match file >= 0 && file <= 2147483647 && count <= 4194304 {
+            true -> (blocks? Raw::write(file as i32, @buffer[..count])) == count as i64,
+            _ -> false
+        };
+        outcome
+    }
+}

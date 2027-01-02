@@ -1,0 +1,75 @@
+use {omega}/language/core/float/float_operations.omg as floats;
+use {system}/image/platforms/darwin/image.omg as darwin_image;
+use {system}/window/platforms/darwin/gui.omg as cocoa;
+use host/macos/state.omg as mac;
+use windows/screen.omg;
+use windows/viewport.omg;
+
+// Present CINE's top-down BGRX32 framebuffer onto the macOS NSImageView using
+// CoreGraphics (kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst = 0x2006).
+public machine show(
+    state: @mutable |mac|::State,
+    s: @|screen|::Screen,
+    f: |viewport|::Frame
+)
+    terminates?
+{
+    let width: u64 = f.source.width;
+    let height: u64 = f.source.height;
+    let count: u64 = width *| height;
+    match !state.lost && state.view != 0 && state.space != 0 && width > 0 && width <= 4096 && height > 0 && height <= 4136 && count > 0 && count <= 9601024 {
+        true -> {
+            let bytes: @[u8] = (@s.pixels[..count]) as @[u8];
+            let data: u64 = |darwin_image|::MacosImageData::copy(0, bytes);
+            match data != 0 {
+                true -> {
+                    let provider: u64 = |darwin_image|::MacosImageObjects::provider(data);
+                    match provider != 0 {
+                        true -> {
+                            let stride: u64 = width * 4;
+                            let cgimage: u64 = |darwin_image|::MacosImageObjects::create(
+                                width,
+                                height,
+                                8,
+                                32,
+                                stride,
+                                state.space,
+                                0x2006,
+                                provider,
+                                0,
+                                false,
+                                0
+                            );
+                            |darwin_image|::MacosImageObjects::release_provider(provider);
+                            |darwin_image|::MacosImageObjects::release_data(data);
+                            match cgimage != 0 {
+                                true -> {
+                                    let allocated: u64 = |cocoa|::ObjectiveC::send(state.nsimage_class, state.alloc_selector);
+                                    let nsimage: u64 = |cocoa|::ObjectiveC::send_image_size(
+                                        allocated,
+                                        state.init_cgimage_selector,
+                                        cgimage,
+                                        |floats|::F64::from_u64(width),
+                                        |floats|::F64::from_u64(height)
+                                    );
+                                    |darwin_image|::MacosImageObjects::release_image(cgimage);
+                                    match nsimage != 0 {
+                                        true -> {
+                                            _ = |cocoa|::ObjectiveC::send_scalar(state.view, state.set_image_selector, nsimage);
+                                            _ = |cocoa|::ObjectiveC::send(nsimage, state.release_selector);
+                                        },
+                                        _ -> {}
+                                    };
+                                },
+                                _ -> {}
+                            };
+                        },
+                        _ -> |darwin_image|::MacosImageObjects::release_data(data)
+                    };
+                },
+                _ -> {}
+            };
+        },
+        _ -> {}
+    };
+}

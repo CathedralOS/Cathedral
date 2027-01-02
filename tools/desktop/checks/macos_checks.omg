@@ -1,0 +1,50 @@
+// Exercise the macOS event and keycode translator without needing a live display.
+use host/macos/events.omg;
+use host/macos/state.omg as mac;
+use windows/screen.omg;
+
+public machine verify(
+) -> bool8
+    terminates?
+{
+    mutable state: |mac|::State;
+    state.width = 1280;
+    state.height = 800;
+    state.focused = true;
+
+    let down: |screen|::Event = |events|::decode_pointer_event(@mutable state, 1, 300, 200, false, false);
+    let captured: bool8 = state.buttons;
+    let up: |screen|::Event = |events|::decode_pointer_event(@mutable state, 2, 300, 200, false, false);
+    let released: bool8 = !state.buttons;
+    let right: |screen|::Event = |events|::decode_pointer_event(@mutable state, 3, 410, 120, false, false);
+    let scroll_up: |screen|::Event = |events|::decode_pointer_event(@mutable state, 22, 100, 100, true, true);
+    let scroll_down: |screen|::Event = |events|::decode_pointer_event(@mutable state, 22, 100, 100, false, true);
+
+    // Shift press and release via flagsChanged.
+    let shift_down: |screen|::Event = |events|::decode_modifier_flags(@mutable state, 0x20000);
+    let ctrl_down: |screen|::Event = |events|::decode_modifier_flags(@mutable state, 0x60000);
+    let shift_up: |screen|::Event = |events|::decode_modifier_flags(@mutable state, 0x40000);
+    let ctrl_up: |screen|::Event = |events|::decode_modifier_flags(@mutable state, 0);
+
+    // Key 'A' (Apple keyCode 0) shifted with scalar 'A' (65) queues text event 258.
+    let press_a: |screen|::Event = |events|::decode_key_event(@mutable state, true, 0, 0x20000, false, 65);
+    let text_a: |screen|::Event = |events|::poll(@mutable state);
+    // Repeated key with Ctrl held suppresses text event and sets repeat flag.
+    let repeat_a: |screen|::Event = |events|::decode_key_event(@mutable state, true, 0, 0x40000, true, 65);
+    let no_text: bool8 = state.text == 0;
+    // Key release.
+    let release_a: |screen|::Event = |events|::decode_key_event(@mutable state, false, 0, 0, false, 0);
+    // Cmd+Q (Apple keyCode 12 + Command modifier 0x100000) maps to WM_CLOSE (16).
+    let cmd_q: |screen|::Event = |events|::decode_key_event(@mutable state, true, 12, 0x100000, false, 113);
+    // Function and navigation keys.
+    let f1: u64 = |events|::key_code(122);
+    let f10: u64 = |events|::key_code(109);
+    let insert_key: u64 = |events|::key_code(114);
+    let esc_key: u64 = |events|::key_code(53);
+
+    captured && released && down.kind == 513 && down.b == 13107500 && up.kind == 514 && right.kind == 516 && scroll_up.kind == 522 && scroll_up.a == 0x00780000
+        && scroll_down.kind == 522 && scroll_down.a == 0xff880000 && shift_down.kind == 256 && shift_down.a == 16 && ctrl_down.kind == 256 && ctrl_down.a == 17
+        && shift_up.kind == 257 && shift_up.a == 16 && ctrl_up.kind == 257 && ctrl_up.a == 17 && press_a.kind == 256 && press_a.a == 65 && press_a.b == 0
+        && text_a.kind == 258 && text_a.a == 65 && repeat_a.kind == 256 && repeat_a.b == 0x40000000 && no_text && release_a.kind == 257 && release_a.a == 65
+        && cmd_q.kind == 16 && f1 == 112 && f10 == 121 && insert_key == 45 && esc_key == 27
+}

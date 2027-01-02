@@ -1,0 +1,266 @@
+use {omega}/language/core/float/float_operations.omg as floats;
+use {system}/input/platforms/darwin/input.omg as darwin_input;
+use {system}/window/platforms/darwin/gui.omg as cocoa;
+use host/macos/dialog.omg;
+use host/macos/events.omg;
+use host/macos/present.omg;
+use host/macos/state.omg as mac;
+use host/surface.omg;
+use windows/screen.omg;
+use windows/viewport.omg;
+use workspace/selection.omg;
+
+machine refresh(
+    window: @mutable |surface|::Window
+) {
+    window.alive = !window.macos.lost;
+    window.captured = window.macos.buttons;
+    window.focused = window.macos.focused;
+    window.width = window.macos.width;
+    window.height = window.macos.height;
+}
+
+machine open_window(
+    state: @mutable |mac|::State,
+    saved: bool8,
+    chat: bool8
+) -> bool8
+    terminates?
+{
+    _ = |cocoa|::AppKit::load();
+    let initial_width: i32 = match chat {
+        true -> 800,
+        _ -> 1280
+    };
+    let initial_height: i32 = match chat {
+        true -> 600,
+        _ -> 800
+    };
+    let w_f: f64 = |floats|::F64::from_i32(initial_width);
+    let h_f: f64 = |floats|::F64::from_i32(initial_height);
+
+    mutable class_handle: u64 = |cocoa|::macos_objc_class("NSApplication");
+    mutable selector: u64 = |cocoa|::macos_objc_selector("sharedApplication");
+    let app: u64 = |cocoa|::ObjectiveC::send(class_handle, selector);
+    selector = |cocoa|::macos_objc_selector("setActivationPolicy:");
+    _ = |cocoa|::ObjectiveC::send_scalar(app, selector, 0);
+
+    class_handle = |cocoa|::macos_objc_class("NSWindow");
+    let alloc_selector: u64 = |cocoa|::macos_objc_selector("alloc");
+    mutable allocated: u64 = |cocoa|::ObjectiveC::send(class_handle, alloc_selector);
+    selector = |cocoa|::macos_objc_selector("initWithContentRect:styleMask:backing:defer:");
+    let window: u64 = |cocoa|::ObjectiveC::send_rect(allocated, selector, 100.0, 100.0, w_f, h_f, 15, 2, 0);
+    let release_selector: u64 = |cocoa|::macos_objc_selector("release");
+    let outcome: bool8 = match window != 0 {
+        true -> {
+            selector = |cocoa|::macos_objc_selector("setReleasedWhenClosed:");
+            _ = |cocoa|::ObjectiveC::send_scalar(window, selector, 0);
+
+            class_handle = |cocoa|::macos_objc_class("NSColor");
+            selector = |cocoa|::macos_objc_selector("blackColor");
+            let black: u64 = |cocoa|::ObjectiveC::send(class_handle, selector);
+            selector = |cocoa|::macos_objc_selector("setBackgroundColor:");
+            _ = |cocoa|::ObjectiveC::send_scalar(window, selector, black);
+
+            class_handle = |cocoa|::macos_objc_class("NSImageView");
+            allocated = |cocoa|::ObjectiveC::send(class_handle, alloc_selector);
+            selector = |cocoa|::macos_objc_selector("initWithFrame:");
+            let view: u64 = |cocoa|::ObjectiveC::send_rect(allocated, selector, 0.0, 0.0, w_f, h_f, 0, 0, 0);
+            // NSImageScaleProportionallyUpOrDown (3) keeps letterbox bars black like viewport::fit.
+            selector = |cocoa|::macos_objc_selector("setImageScaling:");
+            _ = |cocoa|::ObjectiveC::send_scalar(view, selector, 3);
+            selector = |cocoa|::macos_objc_selector("setContentView:");
+            _ = |cocoa|::ObjectiveC::send_scalar(window, selector, view);
+
+            selector = |cocoa|::macos_objc_selector("setContentMinSize:");
+            |cocoa|::AppKitWindow::set_size(window, selector, 640.0, 480.0);
+
+            class_handle = |cocoa|::macos_objc_class("NSString");
+            allocated = |cocoa|::ObjectiveC::send(class_handle, alloc_selector);
+            selector = |cocoa|::macos_objc_selector("initWithUTF8String:");
+            let title_str: u64 = match {
+                chat -> {
+                    let text: [u8; 17] = "Cathedral - Chat\x00";
+                    |cocoa|::ObjectiveC::send_byte_string::<17>(allocated, selector, @text)
+                },
+                saved -> {
+                    let text: [u8; 37] = "Cathedral - Native workspace (saved)\x00";
+                    |cocoa|::ObjectiveC::send_byte_string::<37>(allocated, selector, @text)
+                },
+                _ -> {
+                    let text: [u8; 41] = "Cathedral - Native workspace (temporary)\x00";
+                    |cocoa|::ObjectiveC::send_byte_string::<41>(allocated, selector, @text)
+                }
+            };
+            selector = |cocoa|::macos_objc_selector("setTitle:");
+            _ = |cocoa|::ObjectiveC::send_scalar(window, selector, title_str);
+            _ = |cocoa|::ObjectiveC::send(title_str, release_selector);
+
+            selector = |cocoa|::macos_objc_selector("center");
+            _ = |cocoa|::ObjectiveC::send(window, selector);
+            |cocoa|::make_key_and_order_front(window);
+            |cocoa|::activate_ignoring_other_apps(app, 1);
+
+            selector = |cocoa|::macos_objc_selector("finishLaunching");
+            _ = |cocoa|::ObjectiveC::send(app, selector);
+            let stop_selector: u64 = |cocoa|::macos_objc_selector("stop:");
+            let schedule_selector: u64 = |cocoa|::macos_objc_selector("performSelector:withObject:afterDelay:");
+            |cocoa|::ObjectiveC::send_delayed(app, schedule_selector, stop_selector, 0, 0.001);
+            selector = |cocoa|::macos_objc_selector("run");
+            _ = |cocoa|::ObjectiveC::send(app, selector);
+
+            class_handle = |cocoa|::macos_objc_class("NSDate");
+            selector = |cocoa|::macos_objc_selector("distantPast");
+            let poll_date: u64 = |cocoa|::ObjectiveC::send(class_handle, selector);
+
+            class_handle = |cocoa|::macos_objc_class("NSString");
+            allocated = |cocoa|::ObjectiveC::send(class_handle, alloc_selector);
+            selector = |cocoa|::macos_objc_selector("initWithUTF8String:");
+            let mode_name: [u8; 22] = "kCFRunLoopDefaultMode\x00";
+            let mode: u64 = |cocoa|::ObjectiveC::send_string(allocated, selector, @mode_name);
+
+            state.window = window;
+            state.view = view;
+            state.app = app;
+            state.space = |cocoa|::CoreGraphics::color_space_rgb();
+            state.poll_date = poll_date;
+            state.mode = mode;
+            state.next_event_selector = |cocoa|::macos_objc_selector("nextEventMatchingMask:untilDate:inMode:dequeue:");
+            state.release_selector = release_selector;
+            state.dispatch_selector = |cocoa|::macos_objc_selector("sendEvent:");
+            state.visible_selector = |cocoa|::macos_objc_selector("isVisible");
+            state.bounds_selector = |cocoa|::macos_objc_selector("bounds");
+            state.key_window_selector = |cocoa|::macos_objc_selector("keyWindow");
+            state.set_image_selector = |cocoa|::macos_objc_selector("setImage:");
+            state.alloc_selector = alloc_selector;
+            state.init_cgimage_selector = |cocoa|::macos_objc_selector("initWithCGImage:size:");
+            state.nsimage_class = |cocoa|::macos_objc_class("NSImage");
+            |darwin_input|::configure(@mutable state.selectors, window);
+            state.pool = |cocoa|::ObjectiveC::pool_push();
+            state.width = initial_width;
+            state.height = initial_height;
+            state.focused = true;
+            state.lost = false;
+            state.repaint = true;
+            true
+        },
+        _ -> {
+            state.lost = true;
+            false
+        }
+    };
+    outcome
+}
+
+public MacosSurface satisfies |surface|::Surface {
+    machine create(
+        window: @mutable |surface|::Window,
+        saved: bool8,
+        chat: bool8
+    ) -> bool8
+        blocks?
+        terminates?
+    {
+        let opened: bool8 = open_window(@mutable window.macos, saved, chat);
+        window.handle = window.macos.window;
+        refresh(window);
+        opened
+    }
+
+    machine destroy(
+        window: @mutable |surface|::Window,
+        remember: bool8
+    )
+        blocks?
+    {
+        match window.macos.window != 0 {
+            true -> {
+                let close_selector: u64 = |cocoa|::macos_objc_selector("close");
+                _ = |cocoa|::ObjectiveC::send(window.macos.window, close_selector);
+                _ = |cocoa|::ObjectiveC::send(window.macos.window, window.macos.release_selector);
+                _ = |cocoa|::ObjectiveC::send(window.macos.view, window.macos.release_selector);
+                _ = |cocoa|::ObjectiveC::send(window.macos.mode, window.macos.release_selector);
+                |cocoa|::CoreGraphics::color_space_release(window.macos.space);
+                _ = |cocoa|::ObjectiveC::pool_pop(window.macos.pool);
+            },
+            _ -> {}
+        };
+        let empty: |mac|::State;
+        window.macos = empty;
+        window.handle = 0;
+        window.alive = false;
+    }
+
+    machine poll(
+        window: @mutable |surface|::Window
+    ) -> |screen|::Event
+        terminates?
+    {
+        let item: |screen|::Event = |events|::poll(@mutable window.macos);
+        refresh(window);
+        item
+    }
+
+    machine paint(
+        window: @mutable |surface|::Window,
+        s: @|screen|::Screen,
+        frame: |viewport|::Frame
+    )
+        requires frame.width <= 32767
+            && frame.height <= 32767
+            && frame.left <= 32767
+            && frame.top <= 32767
+            && frame.source.width <= 4096
+            && frame.source.height <= 4136
+        terminates?
+    {
+        |present|::show(@mutable window.macos, s, frame)
+    }
+
+    machine capture(
+        window: @mutable |surface|::Window,
+        hold: bool8
+    ) {
+        window.macos.buttons = hold;
+        window.captured = hold;
+    }
+
+    machine browse(
+        window: @mutable |surface|::Window,
+        path: @mutable |selection|::Path
+    ) -> |selection|::Outcome
+        blocks?
+        terminates?
+    {
+        let result: |selection|::Outcome = |dialog|::browse(@mutable window.macos, path);
+        refresh(window);
+        result
+    }
+
+    machine notice(
+        window: @mutable |surface|::Window,
+        text: @[u8],
+        confirm: bool8
+    ) -> bool8
+        blocks?
+        terminates?
+    {
+        let result: bool8 = |dialog|::notice(@mutable window.macos, text, confirm);
+        refresh(window);
+        result
+    }
+
+    machine paint_pending(
+        window: @mutable |surface|::Window
+    ) {
+    }
+
+    machine wait() {
+        |cocoa|::macos_sleep(10)
+    }
+
+    machine now(
+    ) -> u64 {
+        |cocoa|::macos_perf_counter() / 1000000
+    }
+}
