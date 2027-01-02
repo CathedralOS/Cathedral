@@ -21,7 +21,7 @@ with `distribution/applications/folio/native` as the source package. Then run
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/host/replay-folio tools/hosted/apps/folio/build.omg
-.\build\host\replay-folio\omega-program.exe
+.\build\host\replay-folio\cathedral_hosted_folio.exe
 ```
 
 The [check](../../../tools/hosted/apps/folio/main.omg) compares both 32-byte display records with Folio's

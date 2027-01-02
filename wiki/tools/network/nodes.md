@@ -18,7 +18,7 @@ relative to the working directory.
 ```sh
 omega build --target linux_x86_64 --build-dir build/chat-leaf tools/network/nodes/leaf/build.omg
 omega build --target linux_x86_64 --build-dir build/chat-node tools/network/nodes/build.omg
-printf 'A Hello Bob\nB Hi Alice\n' | build/chat-node/omega-program
+printf 'A Hello Bob\nB Hi Alice\n' | build/chat-node/chat_matrix
 ```
 
 Expect `Bob received Hello Bob` and `Alice received Hi Alice`. The response
@@ -29,8 +29,8 @@ use 1–34 printable ASCII characters and a newline. Invalid input ends the
 run with status 1.
 
 The default is one Matrix per side. Supply two digits from 1 to 6 to choose
-the two depths independently, for example `build/chat-node/omega-program 13`
-or `build/chat-node/omega-program 66`. Each extra level adds a process and
+the two depths independently, for example `build/chat-node/chat_matrix 13`
+or `build/chat-node/chat_matrix 66`. Each extra level adds a process and
 one grant on the corresponding branch. Six levels per side use all 16
 broker slots including the two roots and two leaves.
 
@@ -64,11 +64,11 @@ Start Bob first, then Alice in another terminal. For separate machines,
 replace the loopback address in both commands with Bob's lab address.
 
 ```sh
-build/chat-node/omega-program B 127.0.0.1:43651
+build/chat-node/chat_matrix B 127.0.0.1:43651
 ```
 
 ```sh
-build/chat-node/omega-program A 127.0.0.1:43651
+build/chat-node/chat_matrix A 127.0.0.1:43651
 ```
 
 Alice goes first. Alternate one message per turn. A blank line on either

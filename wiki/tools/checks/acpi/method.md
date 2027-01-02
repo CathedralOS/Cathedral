@@ -8,8 +8,8 @@ executable checks integer results, object types, byte contents and error outcome
 also checks wrong arity on PLUS and exhaustion after one execution step on TEST.
 
 ```sh
-omega --target linux_x86_64 --build-dir build/acpi-method-canary tools/checks/acpi/method/build.omg
-(ulimit -s unlimited && build/acpi-method-canary/omega-program)
+omega build --target linux_x86_64 --build-dir build/acpi-method-canary tools/checks/acpi/method/build.omg
+(ulimit -s unlimited && build/acpi-method-canary/cathedral_acpi_method_canary)
 ```
 
 ACPICA 20250404 assembled the following definitions inside a revision-2 SSDT

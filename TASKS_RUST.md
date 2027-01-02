@@ -6,6 +6,10 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Match the compiler's named host products
+
+The nested chat harness now launches the chat_leaf and chat_matrix products. Exercised bidirectional delivery at the default depths, 13 and 66 on Linux x86-64. A single zero was correctly rejected as an invalid root depth. Updated command examples across the tool guides using the names from the respective build manifests. The command examples for other host platforms were checked against product declarations, not all executed.
+
 ### Layout trait migration and detached hardware checks
 
 - Updated the remaining hardware facts, VirtIO, UEFI and callback fixture to the current Layout trait. Compared all 16 source files with a formatted baseline changing only the conformance name, redundant plan visibility and stale comment. The callback constant spells its concrete LayoutStorage carrier for native export.

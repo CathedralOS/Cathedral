@@ -7,7 +7,7 @@ Run from the Cathedral root on Linux x86-64.
 ```sh
 omega run --psi-work-budget 1000000000 --target linux_x86_64 tools/hosted/apps/notes/build.omg
 omega build --target linux_x86_64 --build-dir build/host/replay-notes tools/hosted/apps/notes/build.omg
-build/host/replay-notes/omega-program
+build/host/replay-notes/cathedral_hosted_notes
 ```
 
 [The save test](../../../tools/hosted/apps/notes/main.omg) supplies an empty realm to the

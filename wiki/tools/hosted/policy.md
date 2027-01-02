@@ -26,7 +26,7 @@ Run both backends from the Cathedral root with the current Omega compiler.
 omega packages update --project tools/hosted/matrix/bridge --target linux_x86_64
 omega run --target linux_x86_64 tools/hosted/matrix/bridge/build.omg
 omega build --target linux_x86_64 --build-dir build/desktop-policy-test tools/hosted/matrix/bridge/build.omg
-build/desktop-policy-test/omega-program
+build/desktop-policy-test/cathedral_desktop_policy_test
 ```
 
 An assertion failure raises Trap. Both programs exit with status zero when all assertions pass. These tests run on the host. The independent process and UEFI system tests use the Cathedral user ABI.

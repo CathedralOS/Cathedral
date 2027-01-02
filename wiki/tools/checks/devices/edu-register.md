@@ -902,7 +902,7 @@ disabled and the supported q35 page at `0xfee00000`. Its EFI status is zero
 for that combination and EFI_UNSUPPORTED otherwise. [Mode check](../../../../tools/checks/devices/edu-register/apic-mode/main.omg) · [Register facts](../../../../source/platform/drivers/facts/pc/local_apic.omg)
 
 ```sh
-omega --target uefi_x86_64 --build-dir build/edu-apic-mode tools/checks/devices/edu-register/apic-mode/build.omg
+omega build --target uefi_x86_64 --build-dir build/edu-apic-mode tools/checks/devices/edu-register/apic-mode/build.omg
 ```
 
 Stock Omega `7cf2551d06bc` and `63ed2c66b718` both stopped during native

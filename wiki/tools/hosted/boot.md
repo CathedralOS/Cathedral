@@ -95,7 +95,7 @@ explicitly.
 
 The distribution's `source/distribution/profile.json` selects the entry and
 `uefi_x86_64` target. Each compilation uses an empty temporary output
-directory. Only a newly emitted `omega-program.exe` is copied to
+directory. Only the newly emitted `cathedral.exe` or `cathedral_firmware_arrival.exe` is copied to
 `build/boot-harness/run-*/esp/EFI/BOOT/BOOTX64.EFI`; failed compilation or success
 without an image stops before QEMU. An old ESP image is never a fallback.
 

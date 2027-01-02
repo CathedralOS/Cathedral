@@ -18,7 +18,7 @@ then compares each decoded descriptor with the pinned Rust test's assertions.
 The inputs are the `bytes` array in each named test under `src/aml/resource.rs`
 in the pinned rust-osdev/acpi checkout. Save the numeric array as raw bytes,
 excluding the comments. For example, a separately saved keyboard vector can
-be checked with `build/pinned-resource/omega-program < keyboard.bin`.
+be checked with `build/pinned-resource/cathedral_acpi_resource_canary < keyboard.bin`.
 The resource canary contains only the expected semantic facts from the Rust
 assertions. [Pinned resource tests](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/resource.rs#L830)
 

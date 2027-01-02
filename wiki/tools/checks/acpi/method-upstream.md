@@ -13,9 +13,9 @@ Use iASL and ACPIExec 20250404 and the ACPI revision pinned in the
 Set `ACPI_PIN` to that checkout. For example,
 
 ```sh
-omega --target linux_x86_64 --build-dir build/acpi-upstream tools/checks/acpi/method/upstream/build.omg
+omega build --target linux_x86_64 --build-dir build/acpi-upstream tools/checks/acpi/method/upstream/build.omg
 iasl -oa -p /tmp/buffer_logic "$ACPI_PIN/tests/buffer_logic.asl"
-build/acpi-upstream/omega-program 32 < /tmp/buffer_logic.aml
+build/acpi-upstream/cathedral_acpi_upstream_method 32 < /tmp/buffer_logic.aml
 acpiexec -b 'execute MAIN' /tmp/buffer_logic.aml
 ```
 
@@ -32,7 +32,7 @@ output gives the canonical path and type. String and Buffer data use two
 hexadecimal digits per byte so embedded control bytes remain visible.
 
 ```sh
-build/acpi-upstream/omega-program 32 '\_SB.TPD0._CRS' < /tmp/touchpad.aml
+build/acpi-upstream/cathedral_acpi_upstream_method 32 '\_SB.TPD0._CRS' < /tmp/touchpad.aml
 ```
 
 ### Loading a DSDT with its SSDTs
@@ -48,7 +48,7 @@ Method and module diagnostics count from the start of the
 packed TermLists, excluding every 36-byte table header.
 
 ```sh
-cat base.aml devices.aml methods.aml | build/acpi-upstream/omega-program --tables 64 '\LAST'
+cat base.aml devices.aml methods.aml | build/acpi-upstream/cathedral_acpi_upstream_method --tables 64 '\LAST'
 ```
 
 ### Loading copied platform tables with native identity
@@ -58,8 +58,8 @@ profile before any firmware code runs. The DSDT revision determines the
 Integer width. A conflicting width is rejected before execution.
 
 ```sh
-cat base.aml devices.aml | build/acpi-upstream/omega-program --native 64 '\_OS'
-cat base.aml devices.aml | build/acpi-upstream/omega-program --native 64 --initialize-devices '\MAIN'
+cat base.aml devices.aml | build/acpi-upstream/cathedral_acpi_upstream_method --native 64 '\_OS'
+cat base.aml devices.aml | build/acpi-upstream/cathedral_acpi_upstream_method --native 64 --initialize-devices '\MAIN'
 ```
 
 The profile occupies 25 bytes and one source unit. This permits up to
@@ -101,7 +101,7 @@ Invalid index syntax exits with 2. A missing member or an index into a
 scalar exits with 4.
 
 ~~~sh
-build/acpi-upstream/omega-program 64 '\_SB.LEDS.LED0' 1 3 1 0 < /tmp/leds.aml
+build/acpi-upstream/cathedral_acpi_upstream_method 64 '\_SB.LEDS.LED0' 1 3 1 0 < /tmp/leds.aml
 ~~~
 
 In the pinned Rhino table the result is `Name \_SB_.LEDS`. The sibling key at
@@ -380,8 +380,8 @@ assets. These three exercise namespace structure and table ingestion.
 
 ~~~sh
 iasl -oa -p /tmp/pc-bios "$ACPI_PIN/tests/pc-bios_acpi-dsdt.asl"
-omega --target linux_x86_64 --build-dir build/edu-register-canary tools/checks/devices/edu-register/build.omg
-build/edu-register-canary/omega-program prt < /tmp/pc-bios.aml
+omega build --target linux_x86_64 --build-dir build/edu-register-canary tools/checks/devices/edu-register/build.omg
+build/edu-register-canary/cathedral_edu_register_canary prt < /tmp/pc-bios.aml
 ~~~
 
 The debugger's bulk return buffer is smaller than the complete routing

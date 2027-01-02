@@ -49,7 +49,7 @@ Compare the first three colors and lost reply behavior with the
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/portable-reference tools/hosted/apps/colors/build.omg
-build/portable-reference/omega-program
+build/portable-reference/cathedral_hosted_colors
 ```
 
 ## Measure interpreter process costs

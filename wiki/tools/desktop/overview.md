@@ -736,8 +736,8 @@ window creation, key dispatch and title-bar close separately with the GUI.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/desktop-check tools/desktop/build.omg
-build/host/desktop-check/omega-program --check
-build/host/desktop-check/omega-program --check-nesting
+build/host/desktop-check/cathedral --check
+build/host/desktop-check/cathedral --check-nesting
 ```
 
 ### Portable workspace checks on macOS and Linux
@@ -747,7 +747,7 @@ commands. Use `macos_x86_64` on an Intel Mac or `linux_x86_64` on Linux.
 
 ```sh
 omega build --profile portable --target macos_arm64 --build-dir build/host/cine-check tools/desktop/build.omg
-build/host/cine-check/omega-program && echo "CINE workspace checks passed"
+build/host/cine-check/cine_workspace_check && echo "CINE workspace checks passed"
 ```
 
 The checker takes no arguments and runs silently. A failed assertion traps.

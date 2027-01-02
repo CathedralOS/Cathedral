@@ -7,7 +7,7 @@ Run from the Cathedral root on Linux x86-64 with a release Omega compiler.
 ```sh
 omega run --psi-work-budget 1000000000 --target linux_x86_64 tools/hosted/session/build.omg
 omega build --target linux_x86_64 --build-dir build/host/replay-session tools/hosted/session/build.omg
-build/host/replay-session/omega-program
+build/host/replay-session/cathedral_hosted_session
 ```
 
 Both executions must print `PASS: hosted session`. The work budget above
