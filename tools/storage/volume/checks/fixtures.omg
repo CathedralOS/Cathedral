@@ -34,7 +34,7 @@ machine fail_fix(
     1
 }
 
-machine open_rw_locked(
+machine open_fixture(
     path: @[u8]
 ) -> |fs|::OpenResult
     requires |bytes|::no_nul(path)
@@ -60,28 +60,6 @@ machine open_ro_path(
     reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
 {
     blocks? |fs|::Filesystem::open(path as + |paths|::Path)
-}
-
-// Omit Filesystem::lock before read_at/write_at until Omega resolves
-// SYSTEM-WINDOWS-LOCKED-POSITIONED-IO (Windows LockFileEx + ReOpenFile
-// causes ERROR_LOCK_VIOLATION on positioned I/O).
-machine lock_file(
-    file: |fs|::File
-) -> bool8
-    blocks?
-    reaches |authority|::FilesystemContentWrite
-{
-    true
-}
-
-machine unlock_and_close(
-    file: |fs|::File,
-    locked: bool8
-)
-    blocks?
-    reaches |authority|::FilesystemContentWrite
-{
-    _ = blocks? |fs|::Filesystem::close(file);
 }
 
 machine has_prefix(
@@ -170,9 +148,9 @@ public machine cmd_failure_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
-        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        let r: |fs|::OpenResult = blocks? open_fixture(path);
         transition r {
-            |fs|::OpenResult::Ok { file } -> blocks? run_locked(file, offset, region_bytes, target, f_src, content_len),
+            |fs|::OpenResult::Ok { file } -> blocks? change_fixture(file, offset, region_bytes, target, f_src, content_len),
             _ -> fail_fix("failure-fixture: could not open image")
         }
     }
@@ -249,7 +227,7 @@ public machine cmd_failure_fixture(
         }
     }
 
-    machine run_locked(
+    machine change_fixture(
         file: |fs|::File,
         offset: u64,
         region_bytes: u64,
@@ -262,14 +240,10 @@ public machine cmd_failure_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
     {
-        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool8 = match locked {
-            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
-            _ -> false
-        };
+        let opened: bool8 = blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng);
         let obj: |db|::OptU64 = match opened {
             true -> blocks? resolve_target(@eng, @mutable vol, target),
             _ -> |db|::OptU64 { found: false, value: 0u64 }
@@ -278,7 +252,7 @@ public machine cmd_failure_fixture(
             true -> blocks? replace_obj(@mutable eng, @mutable vol, obj.value, f_src, content_len),
             _ -> false
         };
-        blocks? unlock_and_close(file, locked);
+        _ = blocks? |fs|::Filesystem::close(file);
         transition ok {
             true -> emit_ok(target, obj.value),
             _ -> fail_fix("failure-fixture: target resolution, quota check, or commit failed")
@@ -426,14 +400,14 @@ public machine cmd_startup_path_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
-        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        let r: |fs|::OpenResult = blocks? open_fixture(path);
         transition r {
-            |fs|::OpenResult::Ok { file } -> blocks? run_locked(file, offset, region_bytes, target, is_login),
+            |fs|::OpenResult::Ok { file } -> blocks? change_fixture(file, offset, region_bytes, target, is_login),
             _ -> fail_fix("startup-path-fixture: could not open image")
         }
     }
 
-    machine run_locked(
+    machine change_fixture(
         file: |fs|::File,
         offset: u64,
         region_bytes: u64,
@@ -444,14 +418,10 @@ public machine cmd_startup_path_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
     {
-        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool8 = match locked {
-            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
-            _ -> false
-        };
+        let opened: bool8 = blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng);
         let old_name: @[u8] = match is_login {
             true -> "Login",
             _ -> "Users"
@@ -460,7 +430,7 @@ public machine cmd_startup_path_fixture(
             true -> blocks? do_rename(@mutable eng, @mutable vol, old_name),
             _ -> false
         };
-        blocks? unlock_and_close(file, locked);
+        _ = blocks? |fs|::Filesystem::close(file);
         transition ok {
             true -> emit_ok(target),
             _ -> fail_fix("startup-path-fixture: missing root path or rename collision")
@@ -696,14 +666,14 @@ public machine cmd_capacity_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
-        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        let r: |fs|::OpenResult = blocks? open_fixture(path);
         transition r {
-            |fs|::OpenResult::Ok { file } -> blocks? run_locked(file, offset, region_bytes),
+            |fs|::OpenResult::Ok { file } -> blocks? change_fixture(file, offset, region_bytes),
             _ -> fail_fix("capacity-fixture: could not open image")
         }
     }
 
-    machine run_locked(
+    machine change_fixture(
         file: |fs|::File,
         offset: u64,
         region_bytes: u64
@@ -712,14 +682,10 @@ public machine cmd_capacity_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
     {
-        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool8 = match locked {
-            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
-            _ -> false
-        };
+        let opened: bool8 = blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng);
         let gc0: |db|::OptU64 = match opened {
             true -> blocks? |gc|::collect_root(@mutable eng, @mutable vol, ROOT0),
             _ -> |db|::OptU64 { found: false, value: 0u64 }
@@ -737,7 +703,7 @@ public machine cmd_capacity_fixture(
             true -> blocks? check_draft_refused(@mutable eng, @mutable vol),
             _ -> false
         };
-        blocks? unlock_and_close(file, locked);
+        _ = blocks? |fs|::Filesystem::close(file);
         transition draft_refused {
             true -> emit_ok(fill_res.value),
             _ -> fail_fix("capacity-fixture: failed to fill root quota cleanly")
@@ -945,14 +911,14 @@ public machine cmd_configure_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
-        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        let r: |fs|::OpenResult = blocks? open_fixture(path);
         transition r {
-            |fs|::OpenResult::Ok { file } -> blocks? run_locked(file, offset, region_bytes, missing),
+            |fs|::OpenResult::Ok { file } -> blocks? change_fixture(file, offset, region_bytes, missing),
             _ -> fail_fix("configure-fixture: could not open image")
         }
     }
 
-    machine run_locked(
+    machine change_fixture(
         file: |fs|::File,
         offset: u64,
         region_bytes: u64,
@@ -962,19 +928,15 @@ public machine cmd_configure_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
     {
-        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool8 = match locked {
-            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
-            _ -> false
-        };
+        let opened: bool8 = blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng);
         let ok: bool8 = match opened {
             true -> blocks? apply_cfg(@mutable eng, @mutable vol, missing),
             _ -> false
         };
-        blocks? unlock_and_close(file, locked);
+        _ = blocks? |fs|::Filesystem::close(file);
         transition ok {
             true -> 0,
             _ -> fail_fix("configure-fixture: failed to update user hierarchy and Matrix config")
@@ -1399,7 +1361,7 @@ public machine cmd_seed(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
-        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        let r: |fs|::OpenResult = blocks? open_fixture(path);
         transition r {
             |fs|::OpenResult::Ok { file } -> blocks? run_seed(av, file, offset, region_bytes),
             _ -> fail_fix("seed: could not open image")
@@ -1417,14 +1379,10 @@ public machine cmd_seed(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
-        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool8 = match locked {
-            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
-            _ -> false
-        };
+        let opened: bool8 = blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng);
         let beg: bool8 = match opened {
             true ->
                 (
@@ -1484,7 +1442,7 @@ public machine cmd_seed(
                 ),
             _ -> abort_seed(@mutable eng, @mutable vol, beg)
         };
-        blocks? unlock_and_close(file, locked);
+        _ = blocks? |fs|::Filesystem::close(file);
         transition committed {
             true -> emit_seeded(res.installed, res.updated),
             _ -> fail_fix("seed: failed to seed programs into root 0")

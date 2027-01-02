@@ -56,8 +56,17 @@ volume-cli verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 ```
 
-Use an offline image in a trusted directory with exclusive access. The
-low-level volume CLI does not coordinate with running guests. The
+Use an offline image in a trusted directory with exclusive access. Each
+volume command that writes an image takes an exclusive nonblocking
+[writer lock](../../../tools/hosted/file-locks/locks.omg) on
+`<image>.writer.lock` after expanding any argument file. The harness
+holds the same lock while running QEMU directly on the saved disk. The
+separate file allows positioned reads and writes on Windows. Leave the
+file in place. The OS releases the lock when its owner closes the handle.
+
+These locks require the same image path. Readers, external QEMU processes
+and aliases can bypass them. Keep other tools away throughout a multi-step
+operation, including between installer invocations. The
 [repacker](../../../tools/storage/volume/objects/pack.omg) uses
 `.compact-tmp`, `.compact-lvla` and `.compact-lvlb` siblings. Installation,
 collection and verification use temporary siblings ending in `.tmp`.

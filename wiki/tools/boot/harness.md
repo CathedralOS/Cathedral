@@ -641,11 +641,13 @@ Click **NEW USER** to create a user, click its avatar to enter, then click **Not
 
 Close any running QEMU before starting F5. The harness holds
 `cathedral-storage.raw.lock` beside the saved disk during `interactive` and
-`interactive-stage`, including the launched guest's run. `--install-app`
-takes the same lock for its disk. The commands reject a busy disk. The
-empty file can remain after exit. Never delete it to bypass contention.
-Use the same path for every operation. Alternate links, direct QEMU
-launches and low-level volume commands can bypass this coordination.
+`interactive-stage`. `--install-app` takes the same lock. A guest launched
+by `interactive` keeps it for the entire run and also holds the volume
+tool's [writer lock](../storage/volume.md#volume-maintenance).
+`interactive-stage` releases both locks before returning. QEMU started
+manually from `qemu.args` runs outside this protection. Keep the lock files
+in place and use the same disk path for every operation. Alternate paths
+and other tools may bypass this coordination.
 
 The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Keep the [stock receipt](../../architecture/distribution/installation.md#named-realm-programs) `cathedral-storage.raw.stock` with the disk. A missing or incomplete receipt stops the update. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each packaged program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before updating the saved disk. Errors leave the original disk intact before replacement. A repeat install can still compact the volume and create a backup when it reports zero updated root programs. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
 

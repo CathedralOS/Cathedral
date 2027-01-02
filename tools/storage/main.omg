@@ -4,6 +4,7 @@ use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as pexit;
 use io.omg;
+use {file_locks}/locks.omg;
 use installer/commands.omg as inst;
 use installer/inspection.omg;
 use installer/verify.omg as ver;
@@ -40,7 +41,7 @@ machine dispatch(
     let cs: u64 = args.starts[0];
     let cl: u64 = args.lens[0];
     transition cs <= |argv|::ARG_BUF_CAP && cl <= |argv|::ARG_BUF_CAP && cs + cl <= |argv|::ARG_BUF_CAP {
-        true -> blocks? by_name(args, 1u64, @args.buf[cs..cs + cl]),
+        true -> blocks? run_command(args, @args.buf[cs..cs + cl]),
         _ -> fail("invalid command slice")
     }
 
@@ -66,6 +67,52 @@ machine dispatch(
             true -> |io|::parse_u64(@args.buf[s..s + l]),
             _ -> (|io|::ParseU64Outcome::Err)
         }
+    }
+
+    // Resolve the target after @file expansion. Read-only commands work
+    // on read-only directories and do not create a sibling lock.
+    machine run_command(
+        args: @|argv|::ArgList,
+        cmd: @[u8]
+    ) -> bool8
+        requires args.count >= 1 && args.count <= |argv|::MAX_ARGS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let index: u64 = writer_target(cmd);
+        transition {
+            index == 0 -> blocks? by_name(args, 1, cmd),
+            index < args.count -> blocks? run_writer(args, cmd, index),
+            _ -> fail("volume-cli: expected a disk image path")
+        }
+    }
+
+    machine run_writer(
+        args: @|argv|::ArgList,
+        cmd: @[u8],
+        index: u64
+    ) -> bool8
+        requires args.count <= |argv|::MAX_ARGS && index < args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let start: u64 = args.starts[index];
+        let length: u64 = args.lens[index];
+        let result: bool8 = match start <= |argv|::ARG_BUF_CAP && length <= |argv|::ARG_BUF_CAP - start {
+            true ->
+                match blocks? |locks|::adjacent(@args.buf[start..start + length], |locks|::Scope::Writer) {
+                    |locks|::Acquisition::Held { file } -> {
+                        let status: bool8 = blocks? by_name(args, 1, cmd);
+                        _ = blocks? |locks|::release(file);
+                        status
+                    },
+                    _ -> fail("volume-cli: disk writer busy or adjacent lock unavailable")
+                },
+            _ -> fail("volume-cli: invalid disk path")
+        };
+        result
     }
 
     machine by_name(
@@ -182,4 +229,19 @@ machine dispatch(
         };
         outcome
     }
+}
+
+machine writer_target(
+    command: @[u8]
+) -> u64
+    reaches none
+    terminates?
+{
+    let index: u64 = match {
+        |io|::bytes_eq(command, "patch-lab") -> 2,
+        |io|::bytes_eq(command, "format-cow") || |io|::bytes_eq(command, "format-guarded") || |io|::bytes_eq(command, "format-lab") || |io|::bytes_eq(command, "compact") || |io|::bytes_eq(command, "grow") || |io|::bytes_eq(command, "seed") || |io|::bytes_eq(command, "install") || |io|::bytes_eq(command, "upgrade-hierarchy") || |io|::bytes_eq(command, "failure-fixture") || |io|::bytes_eq(command, "startup-path-fixture") || |io|::bytes_eq(command, "capacity-fixture") || |io|::bytes_eq(command, "configure-fixture") ->
+            1,
+        _ -> 0
+    };
+    index
 }

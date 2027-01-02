@@ -5,24 +5,43 @@ use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/collections/byte_observation.omg as byte_obs;
 use {system}/filesystem/filesystem.omg as fs;
 use {system}/filesystem/filesystem_host.omg as paths;
-use util.omg as u;
+use {omega}/language/core/collections/slice.omg;
 
 public data Acquisition {
     case Held(file: |fs|::File);
     case Failed;
 }
 
-public machine desktop(
-    disk: @[u8]
+// The desktop session spans several commands. Each writer (or the
+// saved emulator) holds the second lock only while it owns the disk.
+// Locking a separate file keeps Windows positioned I/O usable.
+public data Scope [copy] {
+    case Desktop;
+    case Writer;
+}
+
+public machine adjacent(
+    disk: @[u8],
+    scope: Scope
 ) -> Acquisition
     blocks?
     terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
-    mutable path: |u|::PathBuf;
-    let ready: bool8 = |u|::p_set(@mutable path, disk) && |u|::p_append(@mutable path, ".lock");
-    let lock: Acquisition = match ready {
-        true -> blocks? acquire(|u|::pslice(@path), false),
+    mutable path: [u8; 4096];
+    let suffix: @[u8] = match scope {
+        Scope::Desktop -> ".lock",
+        Scope::Writer -> ".writer.lock"
+    };
+    let ready: bool8 = disk.length > 0 && disk.length <= 4096 && suffix.length <= 4096 - disk.length && |slice|::copy_bytes_range(
+        disk,
+        @mutable path[..],
+        0,
+        0,
+        disk.length
+    ) && |slice|::copy_bytes_range(suffix, @mutable path[..], 0, disk.length, suffix.length);
+    let lock: Acquisition = match ready && disk.length <= 4096 && suffix.length <= 4096 - disk.length {
+        true -> blocks? acquire(@path[0..disk.length + suffix.length], false),
         false -> Acquisition::Failed
     };
     lock

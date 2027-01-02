@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Serialize disk writes across the volume CLI and saved interactive runs
+
+- Moved host locking into [file-locks](tools/hosted/file-locks/locks.omg). The desktop session lock spans harness operations. Volume writers and the harness's direct saved QEMU child use an adjacent writer lock. Retired the fixture lock stub. Separate files avoid Windows positioned I/O conflicts. Manually launched guests and alternate paths still require exclusive access.
+- On Linux held the writer lock and checked all 13 write commands including patch-lab, plus an argument file invocation. Each refused and SHA-256 stayed unchanged. Named retirement refused both locks independently then succeeded and verified 2,651 records after release. On Linux and Windows x64 under Wine, self-tests and full compaction passed with 2,648 records, identical hierarchy listings and intact guards.
+- Format, 959 package edges, ABI, all 26 hosted tools, full QEMU smoke, OsEmu 27/27 and all three desktop-signal-remove boots passed. Desktop capacity and standard desktop reruns continue. The Unix F5 command currently starts an external guest after staging.
+
 ### Inspect current template and private application revisions
 
 [Hierarchy inspection](wiki/tools/storage/volume.md#check-the-current-application-manifest) now checks all committed records before listing heads, distinguishes empty legacy edges from failed reads and reports revision, length and media type. Volume CLI self-tests and formatting passed. On an offline QEMU disk 181 objects retained their previous IDs, parents, manifests and names. Verified template and user entries across retirement and restoration at revisions 5, 6 and 7 with unchanged guards. A one-byte fault in a copy previously returned success after only 85 objects. It now fails before listing any. SHA-256 checks confirmed inspection left the images unchanged.

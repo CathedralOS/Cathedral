@@ -4,7 +4,7 @@ use workloads/storage_case.omg as lab;
 use {system}/time/time.omg;
 use {system}/time/time_host.omg;
 use timing.omg;
-use locks.omg;
+use {file_locks}/locks.omg;
 use workloads/network_peer.omg as peer;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -80,7 +80,7 @@ public machine cmd_boot(
             match ready {
                 false -> |u|::fail("boot: cannot prepare saved disk directory"),
                 true ->
-                    match blocks? |locks|::desktop(|u|::pslice(@disk)) {
+                    match blocks? |locks|::adjacent(|u|::pslice(@disk), |locks|::Scope::Desktop) {
                         |locks|::Acquisition::Held { file } -> {
                             let status: i32 = blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir);
                             _ = blocks? |locks|::release(file);
@@ -434,7 +434,29 @@ machine dispatch_qemu(
             };
             let pre: [@[u8]; 2] = [command, out_dir];
             let accelerator: @[u8] = |modes|::window_accelerator(mode, target);
-            blocks? |qemu|::spawn_machine(qr_bin, @pre[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo, accelerator)
+            match |modes|::uses_saved_disk(mode) {
+                false -> blocks? |qemu|::spawn_machine(qr_bin, @pre[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo, accelerator),
+                true ->
+                    match blocks? |locks|::adjacent(|u|::pslice(@staged.disk_path), |locks|::Scope::Writer) {
+                        |locks|::Acquisition::Held { file } -> {
+                            let status: i32 = blocks? |qemu|::spawn_machine(
+                                qr_bin,
+                                @pre[..],
+                                memory_mib,
+                                qemu_exe,
+                                oa,
+                                staged.has_disk,
+                                disk_arg,
+                                false,
+                                repo,
+                                accelerator
+                            );
+                            _ = blocks? |locks|::release(file);
+                            status
+                        },
+                        _ -> |u|::fail("boot: saved disk writer busy or lock unavailable")
+                    }
+            }
         },
         |u|::bytes_eq(mode, "audio-test") -> blocks? |protocol|::run_audio_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa),
         |modes|::protocol_marker(mode).length > 0 ->

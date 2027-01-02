@@ -76,9 +76,11 @@ installer printed an incorrect digest.
 ### Complete F5 installation
 
 Saved launches and named installation through the harness coordinate
-through the [adjacent lock file](../../../tools/boot/harness/locks.omg).
-Stop any separately launched QEMU and other disk writers before using
-these commands. The low-level volume CLI does not participate.
+through an [adjacent lock file](../../../tools/hosted/file-locks/locks.omg).
+The [volume CLI](../../tools/storage/volume.md#volume-maintenance) and
+direct saved guest runs also take a separate writer lock on the image
+for each operation. Stop separately launched guests and other disk
+writers before using these commands.
 
 F5 writes a content-named
 `.before-compact-<digest>.raw` backup and stages programs and metadata

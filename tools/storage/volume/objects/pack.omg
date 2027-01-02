@@ -1457,11 +1457,11 @@ public machine cmd_rewrite_extent(
     };
     let condition: bool8 = |bytes|::no_nul(path) && geom_old && geom_new && target_bytes >= old_bytes;
     transition condition {
-        true -> blocks? open_locked(path, offset, old_bytes, target_bytes),
+        true -> blocks? open_image(path, offset, old_bytes, target_bytes),
         _ -> fail_pack("compact/grow: invalid extent geometry or target smaller than source")
     }
 
-    machine open_locked(
+    machine open_image(
         path: @[u8],
         offset: u64,
         old_bytes: u64,
@@ -1482,12 +1482,12 @@ public machine cmd_rewrite_extent(
         };
         let res: |fs|::OpenResult = blocks? |fs|::Filesystem::open_with(path as + |paths|::Path, opts);
         transition res {
-            |fs|::OpenResult::Ok { file } -> blocks? lock_and_run(path, file, offset, old_bytes, target_bytes),
+            |fs|::OpenResult::Ok { file } -> blocks? rewrite_and_close(path, file, offset, old_bytes, target_bytes),
             _ -> fail_pack("compact/grow: could not open image for read/write")
         }
     }
 
-    machine lock_and_run(
+    machine rewrite_and_close(
         path: @[u8],
         file: |fs|::File,
         offset: u64,
@@ -1499,10 +1499,7 @@ public machine cmd_rewrite_extent(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
-        // Omit Filesystem::lock before read_at/write_at until Omega resolves
-        // SYSTEM-WINDOWS-LOCKED-POSITIONED-IO (Windows LockFileEx + ReOpenFile
-        // causes ERROR_LOCK_VIOLATION on positioned I/O).
-        let rc: i32 = blocks? run_under_lock(path, file, offset, old_bytes, target_bytes);
+        let rc: i32 = blocks? rewrite_image(path, file, offset, old_bytes, target_bytes);
         _ = blocks? |fs|::Filesystem::close(file);
         rc
     }
@@ -1629,7 +1626,7 @@ public machine cmd_rewrite_extent(
         }
     }
 
-    machine run_under_lock(
+    machine rewrite_image(
         path: @[u8],
         file: |fs|::File,
         offset: u64,
