@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Profile the startup of a supplied CXE
+
+- Added `cathedral_symbols --profile` with the ordinary x64 interpreter and verified component text. Index symbol ranges once and sample the next instruction before each 257-step slice. Keep the original budget and service restrictions.
+- Signal parked after 141,068 interpreter steps with 549 samples. Repeating that external build produced identical output. A different component failed. Notes, Background and Colors also ran. Notes took 1,511,288 steps with 2,217 of 5,881 samples in the text raster loop and 1,309 in typeface glyph lookup.
+- Native and Psi agreed on three lookup tests. The existing fault address and negative cases still pass, as do layout and ABI checks.
+
 ### Resolve a child instruction pointer against an external build
 
 - Added a Linux Omega tool and guide for matching the child fault IP to the exact retained CXE text, app.bin and local symbol table. Check the full sorted table including rows after the hit. Local debug names remain the developer's input.

@@ -1,0 +1,69 @@
+use {system}/arguments/arguments.omg as args;
+use {system}/console/console.omg;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+
+public machine read_argument_file(
+    index: u64,
+    buffer: @mutable [u8]
+) -> u64
+    blocks?
+    terminates?
+{
+    mutable path: [u8; 4096];
+    let count: u64 = match |args|::ProcessArgumentReader::read_argument(index, @mutable path[..]) {
+        |args|::ArgumentRead::Ok { length } ->
+            match length > 0 && length <= 4096 {
+                true -> blocks? read(@path[0..length], buffer),
+                false -> 0
+            },
+        _ -> 0
+    };
+    count
+
+    machine read(
+        path: @[u8],
+        buffer: @mutable [u8]
+    ) -> u64
+        blocks?
+        terminates?
+    {
+        let capacity: u64 = buffer.length;
+        let size: u64 = match |bytes|::no_nul(path) {
+            true ->
+                match blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, buffer, capacity) {
+                    |fs|::IoResult::Ok { count } -> count,
+                    _ -> 0
+                },
+            false -> 0
+        };
+        size
+    }
+}
+
+public machine decimal(
+    value: u64
+) {
+    mutable digits: [u8; 20];
+    let first: u64 = encode(@mutable digits, value, 19);
+    transition first < 20 {
+        true -> |console|::Console::write(@digits[first..20]),
+        false -> {}
+    }
+
+    machine encode(
+        digits: @mutable [u8; 20],
+        value: u64,
+        position: u64
+    ) -> u64
+        requires position < 20
+        terminates by position
+    {
+        digits[position] = (48 + value % 10) as u8;
+        transition value >= 10 && position > 0 {
+            true -> encode(digits, value / 10, position - 1),
+            false -> (position)
+        }
+    }
+}

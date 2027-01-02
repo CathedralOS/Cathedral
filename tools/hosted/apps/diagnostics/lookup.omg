@@ -8,7 +8,7 @@ public data Hit [copy] {
     offset: u64;
 }
 
-machine same(
+public machine same(
     left: @[u8],
     right: @[u8]
 ) -> bool8 {
@@ -96,25 +96,33 @@ public machine component_offset(
         ip: u64
     ) -> u64 {
         transition image.length >= 4096 && text_length <= image.length - 4096 && component.length <= text_length {
-            true -> validate(@image[4096..(4096 + text_length)], component, ip),
+            true -> relative(@image[4096..(4096 + text_length)], component, ip),
             false -> (INVALID)
         }
     }
 
-    machine validate(
+    machine relative(
         text: @[u8],
         component: @[u8],
         ip: u64
-    ) -> u64
-        requires component.length <= text.length
-    {
-        let start: u64 = text.length - component.length;
-        let valid: bool8 = start % 16 == 0 && ip >= |executable|::BASE && ip - |executable|::BASE >= start && ip - |executable|::BASE < text.length
-            && same(@text[start..text.length], component);
-        transition valid {
-            true -> (ip - |executable|::BASE - start),
+    ) -> u64 {
+        let start: u64 = component_base(text, component);
+        transition ip >= start && ip - start < component.length {
+            true -> (ip - start),
             false -> (INVALID)
         }
+    }
+}
+
+public machine component_base(
+    text: @[u8],
+    component: @[u8]
+) -> u64 {
+    let start: u64 = text.length -| component.length;
+    let valid: bool8 = component.length > 0 && start <= text.length && start % 16 == 0 && same(@text[start..text.length], component);
+    transition valid {
+        true -> (|executable|::BASE +| start),
+        false -> (INVALID)
     }
 }
 
@@ -159,8 +167,18 @@ machine append(
     accepted
 }
 
-// Validate the rest of the map even after a hit. A second, overlapping
-// range or an incomplete final row invalidates the answer.
+public data Range [copy] {
+    start: u64;
+    limit: u64;
+    first: u64;
+    end: u64;
+}
+
+public data Index {
+    entries: [Range; 4096];
+    count: u64;
+}
+
 public machine find(
     table: @[u8],
     offset: u64,
@@ -169,38 +187,97 @@ public machine find(
 ) -> bool8
     terminates?
 {
+    mutable index: Index;
+    let valid: bool8 = build_index(table, size, @mutable index);
+    let position: u64 = locate(@index, offset);
+    let found: bool8 = match valid && position < 4096 {
+        true -> {
+            let entry: Range = index.entries[position];
+            hit.first = entry.first;
+            hit.end = entry.end;
+            hit.offset = offset -| entry.start;
+            true
+        },
+        false -> false
+    };
+    found
+}
+
+public machine locate(
+    index: @Index,
+    offset: u64
+) -> u64
+    terminates?
+{
+    transition index.count <= 4096 {
+        true -> search(index, offset, 0, index.count),
+        false -> (INVALID)
+    }
+
+    machine search(
+        index: @Index,
+        offset: u64,
+        first: u64,
+        end: u64
+    ) -> u64
+        requires first <= 4096 && end <= 4096
+        terminates?
+    {
+        let middle: u64 = (first + end) / 2;
+        transition {
+            first >= end || middle >= 4096 -> (INVALID),
+            offset < index.entries[middle].start -> search(index, offset, first, middle),
+            offset >= index.entries[middle].limit -> search(index, offset, middle + 1, end),
+            _ -> (middle)
+        }
+    }
+}
+
+// Reject overlapping ranges and incomplete final rows even after a hit.
+public machine build_index(
+    table: @[u8],
+    size: u64,
+    index: @mutable Index
+) -> bool8
+    terminates?
+{
     let header: @[u8] = "omega-symbols-v1\nsymbol\tmachine_id\ttext_offset\tbyte_count\tlabel\tdeclaration\n";
-    hit.end = 0;
-    let ready: bool8 = table.length >= header.length && same(@table[0..header.length], header) && offset < size;
+    index.count = 0;
+    let ready: bool8 = table.length >= header.length && same(@table[0..header.length], header);
     transition ready {
-        true -> records(@table[header.length..table.length], header.length, offset, size, 0, hit),
+        true -> records(@table[header.length..table.length], header.length, size, 0, index),
         false -> (false)
     }
 
     machine records(
         bytes: @[u8],
         base: u64,
-        offset: u64,
         size: u64,
         previous_end: u64,
-        hit: @mutable Hit
+        index: @mutable Index
     ) -> bool8
         terminates?
     {
         mutable row: Row;
         let count: u64 = consume(bytes, 0, @mutable row);
         let valid: bool8 = row.column == 5 && row.length > 0 && row.start >= previous_end && row.start <= size && row.size > 0 && row.size <= size - row.start;
-        match valid && row.start <= offset && offset < row.start +| row.size {
+        let position: u64 = index.count;
+        match valid && count < bytes.length && position < 4096 {
             true -> {
-                hit.first = base;
-                hit.end = base +| count;
-                hit.offset = offset - row.start;
+                index.entries[position] = Range {
+                    first: base,
+                    end: base +| count,
+                    start: row.start,
+                    limit: row.start +| row.size
+                };
+                index.count = position + 1;
             },
             false -> {}
         };
         transition {
-            bytes.length == 0 -> (hit.end > 0),
-            valid && count < bytes.length -> records(@bytes[(count + 1)..bytes.length], base +| count +| 1, offset, size, row.start +| row.size, hit),
+            bytes.length == 0 -> (index.count > 0),
+            valid && count < bytes.length && position < 4096 ->
+                records(@bytes[(count + 1)..bytes.length], base +| count +| 1, size, row.start +| row.size, index),
             _ -> (false)
         }
     }

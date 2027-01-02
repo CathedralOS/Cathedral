@@ -1,8 +1,7 @@
 use {system}/arguments/arguments.omg as args;
 use {system}/console/console.omg;
-use {system}/filesystem/filesystem.omg as fs;
-use {system}/filesystem/filesystem_host.omg as paths;
-use {omega}/language/core/collections/byte_observation.omg as bytes;
+use host.omg as files;
+use profile.omg as sampling;
 use {omega}/language/core/process/process_exit.omg as process;
 use lookup.omg;
 
@@ -12,65 +11,23 @@ machine entry()
 {
     mutable address_text: [u8; 17];
     mutable extra: [u8; 1];
-    let ip: u64 = match |args|::ProcessArgumentReader::read_argument(1, @mutable address_text[..]) {
-        |args|::ArgumentRead::Ok { length } ->
-            match length == 16 {
-                true -> |lookup|::address_of(@address_text[0..16]),
-                false -> |lookup|::INVALID
-            },
-        _ -> |lookup|::INVALID
+    let length: u64 = match |args|::ProcessArgumentReader::read_argument(1, @mutable address_text[..]) {
+        |args|::ArgumentRead::Ok { length } -> length,
+        _ -> 0
     };
-    let valid: bool8 = ip != |lookup|::INVALID && |args|::ProcessArgumentReader::read_argument(5, @mutable extra[..]) in |args|::ArgumentRead::End;
-    let resolved: bool8 = match valid {
-        true -> blocks? resolve(ip),
-        false -> false
+    let valid: bool8 = |args|::ProcessArgumentReader::read_argument(5, @mutable extra[..]) in |args|::ArgumentRead::End;
+    let resolved: bool8 = match {
+        valid && length == 9 && |lookup|::same(@address_text[0..9], "--profile") -> blocks? |sampling|::run(),
+        valid && length == 16 -> blocks? resolve(|lookup|::address_of(@address_text[0..16])),
+        _ -> false
     };
     match resolved {
-        false ->
-            |console|::Console::write_line("No verified component match. Usage: cathedral_symbols <16 hex digits> <program.cxe> <app.bin> <omega-symbols.tsv>"),
+        false -> |console|::Console::write_line("Usage: cathedral_symbols <16 hex digits or --profile> <program.cxe> <app.bin> <omega-symbols.tsv>"),
         true -> {}
     };
     transition resolved {
         true -> |process|::ProcessExit::exit_process(0i32),
         false -> |process|::ProcessExit::exit_process(1i32)
-    }
-}
-
-machine read_argument_file(
-    index: u64,
-    buffer: @mutable [u8]
-) -> u64
-    blocks?
-    terminates?
-{
-    mutable path: [u8; 4096];
-    let count: u64 = match |args|::ProcessArgumentReader::read_argument(index, @mutable path[..]) {
-        |args|::ArgumentRead::Ok { length } ->
-            match length > 0 && length <= 4096 {
-                true -> blocks? read(@path[0..length], buffer),
-                false -> 0
-            },
-        _ -> 0
-    };
-    count
-
-    machine read(
-        path: @[u8],
-        buffer: @mutable [u8]
-    ) -> u64
-        blocks?
-        terminates?
-    {
-        let capacity: u64 = buffer.length;
-        let size: u64 = match |bytes|::no_nul(path) {
-            true ->
-                match blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, buffer, capacity) {
-                    |fs|::IoResult::Ok { count } -> count,
-                    _ -> 0
-                },
-            false -> 0
-        };
-        size
     }
 }
 
@@ -82,50 +39,24 @@ machine resolve(
 {
     mutable image: [u8; 2097152];
     mutable component: [u8; 2097152];
-    let length: u64 = blocks? read_argument_file(2, @mutable image[..]);
-    let size: u64 = blocks? read_argument_file(3, @mutable component[..]);
+    let length: u64 = blocks? |files|::read_argument_file(2, @mutable image[..]);
+    let size: u64 = blocks? |files|::read_argument_file(3, @mutable component[..]);
     let offset: u64 = match length < 2097152 && size < 2097152 {
         true -> |lookup|::component_offset(@image[0..length], @component[0..size], ip),
         false -> |lookup|::INVALID
     };
-    let count: u64 = blocks? read_argument_file(4, @mutable image[..]);
+    let count: u64 = blocks? |files|::read_argument_file(4, @mutable image[..]);
     mutable hit: |lookup|::Hit;
     let found: bool8 = count < 2097152 && |lookup|::find(@image[0..count], offset, size, @mutable hit);
     let result_ok: bool8 = match found && hit.first < hit.end && hit.end <= count && hit.end <= 2097152 {
         true -> {
             |console|::Console::write_line(@image[hit.first..hit.end]);
             |console|::Console::write("Byte offset in machine: ");
-            decimal(hit.offset);
+            |files|::decimal(hit.offset);
             |console|::Console::write_line("");
             true
         },
         false -> false
     };
     result_ok
-}
-
-machine decimal(
-    value: u64
-) {
-    mutable digits: [u8; 20];
-    let first: u64 = encode(@mutable digits, value, 19);
-    transition first < 20 {
-        true -> |console|::Console::write(@digits[first..20]),
-        false -> {}
-    }
-
-    machine encode(
-        digits: @mutable [u8; 20],
-        value: u64,
-        position: u64
-    ) -> u64
-        requires position < 20
-        terminates by position
-    {
-        digits[position] = (48 + value % 10) as u8;
-        transition value >= 10 && position > 0 {
-            true -> encode(digits, value / 10, position - 1),
-            false -> (position)
-        }
-    }
 }

@@ -1,0 +1,158 @@
+use {engine}/state.omg as cpu;
+use {engine}/process.omg as runner;
+use {format}/executable.omg;
+use {system}/console/console.omg;
+use host.omg as files;
+use lookup.omg;
+
+data Samples {
+    counts: [u64; 4096];
+    other: u64;
+    total: u64;
+}
+
+// Use one ordinary, isolated interpreter launch. Sampling never renews its
+// budget, posts input, installs a storage peer or responds as a broker.
+public machine run(
+) -> bool8
+    blocks?
+    terminates?
+{
+    mutable task: |runner|::Process;
+    let size: u64 = blocks? load(@mutable task.machine_state);
+    mutable symbols: [u8; 524288];
+    let length: u64 = blocks? |files|::read_argument_file(4, @mutable symbols[..]);
+    mutable index: |lookup|::Index;
+    let ready: bool8 = size > 0 && size <= task.machine_state.text_end -| |cpu|::BASE && length < 524288 && |lookup|::build_index(
+        @symbols[0..length],
+        size,
+        @mutable index
+    );
+    let base: u64 = task.machine_state.text_end -| size;
+    let completed: bool8 = match ready && length < 524288 {
+        true -> measure(@mutable task, @symbols[0..length], @index, base),
+        false -> false
+    };
+    completed
+}
+
+// The CPU's immutable executable mapping holds the admitted text. Compare
+// the component against that exact copy before starting the interpreter.
+machine load(
+    machine_state: @mutable |cpu|::Cpu
+) -> u64
+    blocks?
+    terminates?
+{
+    mutable file: [u8; 2097152];
+    let length: u64 = blocks? |files|::read_argument_file(2, @mutable file[..]);
+    mutable header: |executable|::Header;
+    let loaded: bool8 = length < 2097152 && |executable|::decode(@file[0..length], length, false, @mutable header) && |cpu|::load(
+        machine_state,
+        @file[0..length]
+    );
+    let size: u64 = blocks? |files|::read_argument_file(3, @mutable file[..]);
+    let text: u64 = header.text;
+    let valid: bool8 = loaded && text <= 2097152 && machine_state.text_end == |cpu|::BASE +| text && size < 2097152 && |lookup|::component_base(
+        @machine_state.ram[0..text],
+        @file[0..size]
+    ) != |lookup|::INVALID;
+    transition valid {
+        true -> (size),
+        false -> (0)
+    }
+}
+
+machine measure(
+    task: @mutable |runner|::Process,
+    symbols: @[u8],
+    index: @|lookup|::Index,
+    base: u64
+) -> bool8
+    terminates?
+{
+    mutable samples: Samples;
+    |runner|::start(task, 800, 600);
+    collect(task, index, base, @mutable samples);
+    |console|::Console::write("Interpreter steps ");
+    |files|::decimal(task.machine_state.steps);
+    |console|::Console::write(" samples ");
+    |files|::decimal(samples.total);
+    |console|::Console::write(" outside symbols ");
+    |files|::decimal(samples.other);
+    |console|::Console::write(" frames ");
+    |files|::decimal(task.view.frames);
+    match task.state {
+        |runner|::PARKED -> |console|::Console::write_line(" parked"),
+        |runner|::EXITED -> |console|::Console::write_line(" exited"),
+        |runner|::LIMIT -> |console|::Console::write_line(" instruction limit"),
+        |runner|::FAULT -> |console|::Console::write_line(" execution fault"),
+        _ -> |console|::Console::write_line(" incomplete")
+    };
+    report(symbols, index, @samples, 0);
+    samples.total > samples.other && (task.state == |runner|::PARKED || task.state == |runner|::EXITED)
+}
+
+machine collect(
+    task: @mutable |runner|::Process,
+    index: @|lookup|::Index,
+    base: u64,
+    samples: @mutable Samples
+)
+    terminates?
+{
+    let active: bool8 = task.state == |runner|::ACTIVE && samples.total < 65536;
+    match active {
+        true -> {
+            let pc: u64 = task.machine_state.pc;
+            let position: u64 = match pc >= base {
+                true -> |lookup|::locate(index, pc - base),
+                false -> |lookup|::INVALID
+            };
+            match position < 4096 {
+                true -> {
+                    samples.counts[position] = samples.counts[position] +| 1;
+                },
+                false -> {
+                    samples.other = samples.other +| 1;
+                }
+            };
+            samples.total = samples.total +| 1;
+            |runner|::slice(task, 257);
+        },
+        false -> {}
+    };
+    transition active {
+        true -> collect(task, index, base, samples),
+        false -> {}
+    }
+}
+
+machine report(
+    symbols: @[u8],
+    index: @|lookup|::Index,
+    samples: @Samples,
+    position: u64
+)
+    requires position <= 4096
+    terminates?
+{
+    match position < index.count && position < 4096 && samples.counts[position] > 0 {
+        true -> {
+            let entry: |lookup|::Range = index.entries[position];
+            match entry.first < entry.end && entry.end <= symbols.length {
+                true -> {
+                    |files|::decimal(samples.counts[position]);
+                    |console|::Console::write("\t");
+                    |console|::Console::write_line(@symbols[entry.first..entry.end]);
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+    transition position < index.count && position < 4096 {
+        true -> report(symbols, index, samples, position + 1),
+        false -> {}
+    }
+}
