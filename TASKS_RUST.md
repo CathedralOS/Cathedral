@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Reduce Notes drawing work without changing the bitmap
+
+- Dispatch the existing typeface by ASCII block. Fill a complete aligned row of eight background pixels at once in an empty editor cell. Keep scalar drawing at edges, the caret, text and dialogs.
+- On e2847167, the same 800 × 600 no-storage startup fell from 1,511,288 interpreter steps to 802,696. An isolated comparison of both CXEs matched all three layer positions, dimensions and pixel arrays at startup, after typing A and in the close dialog. The 96-key x64 replay passed, including scratch save and reopen. The Notes host checks include the new empty-cell boundaries.
+
 ### Give local hosted input its channel and focus group
 
 - The original Notes replay sent a key with no channel or group. Both old and optimized CXEs correctly ignored it. Share the desktop's single-seat encoder with the process fixtures. Keep delegated events on the original raw input path.

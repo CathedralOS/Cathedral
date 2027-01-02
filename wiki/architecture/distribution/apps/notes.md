@@ -69,7 +69,13 @@ uncertainty and optional service refusal. Then follow:
   three rows around the caret using the distribution's
   [8 × 16 typeface](../../../../source/distribution/libraries/typography/face.omg). The 240 × 48
   editor and 180 × 64 close dialog each fit the same text object. Text is
-  staged in two bounded chunks. Unchanged decorations stay at the compositor.
+  staged in two bounded chunks. The [image writer](../../../../source/distribution/applications/notes/process/presentation/images.omg)
+  can fill an aligned eight-pixel row of an empty cell at once. Text, the
+  caret, partial rows and dialog choices use the ordinary pixel reader.
+  Unchanged decorations stay at the compositor. Check the [interpreted
+  replay](../../../tools/hosted/x64.md#local-input-in-process-checks) and
+  [startup sample counts](../../../tools/hosted/diagnostics.md#profile-startup)
+  when changing the drawing code.
 - [state.omg](../../../../source/distribution/applications/notes/app/state.omg): app-owned state and typed continuation points.
   [operations.omg](../../../../source/distribution/applications/notes/app/operations.omg) describes requested work, completed replies,
   input, images and document bytes without native packet offsets.
