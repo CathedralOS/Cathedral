@@ -6,12 +6,23 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Independent application and storage verification on 24cce2e8
+
+Start with [a separate workspace](wiki/tools/packaging/programs.md#build-in-a-separate-workspace), [cold-boot tests](wiki/tools/boot/harness.md#verify-an-external-cxe-across-cold-boots) and [named installation](wiki/tools/boot/harness.md#install-a-named-application). Keep the exact release files. Installation assumes a trusted host and offline disk. Retiring an application retains its data.
+
+Final code revision on Linux x86-64 with the Rust-built Omega e2847167 compiler and matching library, QEMU TCG, OVMF and 256 MiB:
+
+- All 26 host checks, source layout (959 edges), x86-64 and AArch64 ABI checks and changed-source formatting passed. Rebuilt the UEFI kernel from 320 source files. Full smoke passed through Ring-3 fault handling and OsEmu verified all 27 markers.
+- The rebuilt desktop passed both boots, including three Notes instances, save/discard/cancel, persistence, guards and offline verification of 2,355 records. The two-stage external Signal release passed two more cold boots as Lighthouse on a populated disk.
+- All five memory budget phases and executable admission passed. Volume flush, reopen and refusal passed. Deletion recovery passed its offline checks across 8,190 pages. Both app update boots passed. Database recovery preserved live siblings and exact revisions before commit and after a lost reply.
+- The Signal update, denial and removal tests, full-volume refusal, Windows CLI under Wine and direct saved launch were exercised at the checkpoints below. The entire desktop mode matrix was not repeated at this revision. Hardware and native macOS and Windows window presentation remain unverified.
+
 ### Include interpreted build dependencies in cache keys and layout checks
 
 - [Two-stage builds](wiki/tools/packaging/programs.md#build-identity-and-release-files) follow one literal sibling entry. The scanner rejects computed, nested, malformed and escaping declarations. Layout checks both sets of edges. The packager's input record now includes the QEMU runner's window-session and typography dependencies.
 - Tested missing, renamed, nested and out-of-tree entries, a userspace-to-kernel import and a new valid edge (959 to 960) in an isolated tree. A QEMU runner edit in the window session library forced a rebuild between two pairs of successful cache hits.
 - A separate Signal project's second manifest supplied all local dependencies. An edit there forced recompilation and reproduced the CXE after a comment change. Removing the entry failed packaging without replacing the image. Restored the manifest, installed the release and verified 2,501 records. The two cold guest runs on the same disk restored and changed state with intact guards and matching template and user revision 2.
-- Passed formatting, both scanner self-tests, 959 edges on the real tree, ABI and all 26 host checks. The new packager invalidated prior build records. A fresh kernel and standard desktop run are in progress.
+- Passed formatting, both scanner self-tests, 959 edges on the real tree, ABI and all 26 host checks. The new packager invalidated prior build records. The fresh kernel and desktop runs passed as recorded above.
 
 ### Keep the saved guest locked during F5 on Linux and macOS
 
@@ -24,7 +35,7 @@ verification entries link retired evidence to its last available Git revision.
 
 - Moved host locking into [file-locks](tools/hosted/file-locks/locks.omg). The desktop session lock spans harness operations. Volume writers and the harness's direct saved QEMU child use an adjacent writer lock. Retired the fixture lock stub. Separate files avoid Windows positioned I/O conflicts. Manually launched guests and alternate paths still require exclusive access.
 - On Linux held the writer lock and checked all 13 write commands including patch-lab, plus an argument file invocation. Each refused and SHA-256 stayed unchanged. Named retirement refused both locks independently then succeeded and verified 2,651 records after release. On Linux and Windows x64 under Wine, self-tests and full compaction passed with 2,648 records, identical hierarchy listings and intact guards.
-- Format, 959 package edges, ABI, all 26 hosted tools, full QEMU smoke, OsEmu 27/27 and all three desktop-signal-remove boots passed. Desktop capacity and standard desktop reruns continue. The Unix F5 command currently starts an external guest after staging.
+- Format, 959 package edges, ABI, all 26 hosted tools, full QEMU smoke, OsEmu 27/27 and all three desktop-signal-remove boots passed. Desktop capacity and standard desktop reruns subsequently passed. The following F5 change replaced the external guest launch.
 
 ### Inspect current template and private application revisions
 
@@ -40,7 +51,7 @@ verification entries link retired evidence to its last available Git revision.
 
 - The user builder captures Omega's native publication line and accepts one shared library directly in the requested output directory. Removed directory enumeration authority and fallback selection of old outputs. Changes to the compiler's message format will require coordination.
 - Tested renamed shared libraries in a project with spaces, multiple stale libraries and a stale launcher. A missing runtime and a successful build without native output both failed packaging without replacing the previous CXE. Rebuilding the renamed product reproduced the new image. On a saved QEMU disk both releases launched as Lighthouse, loaded and saved across the update with unchanged guards and stock receipt.
-- Builder self-tests and host checks for macOS ARM64, Windows x64 and Linux ARM64 passed. Linux x86-64 layout, ABI, 26 hosted checks, full smoke and OsEmu 27/27 passed. The standard desktop run is in progress.
+- Builder self-tests and host checks for macOS ARM64, Windows x64 and Linux ARM64 passed. Linux x86-64 layout, ABI, 26 hosted checks, full smoke and OsEmu 27/27 passed. The subsequent standard desktop run passed.
 
 ### Match the compiler's named host products
 
