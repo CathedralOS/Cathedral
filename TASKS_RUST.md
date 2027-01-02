@@ -6,6 +6,23 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Shared PCI discovery and funded EDU regression
+
+EDU and AC'97 use one read-only root bus scan. Both require a unique
+identity. Audio now binds the selected function, validates type and disjoint
+aligned 16-bit I/O ranges, and initializes its descriptor frame. No bridge
+walk or live hotplug. The QEMU audio-test puts the controller on function 3
+behind the tablet on function 0. Seven processes passed and the WAV had
+6,434 nonzero frames. EDU initially passed mapping but driver spawn failed
+with NO_MEMORY. Its 265 load pages, 256 stack pages and page tables exceed
+560 frames. Raised both fixture launches to 624 (208 private plus the
+existing allowance). QEMU edu-window-test then passed denied and granted
+launches, GSI 16 and shared IPC. See [harness](wiki/tools/boot/harness.md).
+
+The pre-PCI kernel also passed smoke, OsEmu full serial checks and both
+ordinary desktop boots with guards and 2,359 verified records. Follow-up
+underway for AC'97 timeout and duplicate reference release on detach.
+
 ### Serialize concurrent builds that share component output
 
 - The [user builder](wiki/tools/packaging/programs.md#build-identity-and-release-files) holds the shared file lock across dependency receipts, native component generation, extraction and final link. This closes a race observed when overlapping builds attempted to publish Notes.

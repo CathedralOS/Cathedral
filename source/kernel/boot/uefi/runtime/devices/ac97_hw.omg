@@ -8,6 +8,8 @@
 use execution/address_space.omg as aspace;
 use devices/hw_io.omg as hw;
 use devices/pci/pci_config.omg as config;
+use devices/pci/root_bus.omg;
+use {arch}/board/pci/pci.omg;
 use {core_session}/session.omg as sess;
 use {core_user_tasks}/memory/regions.omg;
 use {core_user_tasks}/memory/page_objects.omg;
@@ -137,60 +139,40 @@ public machine ac97_probe(
     requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
     reaches |assembly|::PortIo
 {
-    scan_dev(drv, pool, bitmap, pool_base, 0u8)
-
-    machine scan_dev(
-        drv: @mutable Ac97Driver,
-        pool: @mutable [u8],
-        bitmap: @mutable [u64; 256],
-        pool_base: u64,
-        dev: u8
-    ) -> bool8
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev <= 32u8
-        reaches |assembly|::PortIo
-        terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
-    {
-        transition dev < 32u8 {
-            true -> check_dev(drv, pool, bitmap, pool_base, dev),
-            _ -> (false)
-        }
-    }
-
-    machine check_dev(
-        drv: @mutable Ac97Driver,
-        pool: @mutable [u8],
-        bitmap: @mutable [u64; 256],
-        pool_base: u64,
-        dev: u8
-    ) -> bool8
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
-        reaches |assembly|::PortIo
-        terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
-    {
-        let vendor: u16 = |config|::read16(0u8, dev, 0u8, 0x00u8);
-        let device: u16 = |config|::read16(0u8, dev, 0u8, 0x02u8);
-        transition vendor == AC97_VENDOR_INTEL && device == AC97_DEVICE_82801AA {
-            true -> bind_dev(drv, pool, bitmap, pool_base, dev),
-            _ -> scan_dev(drv, pool, bitmap, pool_base, dev + 1u8)
-        }
-    }
+    let endpoint: |root_bus|::Location = |root_bus|::unique(AC97_VENDOR_INTEL, AC97_DEVICE_82801AA);
+    let bound: bool8 = match endpoint {
+        |root_bus|::Location::One { device, function } -> {
+            match device < 32 && function < 8 {
+                true -> bind_dev(drv, pool, bitmap, pool_base, device, function),
+                false -> false
+            }
+        },
+        _ -> false
+    };
+    bound
 
     machine bind_dev(
         drv: @mutable Ac97Driver,
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
         pool_base: u64,
-        dev: u8
+        dev: u8,
+        function: u8
     ) -> bool8
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8 && function < 8u8
         reaches |assembly|::PortIo
     {
-        let bar0: u32 = |config|::read32(0u8, dev, 0u8, 0x10u8);
-        let bar1: u32 = |config|::read32(0u8, dev, 0u8, 0x14u8);
+        let header: u8 = |config|::read8(0, dev, function, |pci|::REG_HEADER_TYPE + 2);
+        let bar0: u32 = |config|::read32(0u8, dev, function, 0x10u8);
+        let bar1: u32 = |config|::read32(0u8, dev, function, 0x14u8);
         let nambar: u16 = (bar0 & 0x0000FFFCu32) as u16;
         let nabmbar: u16 = (bar1 & 0x0000FFFCu32) as u16;
-        let outcome: bool8 = match (bar0 & 1u32) != 0u32 && (bar1 & 1u32) != 0u32 && nambar != 0u16 && nabmbar != 0u16 {
-            true -> alloc_bdl(drv, pool, bitmap, pool_base, dev, nambar, nabmbar),
+        // Require disjoint, naturally aligned x86 I/O apertures. Never
+        // truncate a 32-bit address into another device's port range.
+        let mixer: bool8 = (bar0 & 0xffff00ffu32) == 1 && nambar != 0;
+        let bus_master: bool8 = (bar1 & 0xffff003fu32) == 1 && nabmbar != 0;
+        let outcome: bool8 = match (header & 0x7f) == 0 && mixer && bus_master && (nabmbar & 0xff00) != nambar {
+            true -> alloc_bdl(drv, pool, bitmap, pool_base, dev, function, nambar, nabmbar),
             _ -> (false)
         };
         outcome
@@ -202,15 +184,16 @@ public machine ac97_probe(
         bitmap: @mutable [u64; 256],
         pool_base: u64,
         dev: u8,
+        function: u8,
         nambar: u16,
         nabmbar: u16
     ) -> bool8
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8 && function < 8u8
         reaches |assembly|::PortIo
     {
         let frame: u64 = |aspace|::alloc_frame(pool, bitmap);
         transition frame < |aspace|::RAM_POOL_FRAMES {
-            true -> check_phys(drv, pool, bitmap, pool_base, dev, nambar, nabmbar, frame),
+            true -> check_phys(drv, pool, bitmap, pool_base, dev, function, nambar, nabmbar, frame),
             _ -> (false)
         }
     }
@@ -221,16 +204,21 @@ public machine ac97_probe(
         bitmap: @mutable [u64; 256],
         pool_base: u64,
         dev: u8,
+        function: u8,
         nambar: u16,
         nabmbar: u16,
         frame: u64
     ) -> bool8
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8 && frame < |aspace|::RAM_POOL_FRAMES
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && dev < 32u8
+            && function < 8u8
+            && frame < |aspace|::RAM_POOL_FRAMES
         reaches |assembly|::PortIo
     {
         let phys: u64 = |aspace|::frame_phys(pool_base, frame);
         transition phys <= 0xFFFFF000u64 {
-            true -> finish_bind(drv, pool, dev, nambar, nabmbar, frame),
+            true -> finish_bind(drv, pool, dev, function, nambar, nabmbar, frame),
             _ -> release_bdl(bitmap, frame)
         }
     }
@@ -250,22 +238,23 @@ public machine ac97_probe(
         drv: @mutable Ac97Driver,
         pool: @mutable [u8],
         dev: u8,
+        function: u8,
         nambar: u16,
         nabmbar: u16,
         frame: u64
     ) -> bool8
-        requires pool.length == |aspace|::RAM_POOL_BYTES && dev < 32u8 && frame < |aspace|::RAM_POOL_FRAMES
+        requires pool.length == |aspace|::RAM_POOL_BYTES && dev < 32u8 && function < 8u8 && frame < |aspace|::RAM_POOL_FRAMES
         reaches |assembly|::PortIo
     {
-        // Enable PCI I/O Space (bit 0) + Bus Master (bit 2).
-        let cmd: u16 = |config|::read16(0u8, dev, 0u8, 0x04u8);
-        |config|::write16(0u8, dev, 0u8, 0x04u8, cmd | 0x0005u16);
         |aspace|::zero_frame(pool, frame);
+        // Enable PCI I/O Space (bit 0) + Bus Master (bit 2).
+        let cmd: u16 = |config|::read16(0u8, dev, function, 0x04u8);
+        |config|::write16(0u8, dev, function, 0x04u8, cmd | |pci|::CMD_IO_SPACE | |pci|::CMD_BUS_MASTER);
         drv.present = true;
         drv.codec_ready = false;
         drv.pci_bus = 0u8;
         drv.pci_dev = dev;
-        drv.pci_func = 0u8;
+        drv.pci_func = function;
         drv.nambar = nambar;
         drv.nabmbar = nabmbar;
         drv.bdl_frame = frame;

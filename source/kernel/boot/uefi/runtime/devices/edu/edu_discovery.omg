@@ -1,6 +1,8 @@
 // Discover the single EDU endpoint on the dedicated q35 root bus. Read all
 // identities before changing any configuration. No BAR is sized on ambiguity.
 use devices/pci/pci_config.omg as config;
+use devices/pci/root_bus.omg as enumeration;
+use {facts}/pc/qemu_edu.omg as identity;
 use devices/edu/edu_pci.omg;
 use devices/pci/pci_interrupt_mode.omg;
 use {arch}/board/pci/edu.omg;
@@ -24,12 +26,6 @@ public data InterruptSource [copy] {
     case Ambiguous;
     case Unavailable;
     case Found(device: u8, function: u8, pin: u8);
-}
-
-data Location [copy] {
-    case None;
-    case One(device: u8, function: u8);
-    case Many;
 }
 
 public machine root_bus(
@@ -73,80 +69,15 @@ machine selected_endpoint(
 ) -> InterruptSource
     reaches |assembly|::PortIo
 {
-    let match_result: Location = devices(0, Location::None);
+    let match_result: |enumeration|::Location = |enumeration|::unique(|identity|::VENDOR_ID, |identity|::DEVICE_ID);
     let outcome: InterruptSource = match match_result {
-        Location::None -> InterruptSource::Absent,
-        Location::Many -> InterruptSource::Ambiguous,
-        Location::One { device, function } ->
+        |enumeration|::Location::None -> InterruptSource::Absent,
+        |enumeration|::Location::Many -> InterruptSource::Ambiguous,
+        |enumeration|::Location::One { device, function } ->
             match device < 32 && function < 8 {
                 true -> read_pin(device, function),
                 false -> InterruptSource::Unavailable
             }
-    };
-    outcome
-}
-
-machine devices(
-    device: u8,
-    found: Location
-) -> Location
-    requires device <= 32
-    terminates by 32u8 - device
-    reaches |assembly|::PortIo
-{
-    let outcome: Location = match device < 32 && !(found in Location::Many) {
-        true -> {
-            let id: u32 = |config|::read32(0, device, 0, |pci|::REG_VENDOR_DEVICE);
-            match |pci|::vendor_id(id) == |pci|::VENDOR_NONE {
-                true -> devices(device + 1, found),
-                false -> {
-                    let first: Location = remember(found, id, device, 0);
-                    let header: u32 = |config|::read32(0, device, 0, |pci|::REG_HEADER_TYPE);
-                    let next: Location = match |pci|::is_multifunction(header) {
-                        true -> functions(device, 1, first),
-                        false -> first
-                    };
-                    devices(device + 1, next)
-                }
-            }
-        },
-        false -> found
-    };
-    outcome
-}
-
-machine functions(
-    device: u8,
-    function: u8,
-    found: Location
-) -> Location
-    requires device < 32 && function <= 8
-    terminates by 8u8 - function
-    reaches |assembly|::PortIo
-{
-    let outcome: Location = match function < 8 && !(found in Location::Many) {
-        true -> {
-            let id: u32 = |config|::read32(0, device, function, |pci|::REG_VENDOR_DEVICE);
-            functions(device, function + 1, remember(found, id, device, function))
-        },
-        false -> found
-    };
-    outcome
-}
-
-machine remember(
-    found: Location,
-    id: u32,
-    device: u8,
-    function: u8
-) -> Location {
-    let outcome: Location = match |edu|::is_edu(id) {
-        true ->
-            match found {
-                Location::None -> Location::One { device: device, function: function },
-                _ -> Location::Many
-            },
-        false -> found
     };
     outcome
 }

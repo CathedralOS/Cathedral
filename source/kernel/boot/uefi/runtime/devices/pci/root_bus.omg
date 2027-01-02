@@ -1,0 +1,93 @@
+// Read identities on bus zero under the platform's configuration selector.
+// No configuration writes, BAR sizing, bus mastering or interrupt changes.
+// Single-instance consumers refuse ambiguous identities before binding.
+use devices/pci/pci_config.omg as config;
+use {arch}/board/pci/pci.omg;
+use {omega}/language/core/hardware/assembly.omg;
+
+public data Location [copy] {
+    case None;
+    case One(device: u8, function: u8);
+    case Many;
+}
+
+public machine unique(
+    vendor: u16,
+    product: u16
+) -> Location
+    reaches |assembly|::PortIo
+{
+    let identity: u32 = (vendor as u32) | ((product as u32) << 16u32);
+    transition vendor != |pci|::VENDOR_NONE {
+        true -> devices(identity, 0, Location::None),
+        false -> (Location::None)
+    }
+}
+
+machine devices(
+    identity: u32,
+    device: u8,
+    found: Location
+) -> Location
+    requires device <= 32
+    terminates by 32u8 - device
+    reaches |assembly|::PortIo
+{
+    let outcome: Location = match device < 32 && !(found in Location::Many) {
+        true -> {
+            let id: u32 = |config|::read32(0, device, 0, |pci|::REG_VENDOR_DEVICE);
+            match |pci|::vendor_id(id) == |pci|::VENDOR_NONE {
+                true -> devices(identity, device + 1, found),
+                false -> {
+                    let first: Location = remember(identity, found, id, device, 0);
+                    let header: u32 = |config|::read32(0, device, 0, |pci|::REG_HEADER_TYPE);
+                    let next: Location = match |pci|::is_multifunction(header) {
+                        true -> functions(identity, device, 1, first),
+                        false -> first
+                    };
+                    devices(identity, device + 1, next)
+                }
+            }
+        },
+        false -> found
+    };
+    outcome
+}
+
+machine functions(
+    identity: u32,
+    device: u8,
+    function: u8,
+    found: Location
+) -> Location
+    requires device < 32 && function <= 8
+    terminates by 8u8 - function
+    reaches |assembly|::PortIo
+{
+    let outcome: Location = match function < 8 && !(found in Location::Many) {
+        true -> {
+            let id: u32 = |config|::read32(0, device, function, |pci|::REG_VENDOR_DEVICE);
+            functions(identity, device, function + 1, remember(identity, found, id, device, function))
+        },
+        false -> found
+    };
+    outcome
+}
+
+machine remember(
+    identity: u32,
+    found: Location,
+    id: u32,
+    device: u8,
+    function: u8
+) -> Location {
+    let outcome: Location = match id == identity {
+        true ->
+            match found {
+                Location::None -> Location::One { device: device, function: function },
+                _ -> Location::Many
+            },
+        false -> found
+    };
+    outcome
+}

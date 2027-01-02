@@ -55,7 +55,12 @@ from a task. [Core policy](../../../source/kernel/core/session/memory_devices.om
 checks task rights. [Hardware I/O](../../../source/kernel/boot/uefi/runtime/devices/hw_io.omg) performs the machine operations.
 
 - [PCI configuration](../../../source/kernel/boot/uefi/runtime/devices/pci/pci_config.omg) and [interrupt mode](../../../source/kernel/boot/uefi/runtime/devices/pci/pci_interrupt_mode.omg)
-  support [EDU discovery](../../../source/kernel/boot/uefi/runtime/devices/edu/edu_discovery.omg) and device setup.
+  support device setup. [Root bus discovery](../../../source/kernel/boot/uefi/runtime/devices/pci/root_bus.omg)
+  reads bus zero for [EDU](../../../source/kernel/boot/uefi/runtime/devices/edu/edu_discovery.omg) and AC'97.
+  It probes all seven additional functions when function zero advertises multifunction.
+  These single-instance drivers require a unique vendor and product match. The driver
+  validates its own BARs before enabling the selected function. Bridge traversal and
+  hotplug are outside this boot scan.
 - [VirtIO input](../../../source/kernel/boot/uefi/runtime/devices/virtio_input.omg), [queue pairs](../../../source/kernel/boot/uefi/runtime/devices/queue_pair.omg) and
   [AC'97](../../../source/kernel/boot/uefi/runtime/devices/ac97_hw.omg) own device-specific state.
 - [Firmware snapshot](../../../source/kernel/boot/uefi/runtime/devices/firmware_snapshot.omg) exposes copied table data.
