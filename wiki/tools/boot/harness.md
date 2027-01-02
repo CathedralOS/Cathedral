@@ -328,7 +328,9 @@ The older version must understand that data.
   "$release" "$previous" "$OMEGA_LIBRARY_ROOT"
 ```
 
-Refresh `previous` from each successful result. To remove the shared app, run
+Refresh `previous` from each successful result. If the saved record is
+missing or stale, [inspect the offline template](../storage/volume.md#check-the-current-application-manifest)
+and confirm which release is installed before replacing it. To remove the shared app, run
 
 ```sh
 "$h" --install-app "$PWD" "$OMEGA_BIN" linux_x86_64 "$disk" Lighthouse \

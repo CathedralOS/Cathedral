@@ -1,0 +1,261 @@
+// Read-only hierarchy inspection for offline disks. Validate the committed
+// records before reporting template and user application selections.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/filesystem/filesystem.omg as fs;
+use {eng}/page.omg as eng_page;
+use {db_fmt}/records.omg;
+use {storage_c}/metadata.omg;
+use io.omg;
+use disk/volume.omg as hvol;
+use disk/engine.omg as heng;
+use installer/store.omg as hst;
+
+public machine inspect(
+    image_path: @[u8],
+    offset: u64,
+    bytes: u64
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+    transition oa {
+        |fs|::OpenResult::Ok { file } -> blocks? read_and_close(file, offset, bytes),
+        _ -> fail("inspect-hierarchy: cannot open image")
+    }
+
+    machine fail(
+        msg: @[u8]
+    ) -> bool8
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+
+    machine read_and_close(
+        f: |fs|::File,
+        offset: u64,
+        bytes: u64
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery
+    {
+        let ok: bool8 = blocks? open_volume(f, offset, bytes);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+
+    machine open_volume(
+        f: |fs|::File,
+        offset: u64,
+        bytes: u64
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery
+    {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(f, offset, bytes, @mutable vol);
+        let ok: bool8 = match vo {
+            |hvol|::VolumeOpenOutcome::Ready -> true,
+            _ -> false
+        };
+        transition ok {
+            true -> blocks? open_engine(@mutable vol),
+            _ -> fail("inspect-hierarchy: invalid volume")
+        }
+    }
+
+    machine open_engine(
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let ok: bool8 = match eo {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        let verified: bool8 = ok && blocks? |hst|::engine_validate_all(@eng, vol) && blocks? read_quota(@eng, vol);
+        transition {
+            !ok -> fail("inspect-hierarchy: cannot open CoW engine"),
+            verified -> true,
+            _ -> fail("inspect-hierarchy: damaged records or unreadable hierarchy")
+        }
+    }
+
+    machine read_quota(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let qk: [u8; 2] = |records|::quota_key(0u8);
+        let qr: |hst|::OptU64 = blocks? |hst|::store_read_word(eng, vol, @qk[..]);
+        transition qr {
+            |hst|::OptU64::Some { value as charged } -> blocks? report_objects(eng, vol, charged),
+            _ -> false
+        }
+    }
+
+    machine report_objects(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        charged: u64
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        |io|::out_str("QUOTA root=0 charged=");
+        |io|::out_u64(charged);
+        |io|::out_str(" limit=");
+        |io|::out_u64(|records|::ROOT_QUOTA);
+        |io|::out_nl();
+        let first: [u8; 10] = |records|::head_key(0, 0);
+        mutable cursor: |eng_page|::KeyBuf = |hst|::keybuf_from(@first[..]);
+        mutable found: |eng_page|::KeyBuf;
+        blocks? scan(eng, vol, @mutable cursor, @mutable found)
+    }
+}
+
+machine scan(
+    engine: @|heng|::Engine,
+    volume: @mutable |hvol|::HostVolume,
+    cursor: @mutable |eng_page|::KeyBuf,
+    found: @mutable |eng_page|::KeyBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    let next: |heng|::GetOutcome = blocks? |hst|::engine_next_gte_keybuf(engine, volume, cursor, found);
+    transition next {
+        |heng|::GetOutcome::NotFound -> true,
+        |heng|::GetOutcome::Found { len } -> blocks? visit(engine, volume, cursor, found, len),
+        _ -> false
+    }
+
+    machine visit(
+        engine: @|heng|::Engine,
+        volume: @mutable |hvol|::HostVolume,
+        cursor: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        length: u64
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let prefix: [u8; 10] = |records|::head_key(0, 0);
+        let in_range: bool8 = found.len >= 2 && found.bytes[0] == prefix[0] && found.bytes[1] == prefix[1];
+        let valid: bool8 = in_range && found.len == 10 && length == 56 && blocks? report_head(engine, volume, |io|::get_u64_be(@found.bytes[..], 2));
+        let advance: bool8 = match |hst|::next_key_after(found) {
+            |hst|::NextKeyOutcome::Ok { key } -> {
+                $cursor = key;
+                true
+            },
+            _ -> false
+        };
+        transition {
+            !in_range -> true,
+            valid && advance -> blocks? scan(engine, volume, cursor, found),
+            _ -> false
+        }
+    }
+}
+
+machine report_head(
+    engine: @|heng|::Engine,
+    volume: @mutable |hvol|::HostVolume,
+    id: u64
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    let decoded: |records|::HeadOutcome = blocks? |hst|::store_read_head(engine, volume, 0, id);
+    transition decoded {
+        |records|::HeadOutcome::Valid { head } -> blocks? read_edge(engine, volume, id, @head),
+        _ -> false
+    }
+
+    machine read_edge(
+        engine: @|heng|::Engine,
+        volume: @mutable |hvol|::HostVolume,
+        id: u64,
+        head: @|records|::Head
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let edge: [u8; 18] = |records|::edge_key(0, head.parent, id);
+        mutable buffer: [u8; 64];
+        let result: bool8 = match blocks? |heng|::engine_get(engine, volume, @edge[..], @mutable buffer[..]) {
+            // Ordinary child objects start with an empty parent edge.
+            |heng|::GetOutcome::Found { len } ->
+                match len {
+                    0 -> {
+                        print_head(id, head);
+                        |io|::out_line(" name=None");
+                        true
+                    },
+                    64 -> report_metadata(id, head, @buffer),
+                    _ -> false
+                },
+            _ -> false
+        };
+        result
+    }
+
+    machine report_metadata(
+        id: u64,
+        head: @|records|::Head,
+        buffer: @[u8; 64]
+    ) -> bool8
+        reaches |proc_auth|::StandardOutput
+    {
+        let valid: bool8 = match |metadata|::decode(@buffer[..]) {
+            |metadata|::MetadataOutcome::Valid { value } -> {
+                print_head(id, head);
+                |io|::out_str(" name=Some(\"");
+                |io|::out_str(@value.name[0..|metadata|::text_len(@value.name)]);
+                |io|::out_str("\") type=");
+                |io|::out_line(@value.media_type[0..|metadata|::text_len(@value.media_type)]);
+                true
+            },
+            _ -> false
+        };
+        valid
+    }
+
+    machine print_head(
+        id: u64,
+        head: @|records|::Head
+    )
+        reaches |proc_auth|::StandardOutput
+    {
+        |io|::out_str("OBJECT ");
+        |io|::out_u64(id);
+        |io|::out_str(" parent=");
+        |io|::out_u64(head.parent);
+        |io|::out_str(" manifest=");
+        |io|::out_hex(@head.manifest[..]);
+        |io|::out_str(" revision=");
+        |io|::out_u64(head.revision);
+        |io|::out_str(" bytes=");
+        |io|::out_u64(head.len);
+    }
+}

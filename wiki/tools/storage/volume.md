@@ -95,6 +95,29 @@ for replacement rules. `REALM_PROGRAM` lists candidates. `STOCK_SELECTED`
 identifies the template digest to pass on the next successful update.
 Use it only after a verified install. Diagnostics list private overrides.
 
+### Check the current application manifest
+
+With the guest stopped and exclusive access to the desktop disk, run
+
+```sh
+build/host/volume-cli/cathedral_volume_cli inspect-hierarchy "$disk" 4096 33554432
+```
+
+The [inspector](../../../tools/storage/installer/inspection.omg) opens the
+disk read-only, walks the committed records and checks their count before
+listing the root quota and object heads. Use only a successful result.
+If a read fails, discard any partial output and check the offline disk
+against a known backup.
+
+For a top-level app, find the exact name under `parent=3` (Template).
+The same name under a user root can refer to a private copy. Check the
+manifest against your release records. `application/x-executable` identifies
+a program and `application/x-app-state` labels a retirement marker.
+The revision can increase even when a rollback restores a previous
+manifest. Inspection does not authenticate releases or verify guest admission.
+
+### Update an independent app
+
 For a single independent app use
 [`--install-app`](../boot/harness.md#install-a-named-application). Its
 `@app=<path>` installer directive checks the exact template selection.

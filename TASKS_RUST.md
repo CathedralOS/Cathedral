@@ -6,6 +6,10 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Inspect current template and private application revisions
+
+[Hierarchy inspection](wiki/tools/storage/volume.md#check-the-current-application-manifest) now checks all committed records before listing heads, distinguishes empty legacy edges from failed reads and reports revision, length and media type. Volume CLI self-tests and formatting passed. On an offline QEMU disk 181 objects retained their previous IDs, parents, manifests and names. Verified template and user entries across retirement and restoration at revisions 5, 6 and 7 with unchanged guards. A one-byte fault in a copy previously returned success after only 85 objects. It now fails before listing any. SHA-256 checks confirmed inspection left the images unchanged.
+
 ### Create a standalone application workspace
 
 - [Create and build Signal](wiki/tools/packaging/programs.md#build-in-a-separate-workspace) with the harness. The new-app command copies an explicit source inventory into a new directory. Local dependencies stay with the application.
