@@ -30,6 +30,7 @@ public machine run_signal(
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
 {
     let upgraded: bool8 = |qmp|::bytes_eq(phase, "upgrade");
+    let denied: bool8 = |qmp|::bytes_eq(phase, "denied");
     let reverted: bool8 = |qmp|::bytes_eq(phase, "rollback");
     let expected_on: bool8 = reboot && !reverted;
     mutable icon: |ppm|::QueryList;
@@ -71,6 +72,7 @@ public machine run_signal(
         allowed_panic,
         expected_on,
         upgraded,
+        denied,
         0,
         sbuf
     );
@@ -87,6 +89,7 @@ public machine run_signal(
         allowed_panic,
         !expected_on,
         upgraded,
+        denied,
         before_edit,
         sbuf
     );
@@ -111,11 +114,24 @@ public machine run_signal(
         "Signal closed and reclaimed",
         sbuf
     );
-    match done {
-        true -> |console|::Console::write_line("PASS: Signal launched from the catalogue, restored, changed and closed"),
-        false -> {}
+    let end: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+    let no_write: bool8 = before_edit > 0 && end > before_edit && end < |qmp|::SERIAL_CAP && |qmp|::count_substr(
+        @sbuf.bytes[before_edit..end],
+        "Cathedral objects heap: committed "
+    ) == 0;
+    let ok: bool8 = match {
+        !done -> false,
+        denied && !no_write -> |ses|::fail_msg("Signal storage refusal did not leave a clean serial interval"),
+        denied -> {
+            |console|::Console::write_line("PASS: Signal received UNAVAILABLE, blocked the edit and closed without a commit");
+            true
+        },
+        _ -> {
+            |console|::Console::write_line("PASS: Signal launched from the catalogue, restored, changed and closed");
+            true
+        }
     };
-    done
+    ok
 }
 
 machine panel(
@@ -130,6 +146,7 @@ machine panel(
     allowed_panic: @[u8],
     on: bool8,
     upgraded: bool8,
+    denied: bool8,
     edit_offset: u64,
     sbuf: @mutable |qmp|::SerialBuf
 ) -> bool8
@@ -141,24 +158,35 @@ machine panel(
     |ppm|::q_init(@mutable expected);
     let left: u64 = 320;
     let right: u64 = 704;
-    let background_x: u64 = match on {
-        true -> left,
-        false -> right
+    let pattern: bool8 = match {
+        denied ->
+            |ppm|::q_add_px(@mutable expected, left, 320, 24, 38, 55) && |ppm|::q_add_px(@mutable expected, right, 320, 24, 38, 55) && match edit_offset == 0 {
+                true -> |ppm|::q_add_px(@mutable expected, 512, 320, 255, 187, 68),
+                false -> |ppm|::q_add_px(@mutable expected, 512, 320, 255, 119, 51)
+            },
+        _ -> {
+            let background_x: u64 = match on {
+                true -> left,
+                false -> right
+            };
+            let background: bool8 = match upgraded {
+                true -> |ppm|::q_add_px(@mutable expected, background_x, 320, 54, 37, 68),
+                false -> |ppm|::q_add_px(@mutable expected, background_x, 320, 24, 38, 55)
+            };
+            background && match on {
+                true -> |ppm|::q_add_px(@mutable expected, right, 320, 65, 216, 172),
+                false -> |ppm|::q_add_px(@mutable expected, left, 320, 250, 105, 120)
+            }
+        }
     };
-    let background: bool8 = match upgraded {
-        true -> |ppm|::q_add_px(@mutable expected, background_x, 320, 54, 37, 68),
-        false -> |ppm|::q_add_px(@mutable expected, background_x, 320, 24, 38, 55)
-    };
-    let pattern: bool8 = background && match on {
-        true -> |ppm|::q_add_px(@mutable expected, right, 320, 65, 216, 172),
-        false -> |ppm|::q_add_px(@mutable expected, left, 320, 250, 105, 120)
-    };
-    let evidence: u8 = match edit_offset == 0 {
+    let evidence: u8 = match denied || edit_offset == 0 {
         true -> |ses|::SER_NONE,
         false -> |ses|::SER_CONTAINS
     };
     mutable capture: |qmp|::SmallBuf;
     let screenshot: @[u8] = match {
+        denied && edit_offset == 0 -> "signal-denied.png",
+        denied -> "signal-blocked.png",
         upgraded && on -> "signal-update-on.png",
         upgraded -> "signal-update-off.png",
         on -> "signal-on.png",

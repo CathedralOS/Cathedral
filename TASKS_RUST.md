@@ -6,6 +6,19 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### External executable without storage authority
+
+The [Signal permission test](wiki/tools/boot/harness.md#check-the-storage-permission-boundary)
+builds the same source with and without the storage import. The receipts
+had identical app.bin and component.S hashes. Linux QEMU on Rust-built Omega
+e2847167 passed all three guarded desktop-signal-denied boots. The restricted
+release received UNAVAILABLE, showed the blocked edit and emitted no commit.
+The reinstated authorized release recovered On and could save Off. The same
+Signal source passed desktop-signal-update with its alternate panel color.
+Full smoke, OsEmu 27/27, ABI and 959 package edges passed. This tests one
+scoped service refusal and does not claim isolation from every possible
+malformed program.
+
 ### Remove the retired Cargo graph from the layout checker
 
 The source-layout tool now reads the distribution profile once and checks

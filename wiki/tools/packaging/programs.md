@@ -45,7 +45,10 @@ trust on the host. Guest service imports are checked separately at launch.
 persistent switch. It reuses the Colors state machine and transport as
 source dependencies. Its own [view](../../../tools/packaging/examples/signal/signal.omg)
 moves a marker between the left and right sides and uses amber for a
-storage error. Press Enter to change the saved position. It needs the
+storage error. If the broker refuses storage with `UNAVAILABLE`, Signal
+keeps interaction, shows a centered amber marker and blocks edits locally.
+See the [permission test](../boot/harness.md#check-the-storage-permission-boundary).
+With storage available, press Enter to change the saved position. It needs the
 interaction and storage contracts and requests no child slots.
 
 From a clean Cathedral checkout with the [toolchain](../boot/harness.md#omega-toolchain)

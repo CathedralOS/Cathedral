@@ -7,6 +7,8 @@ use {transport}/startup.omg;
 use {transport}/operations.omg as effects;
 use {driver}/application.omg as toggle;
 use {toggle}/operations.omg as operation;
+use {protocol}/services.omg as broker;
+use {toggle}/session/session.omg;
 use signal.omg;
 
 // Each instance owns one service context. Shut it down on partial startup too.
@@ -25,7 +27,7 @@ public machine omega_app_step(
         true -> {
             mutable process: |toggle|::Process;
             |toggle|::start(@mutable process);
-            blocks? run(gate, @mutable context, @mutable process);
+            blocks? run(gate, @mutable context, @mutable process, |signal|::Storage::Normal);
         },
         false -> {}
     };
@@ -38,7 +40,8 @@ public machine omega_app_step(
 machine run(
     gate: @|kernel|::Gate,
     context: @mutable |transport|::Context,
-    process: @mutable |toggle|::Process
+    process: @mutable |toggle|::Process,
+    storage: |signal|::Storage
 )
     reaches none
     blocks?
@@ -46,11 +49,30 @@ machine run(
 {
     let running: bool8 = |toggle|::running(process);
     transition running {
-        true -> blocks? step(gate, context, process),
+        true -> blocks? step(gate, context, process, storage),
         false -> {}
     }
 
     machine step(
+        gate: @|kernel|::Gate,
+        context: @mutable |transport|::Context,
+        process: @mutable |toggle|::Process,
+        storage: |signal|::Storage
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let blocked: bool8 = !(storage in |signal|::Storage::Normal) && process.pending in |operation|::Command::Publish;
+        transition blocked {
+            true -> blocks? refuse_write(gate, context, process),
+            false -> blocks? issue(gate, context, process, storage)
+        }
+    }
+
+    // Never issue a write through an unbound peer. Keep the last confirmed
+    // position and let the user close the window normally.
+    machine refuse_write(
         gate: @|kernel|::Gate,
         context: @mutable |transport|::Context,
         process: @mutable |toggle|::Process
@@ -59,9 +81,33 @@ machine run(
         blocks?
         terminates?
     {
-        let command: |operation|::Command = |signal|::display(process.pending, process.state.alternate != 0, process.state.error != 0);
+        process.state.dirty = true;
+        process.pending = |session|::after_input(@mutable process.state);
+        blocks? run(gate, context, process, |signal|::Storage::WriteBlocked);
+    }
+
+    machine issue(
+        gate: @|kernel|::Gate,
+        context: @mutable |transport|::Context,
+        process: @mutable |toggle|::Process,
+        storage: |signal|::Storage
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let command: |operation|::Command = |signal|::display(process.pending, process.state.alternate != 0, process.state.error != 0, storage);
         let completion: |operation|::Completion = blocks? |effects|::execute(gate, context, @process.state, command);
-        |toggle|::complete(process, @completion);
-        blocks? run(gate, context, process);
+        let refused: bool8 = command in |operation|::Command::AcquireStorage && completion.transport_status == |broker|::UNAVAILABLE;
+        match refused {
+            true -> {
+                process.pending = |session|::poll(@mutable process.state);
+                blocks? run(gate, context, process, |signal|::Storage::Unavailable)
+            },
+            false -> {
+                |toggle|::complete(process, @completion);
+                blocks? run(gate, context, process, storage)
+            }
+        };
     }
 }

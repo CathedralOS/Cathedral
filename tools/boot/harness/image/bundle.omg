@@ -1310,7 +1310,15 @@ public machine signal_mode(
 ) -> bool8
     reaches none
 {
-    |u|::bytes_eq(mode, "desktop-signal") || |u|::bytes_eq(mode, "desktop-signal-update")
+    |u|::bytes_eq(mode, "desktop-signal") || signal_replacement(mode)
+}
+
+public machine signal_replacement(
+    mode: @[u8]
+) -> bool8
+    reaches none
+{
+    |u|::bytes_eq(mode, "desktop-signal-update") || |u|::bytes_eq(mode, "desktop-signal-denied")
 }
 
 machine stage_signal(
@@ -1325,8 +1333,18 @@ machine stage_signal(
     reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardError
 {
     mutable replacement: |u|::PathBuf;
-    blocks? stage_preview(repo, "build/signal.cxe", "programs/preview.cxe", out_dir, tp, original) && (!|u|::bytes_eq(mode, "desktop-signal-update")
-        || blocks? stage_preview(repo, "build/signal-update.cxe", "programs/signal-update.cxe", out_dir, tp, @mutable replacement))
+    let candidate: @[u8] = match |u|::bytes_eq(mode, "desktop-signal-denied") {
+        true -> "build/signal-denied.cxe",
+        false -> "build/signal-update.cxe"
+    };
+    blocks? stage_preview(repo, "build/signal.cxe", "programs/preview.cxe", out_dir, tp, original) && (!signal_replacement(mode) || blocks? stage_preview(
+        repo,
+        candidate,
+        "programs/signal-update.cxe",
+        out_dir,
+        tp,
+        @mutable replacement
+    ))
 }
 
 // Rebuild the full installer request on the same offline disk. Only the
@@ -2063,8 +2081,10 @@ public machine stage_profile(
                         mutable marker: |u|::PathBuf;
                         mutable template: |u|::OutBuf;
                         (blocks? build_pack_and_disk(repo, compiler, out_dir, mode, persistent_disk, @plan, tp, @mutable startup_env, res)) && ((!preview_mode(mode)
-                            && !|u|::bytes_eq(mode, "desktop-signal-update")) || (res.has_disk && |u|::p_join(out_dir, "preview-plan.tsv", @mutable marker)
-                            && |u|::o_append(@mutable template, "CXE\t1\n") && |u|::o_append(@mutable template, |u|::oslice(@entries_raw)) && (blocks? |u|::write_file(
+                            && !signal_replacement(mode)) || (res.has_disk && |u|::p_join(out_dir, "preview-plan.tsv", @mutable marker) && |u|::o_append(
+                            @mutable template,
+                            "CXE\t1\n"
+                        ) && |u|::o_append(@mutable template, |u|::oslice(@entries_raw)) && (blocks? |u|::write_file(
                             |u|::pslice(@marker),
                             |u|::oslice(@template)
                         ))))
