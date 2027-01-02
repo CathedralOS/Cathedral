@@ -1,0 +1,739 @@
+// Native Intel VT-x Ring-3 execution backend for macOS x86-64 via Apple's
+// Hypervisor.framework. Executes Cathedral .cxe guest code directly on host
+// silicon, trapping only on INT 0x80 gates, W^X/unmapped faults, hardware
+// exceptions (#DE/#UD), and bounded execution slice deadlines.
+use {engine}/state.omg as cpu;
+use {engine}/cpu/engine.omg;
+use {engine}/cpu/execute.omg;
+use ffi.omg;
+use paging.omg;
+
+const MAGIC: u64 = 0x43494e4548563031u64;
+const MIN_NATIVE_FUEL: u64 = 4096u64;
+
+const HV_MEMORY_RWX: u64 = 7u64;
+
+const HV_VMX_CAP_PINBASED: u32 = 0u32;
+const HV_VMX_CAP_PROCBASED: u32 = 1u32;
+const HV_VMX_CAP_PROCBASED2: u32 = 2u32;
+const HV_VMX_CAP_ENTRY: u32 = 3u32;
+
+const VMCS_CTRL_PIN_BASED: u32 = 0x4000u32;
+const VMCS_CTRL_CPU_BASED: u32 = 0x4002u32;
+const VMCS_CTRL_EXC_BITMAP: u32 = 0x4004u32;
+const VMCS_CTRL_VMENTRY_CONTROLS: u32 = 0x4012u32;
+const VMCS_CTRL_CPU_BASED2: u32 = 0x401eu32;
+
+const VMCS_RO_EXIT_REASON: u32 = 0x4402u32;
+const VMCS_RO_VMEXIT_IRQ_INFO: u32 = 0x4404u32;
+const VMCS_RO_VMEXIT_IRQ_ERROR: u32 = 0x4406u32;
+const VMCS_RO_EXIT_QUALIFIC: u32 = 0x6400u32;
+
+const VMCS_GUEST_ES: u32 = 0x0800u32;
+const VMCS_GUEST_CS: u32 = 0x0802u32;
+const VMCS_GUEST_SS: u32 = 0x0804u32;
+const VMCS_GUEST_DS: u32 = 0x0806u32;
+const VMCS_GUEST_FS: u32 = 0x0808u32;
+const VMCS_GUEST_GS: u32 = 0x080au32;
+const VMCS_GUEST_LDTR: u32 = 0x080cu32;
+const VMCS_GUEST_TR: u32 = 0x080eu32;
+
+const VMCS_GUEST_IA32_EFER: u32 = 0x2806u32;
+
+const VMCS_GUEST_ES_LIMIT: u32 = 0x4800u32;
+const VMCS_GUEST_CS_LIMIT: u32 = 0x4802u32;
+const VMCS_GUEST_SS_LIMIT: u32 = 0x4804u32;
+const VMCS_GUEST_DS_LIMIT: u32 = 0x4806u32;
+const VMCS_GUEST_FS_LIMIT: u32 = 0x4808u32;
+const VMCS_GUEST_GS_LIMIT: u32 = 0x480au32;
+const VMCS_GUEST_LDTR_LIMIT: u32 = 0x480cu32;
+const VMCS_GUEST_TR_LIMIT: u32 = 0x480eu32;
+
+const VMCS_GUEST_ES_AR: u32 = 0x4814u32;
+const VMCS_GUEST_CS_AR: u32 = 0x4816u32;
+const VMCS_GUEST_SS_AR: u32 = 0x4818u32;
+const VMCS_GUEST_DS_AR: u32 = 0x481au32;
+const VMCS_GUEST_FS_AR: u32 = 0x481cu32;
+const VMCS_GUEST_GS_AR: u32 = 0x481eu32;
+const VMCS_GUEST_LDTR_AR: u32 = 0x4820u32;
+const VMCS_GUEST_TR_AR: u32 = 0x4822u32;
+
+const VMCS_GUEST_CR0: u32 = 0x6800u32;
+const VMCS_GUEST_CR3: u32 = 0x6802u32;
+const VMCS_GUEST_CR4: u32 = 0x6804u32;
+const VMCS_GUEST_ES_BASE: u32 = 0x6806u32;
+const VMCS_GUEST_CS_BASE: u32 = 0x6808u32;
+const VMCS_GUEST_SS_BASE: u32 = 0x680au32;
+const VMCS_GUEST_DS_BASE: u32 = 0x680cu32;
+const VMCS_GUEST_FS_BASE: u32 = 0x680eu32;
+const VMCS_GUEST_GS_BASE: u32 = 0x6810u32;
+const VMCS_GUEST_LDTR_BASE: u32 = 0x6812u32;
+const VMCS_GUEST_TR_BASE: u32 = 0x6814u32;
+
+const CPU_BASED_HLT: u64 = 0x80u64;
+const CPU_BASED_SECONDARY_CTLS: u64 = 0x80000000u64;
+const VMENTRY_GUEST_IA32E: u64 = 0x200u64;
+
+const EXIT_EXC_NMI: u64 = 0u64;
+const EXIT_IRQ: u64 = 1u64;
+const EXIT_EPT_VIOLATION: u64 = 48u64;
+const EXIT_VMX_TIMER: u64 = 52u64;
+
+const HV_REG_RIP: u32 = 0u32;
+const HV_REG_RFLAGS: u32 = 1u32;
+const HV_REG_RAX: u32 = 2u32;
+const HV_REG_RCX: u32 = 3u32;
+const HV_REG_RDX: u32 = 4u32;
+const HV_REG_RBX: u32 = 5u32;
+const HV_REG_RSI: u32 = 6u32;
+const HV_REG_RDI: u32 = 7u32;
+const HV_REG_RSP: u32 = 8u32;
+const HV_REG_RBP: u32 = 9u32;
+const HV_REG_R8: u32 = 10u32;
+const HV_REG_R9: u32 = 11u32;
+const HV_REG_R10: u32 = 12u32;
+const HV_REG_R11: u32 = 13u32;
+const HV_REG_R12: u32 = 14u32;
+const HV_REG_R13: u32 = 15u32;
+const HV_REG_R14: u32 = 16u32;
+const HV_REG_R15: u32 = 17u32;
+
+public Hypervisor satisfies |engine|::Backend {
+    machine run(
+        m: @mutable |cpu|::Cpu,
+        fuel: u64
+    )
+        terminates?
+        reaches none
+    {
+        match fuel > 0u64 && m.status == |cpu|::RUN {
+            true ->
+                match fuel < MIN_NATIVE_FUEL {
+                    true -> |execute|::interpret(m, fuel),
+                    false -> {
+                        let uva: u64 = ensure_vm();
+                        match uva != 0u64 {
+                            true -> execute_vtx(uva, m, fuel),
+                            false -> |execute|::interpret(m, fuel)
+                        }
+                    }
+                },
+            false -> {}
+        };
+    }
+
+    machine native(
+    ) -> bool8
+        terminates?
+        reaches none
+    {
+        ensure_vm() != 0u64
+    }
+}
+
+machine cap2ctrl(
+    cap: u64,
+    ctrl: u64
+) -> u64
+    reaches none
+{
+    (ctrl | (cap & 0xffffffffu64)) & (cap >> 32)
+}
+
+// Process-scoped environment token storing "<16-hex-pid>:<16-hex-uva>".
+// Prevents calling hv_vm_create() twice in one process (which resets AppleHV's
+// user-space vCPU table) and avoids inheriting stale addresses across exec().
+machine format_hex16(
+    dst: @mutable [u8; 34],
+    at: u64,
+    value: u64,
+    i: u64
+)
+    terminates?
+    reaches none
+{
+    match i < 16u64 && at +| i < 34u64 {
+        true -> {
+            let shift: u64 = (15u64 -| i) *| 4u64;
+            let nib: u64 = (value >> shift) & 15u64;
+            dst[at +| i] = match nib < 10u64 {
+                true -> (48u64 + nib) as u8,
+                false -> (87u64 +| nib) as u8
+            };
+            match {
+                _ -> format_hex16(dst, at, value, i + 1u64)
+            }
+        },
+        false -> {}
+    };
+}
+
+machine parse_hex16(
+    src: @[u8; 34],
+    at: u64,
+    i: u64,
+    acc: u64
+) -> u64
+    terminates?
+    reaches none
+{
+    let outcome: u64 = match i < 16u64 && at +| i < 34u64 {
+        true -> {
+            let ch: u64 = src[at +| i] as u64;
+            let nib: u64 = match {
+                ch >= 48u64 && ch <= 57u64 -> ch - 48u64,
+                ch >= 97u64 && ch <= 102u64 -> ch - 87u64,
+                _ -> 16u64
+            };
+            match nib < 16u64 {
+                true -> parse_hex16(src, at, i + 1u64, ((acc & 0x0fffffffffffffffu64) << 4) | nib),
+                false -> 0xffffffffffffffffu64
+            }
+        },
+        false -> acc
+    };
+    outcome
+}
+
+machine current_pid(
+) -> u64
+    reaches none
+{
+    let pid: i32 = |ffi|::LibSystem::getpid();
+    transition pid > 0 {
+        true -> pid as u64,
+        false -> 0u64
+    }
+}
+
+machine save_cached_uva(
+    pid: u64,
+    uva: u64
+)
+    terminates?
+    reaches none
+{
+    let key: [u8; 24] = "CATHEDRAL_CINE_HV_STATE\x00";
+    mutable val: [u8; 34];
+    format_hex16(@mutable val, 0u64, pid, 0u64);
+    val[16] = 58u8;
+    format_hex16(@mutable val, 17u64, uva, 0u64);
+    val[33] = 0u8;
+    _ = |ffi|::LibSystem::setenv(@key, @val, 1);
+}
+
+// Lazily create the process-wide Hypervisor.framework VM, 4.125 MiB arena,
+// and Ring-3 64-bit vCPU once per PID. Returns the arena host UVA or 0 if
+// unavailable (for example, when the binary lacks com.apple.security.hypervisor).
+machine ensure_vm(
+) -> u64
+    terminates?
+    reaches none
+{
+    let pid: u64 = current_pid();
+    let key: [u8; 24] = "CATHEDRAL_CINE_HV_STATE\x00";
+    let env_ptr: u64 = |ffi|::LibSystem::getenv(@key);
+    let has_env: bool8 = env_ptr != 0u64 && |ffi|::LibSystem::strlen(env_ptr) == 33u64;
+    let outcome: u64 = match has_env {
+        true -> {
+            mutable buf: [u8; 34];
+            _ = |ffi|::LibSystem::copy_from_guest(@mutable buf[0], env_ptr, 33u64);
+            let saved_pid: u64 = parse_hex16(@buf, 0u64, 0u64, 0u64);
+            let saved_uva: u64 = parse_hex16(@buf, 17u64, 0u64, 0u64);
+            match buf[16] == 58u8 && saved_pid == pid && saved_uva != 0xffffffffffffffffu64 {
+                true -> saved_uva,
+                false -> create_and_cache_vm(pid)
+            }
+        },
+        false -> create_and_cache_vm(pid)
+    };
+    outcome
+}
+
+machine create_and_cache_vm(
+    pid: u64
+) -> u64
+    terminates?
+    reaches none
+{
+    let uva: u64 = match |ffi|::Hv::vm_create(0u64) == 0 {
+        true -> init_arena_and_vcpu(),
+        false -> 0u64
+    };
+    save_cached_uva(pid, uva);
+    uva
+}
+
+machine init_arena_and_vcpu(
+) -> u64
+    reaches none
+{
+    // PROT_READ|PROT_WRITE (3), MAP_PRIVATE|MAP_ANON (0x1002).
+    let uva: u64 = |ffi|::LibSystem::mmap(0u64, |paging|::ARENA_SIZE, 3, 0x1002, -1, 0);
+    let mapped: bool8 = uva != 0u64 && uva != 0xffffffffffffffffu64 && |ffi|::Hv::vm_map(uva, 0u64, |paging|::ARENA_SIZE, HV_MEMORY_RWX) == 0;
+    mutable vcpu: u32 = 0u32;
+    let created: bool8 = mapped && |ffi|::Hv::vcpu_create(@mutable vcpu, 0u64) == 0 && vcpu == 0u32;
+    let outcome: u64 = match created && configure_vcpu(vcpu, uva) {
+        true -> {
+            |paging|::init_root_tables(uva);
+            mutable header: [u64; 16];
+            header[0] = MAGIC;
+            header[1] = vcpu as u64;
+            header[10] = 0x1f80u64;
+            _ = |ffi|::LibSystem::write_header(uva +| |paging|::HEADER_GPA, @header, 128u64);
+            uva
+        },
+        false -> 0u64
+    };
+    outcome
+}
+
+machine configure_vcpu(
+    vcpu: u32,
+    uva: u64
+) -> bool8
+    reaches none
+{
+    // AppleHV requires native MSR pass-through for 64-bit system MSRs before
+    // enabling EFER.LMA / VMENTRY_GUEST_IA32E.
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0xc0000081u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0xc0000082u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0xc0000083u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0xc0000084u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0xc0000100u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0xc0000101u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0xc0000102u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0xc0000103u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0x10u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0x174u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0x175u32, 1u32);
+    _ = |ffi|::Hv::vcpu_enable_native_msr(vcpu, 0x176u32, 1u32);
+
+    mutable cap_pin: u64 = 0u64;
+    mutable cap_proc: u64 = 0u64;
+    mutable cap_proc2: u64 = 0u64;
+    mutable cap_entry: u64 = 0u64;
+    let caps_ok: bool8 = |ffi|::Hv::vmx_read_capability(HV_VMX_CAP_PINBASED, @mutable cap_pin) == 0 && |ffi|::Hv::vmx_read_capability(
+        HV_VMX_CAP_PROCBASED,
+        @mutable cap_proc
+    ) == 0 && |ffi|::Hv::vmx_read_capability(HV_VMX_CAP_PROCBASED2, @mutable cap_proc2) == 0 && |ffi|::Hv::vmx_read_capability(
+        HV_VMX_CAP_ENTRY,
+        @mutable cap_entry
+    ) == 0;
+
+    let ctrl_ok: bool8 = caps_ok && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_CTRL_PIN_BASED, cap2ctrl(cap_pin, 0u64)) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(
+        vcpu,
+        VMCS_CTRL_CPU_BASED,
+        cap2ctrl(cap_proc, CPU_BASED_HLT | CPU_BASED_SECONDARY_CTLS)
+    ) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_CTRL_CPU_BASED2, cap2ctrl(cap_proc2, 0u64)) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(
+        vcpu,
+        VMCS_CTRL_VMENTRY_CONTROLS,
+        cap2ctrl(cap_entry, VMENTRY_GUEST_IA32E)
+    ) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_CTRL_EXC_BITMAP, 0xffffffffu64) == 0;
+
+    // Flat 64-bit Ring-3 (CPL=3) segments. All exceptions exit before IDT lookup.
+    let seg_ok: bool8 = ctrl_ok && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_CS, 0x23u64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(
+        vcpu,
+        VMCS_GUEST_CS_LIMIT,
+        0xffffffffu64
+    ) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_CS_AR, 0xa0fbu64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_CS_BASE, 0u64) == 0
+        && write_data_seg(vcpu, VMCS_GUEST_DS, VMCS_GUEST_DS_LIMIT, VMCS_GUEST_DS_AR, VMCS_GUEST_DS_BASE) && write_data_seg(
+        vcpu,
+        VMCS_GUEST_ES,
+        VMCS_GUEST_ES_LIMIT,
+        VMCS_GUEST_ES_AR,
+        VMCS_GUEST_ES_BASE
+    ) && write_data_seg(vcpu, VMCS_GUEST_FS, VMCS_GUEST_FS_LIMIT, VMCS_GUEST_FS_AR, VMCS_GUEST_FS_BASE) && write_data_seg(
+        vcpu,
+        VMCS_GUEST_GS,
+        VMCS_GUEST_GS_LIMIT,
+        VMCS_GUEST_GS_AR,
+        VMCS_GUEST_GS_BASE
+    ) && write_data_seg(vcpu, VMCS_GUEST_SS, VMCS_GUEST_SS_LIMIT, VMCS_GUEST_SS_AR, VMCS_GUEST_SS_BASE) && |ffi|::Hv::vmx_vcpu_write_vmcs(
+        vcpu,
+        VMCS_GUEST_LDTR,
+        0u64
+    ) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_LDTR_LIMIT, 0u64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_LDTR_AR, 0x10000u64) == 0
+        && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_LDTR_BASE, 0u64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_TR, 0u64) == 0
+        && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_TR_LIMIT, 0u64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_TR_AR, 0x8bu64) == 0
+        && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_TR_BASE, uva) == 0;
+
+    // CR0 = PG|WP|NE|ET|MP|PE (0x80050033), CR4 = VMXE|OSXMMEXCPT|OSFXSR|PAE (0x2620),
+    // EFER = NXE|LMA|LME|SCE (0xd01).
+    let sys_ok: bool8 = seg_ok && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_CR0, 0x80050033u64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(
+        vcpu,
+        VMCS_GUEST_CR3,
+        |paging|::PML4_GPA
+    ) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_CR4, 0x2620u64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, VMCS_GUEST_IA32_EFER, 0xd01u64) == 0;
+
+    mutable fp: [u8; 512];
+    fp[24] = 0x80u8;
+    fp[25] = 0x1fu8;
+    sys_ok && |ffi|::Hv::vcpu_write_fpstate(vcpu, @fp, 512u64) == 0
+}
+
+machine write_data_seg(
+    vcpu: u32,
+    sel: u32,
+    lim: u32,
+    ar: u32,
+    base: u32
+) -> bool8
+    reaches none
+{
+    |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, sel, 0x1bu64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, lim, 0xffffffffu64) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(
+        vcpu,
+        ar,
+        0xc0f3u64
+    ) == 0 && |ffi|::Hv::vmx_vcpu_write_vmcs(vcpu, base, 0u64) == 0
+}
+
+machine ram_signature(
+    m: @|cpu|::Cpu
+) -> u64
+    reaches none
+{
+    (m.ram[0] as u64) | ((m.ram[1] as u64) << 8) | ((m.ram[2] as u64) << 16) | ((m.ram[3] as u64) << 24) | ((m.ram[4] as u64) << 32) | ((m.ram[5] as u64) << 40) | ((m.ram[6] as u64) << 48) | ((m.ram[7] as u64) << 56)
+}
+
+machine pack_flags(
+    f: @|cpu|::Flags
+) -> u64
+    reaches none
+{
+    let cf: u64 = match f.carry {
+        true -> 0x001u64,
+        false -> 0u64
+    };
+    let pf: u64 = match f.parity {
+        true -> 0x004u64,
+        false -> 0u64
+    };
+    let zf: u64 = match f.zero {
+        true -> 0x040u64,
+        false -> 0u64
+    };
+    let sf: u64 = match f.sign {
+        true -> 0x080u64,
+        false -> 0u64
+    };
+    let of: u64 = match f.overflow {
+        true -> 0x800u64,
+        false -> 0u64
+    };
+    0x002u64 | cf | pf | zf | sf | of
+}
+
+machine unpack_flags(
+    rflags: u64
+) -> |cpu|::Flags
+    reaches none
+{
+    |cpu|::Flags {
+        carry: (rflags & 0x001u64) != 0u64,
+        zero: (rflags & 0x040u64) != 0u64,
+        sign: (rflags & 0x080u64) != 0u64,
+        overflow: (rflags & 0x800u64) != 0u64,
+        parity: (rflags & 0x004u64) != 0u64
+    }
+}
+
+machine load_regs(
+    vcpu: u32,
+    m: @|cpu|::Cpu
+)
+    reaches none
+{
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RIP, m.pc);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RFLAGS, pack_flags(@m.flags));
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RAX, m.regs[0]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RCX, m.regs[1]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RDX, m.regs[2]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RBX, m.regs[3]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RSP, m.regs[4]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RBP, m.regs[5]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RSI, m.regs[6]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_RDI, m.regs[7]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_R8, m.regs[8]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_R9, m.regs[9]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_R10, m.regs[10]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_R11, m.regs[11]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_R12, m.regs[12]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_R13, m.regs[13]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_R14, m.regs[14]);
+    _ = |ffi|::Hv::vcpu_write_register(vcpu, HV_REG_R15, m.regs[15]);
+}
+
+machine store_regs(
+    vcpu: u32,
+    m: @mutable |cpu|::Cpu
+) -> u64
+    reaches none
+{
+    mutable rip: u64 = 0u64;
+    mutable rflags: u64 = 0u64;
+    mutable r0: u64 = 0u64;
+    mutable r1: u64 = 0u64;
+    mutable r2: u64 = 0u64;
+    mutable r3: u64 = 0u64;
+    mutable r4: u64 = 0u64;
+    mutable r5: u64 = 0u64;
+    mutable r6: u64 = 0u64;
+    mutable r7: u64 = 0u64;
+    mutable r8: u64 = 0u64;
+    mutable r9: u64 = 0u64;
+    mutable r10: u64 = 0u64;
+    mutable r11: u64 = 0u64;
+    mutable r12: u64 = 0u64;
+    mutable r13: u64 = 0u64;
+    mutable r14: u64 = 0u64;
+    mutable r15: u64 = 0u64;
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RIP, @mutable rip);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RFLAGS, @mutable rflags);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RAX, @mutable r0);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RCX, @mutable r1);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RDX, @mutable r2);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RBX, @mutable r3);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RSP, @mutable r4);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RBP, @mutable r5);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RSI, @mutable r6);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_RDI, @mutable r7);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_R8, @mutable r8);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_R9, @mutable r9);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_R10, @mutable r10);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_R11, @mutable r11);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_R12, @mutable r12);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_R13, @mutable r13);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_R14, @mutable r14);
+    _ = |ffi|::Hv::vcpu_read_register(vcpu, HV_REG_R15, @mutable r15);
+    m.regs[0] = r0;
+    m.regs[1] = r1;
+    m.regs[2] = r2;
+    m.regs[3] = r3;
+    m.regs[4] = r4;
+    m.regs[5] = r5;
+    m.regs[6] = r6;
+    m.regs[7] = r7;
+    m.regs[8] = r8;
+    m.regs[9] = r9;
+    m.regs[10] = r10;
+    m.regs[11] = r11;
+    m.regs[12] = r12;
+    m.regs[13] = r13;
+    m.regs[14] = r14;
+    m.regs[15] = r15;
+    m.flags = unpack_flags(rflags);
+    rip
+}
+
+machine sync_mxcsr_in(
+    vcpu: u32,
+    mxcsr: u64
+)
+    reaches none
+{
+    mutable fp: [u8; 512];
+    match |ffi|::Hv::vcpu_read_fpstate(vcpu, @mutable fp, 512u64) == 0 {
+        true -> {
+            fp[24] = (mxcsr & 0xffu64) as u8;
+            fp[25] = ((mxcsr >> 8) & 0xffu64) as u8;
+            fp[26] = ((mxcsr >> 16) & 0xffu64) as u8;
+            fp[27] = ((mxcsr >> 24) & 0xffu64) as u8;
+            _ = |ffi|::Hv::vcpu_write_fpstate(vcpu, @fp, 512u64);
+        },
+        false -> {}
+    };
+}
+
+machine sync_mxcsr_out(
+    vcpu: u32,
+    m: @mutable |cpu|::Cpu
+)
+    reaches none
+{
+    mutable fp: [u8; 512];
+    match |ffi|::Hv::vcpu_read_fpstate(vcpu, @mutable fp, 512u64) == 0 {
+        true -> {
+            m.mxcsr = (fp[24] as u64) | ((fp[25] as u64) << 8) | ((fp[26] as u64) << 16) | ((fp[27] as u64) << 24);
+        },
+        false -> {}
+    };
+}
+
+machine slice_budget_ns(
+    fuel: u64
+) -> u64
+    reaches none
+{
+    let scaled: u64 = fuel *| 4u64;
+    let floored: u64 = match scaled < 250000u64 {
+        true -> 250000u64,
+        false -> scaled
+    };
+    transition floored > 10000000u64 {
+        true -> 10000000u64,
+        false -> floored
+    }
+}
+
+machine execute_vtx(
+    uva: u64,
+    m: @mutable |cpu|::Cpu,
+    fuel: u64
+)
+    terminates?
+    reaches none
+{
+    mutable header: [u64; 16];
+    _ = |ffi|::LibSystem::read_header(@mutable header, uva +| |paging|::HEADER_GPA, 128u64);
+    let vcpu: u32 = (header[1] & 0xffffffffu64) as u32;
+    let sig: u64 = ram_signature(m);
+    let same_image: bool8 = header[0] == MAGIC && m.steps > 0u64 && header[2] == m.image.entry && header[3] == m.text_end && header[4] == m.image.count
+        && header[5] == m.steps && header[6] == sig;
+    let same_tables: bool8 = same_image && header[7] == m.low && header[8] == m.active && header[9] == m.block;
+
+    match !same_tables {
+        true -> {
+            |paging|::build_leaf_tables(uva, m);
+            _ = |ffi|::Hv::vcpu_invalidate_tlb(vcpu);
+        },
+        false -> {}
+    };
+    |paging|::sync_to_guest(uva, m, !same_image);
+    load_regs(vcpu, m);
+    match header[10] != m.mxcsr {
+        true -> sync_mxcsr_in(vcpu, m.mxcsr),
+        false -> {}
+    };
+
+    mutable t0: u64 = 0u64;
+    _ = |ffi|::Hv::vcpu_get_exec_time(vcpu, @mutable t0);
+    let deadline: u64 = |ffi|::LibSystem::mach_absolute_time() +| slice_budget_ns(fuel);
+    let reason: u64 = run_loop(vcpu, deadline, 64u64);
+    mutable t1: u64 = t0;
+    _ = |ffi|::Hv::vcpu_get_exec_time(vcpu, @mutable t1);
+
+    let rip: u64 = store_regs(vcpu, m);
+    sync_mxcsr_out(vcpu, m);
+    |paging|::sync_from_guest(uva, m);
+
+    classify_exit(vcpu, m, rip, reason, fuel, t1 -| t0);
+
+    header[0] = MAGIC;
+    header[1] = vcpu as u64;
+    header[2] = m.image.entry;
+    header[3] = m.text_end;
+    header[4] = m.image.count;
+    header[5] = m.steps;
+    header[6] = ram_signature(m);
+    header[7] = m.low;
+    header[8] = m.active;
+    header[9] = m.block;
+    header[10] = m.mxcsr;
+    _ = |ffi|::LibSystem::write_header(uva +| |paging|::HEADER_GPA, @header, 128u64);
+}
+
+machine run_loop(
+    vcpu: u32,
+    deadline: u64,
+    retries: u64
+) -> u64
+    terminates?
+    reaches none
+{
+    let outcome: u64 = match retries == 0u64 {
+        true -> EXIT_VMX_TIMER,
+        false -> {
+            let status: i32 = |ffi|::Hv::vcpu_run_until(vcpu, deadline);
+            mutable reason: u64 = 0xffffffffu64;
+            _ = |ffi|::Hv::vmx_vcpu_read_vmcs(vcpu, VMCS_RO_EXIT_REASON, @mutable reason);
+            match {
+                status != 0 -> 0xffffffffu64,
+                reason == EXIT_IRQ || reason == EXIT_EPT_VIOLATION -> run_loop(vcpu, deadline, retries - 1u64),
+                _ -> reason
+            }
+        }
+    };
+    outcome
+}
+
+machine charge_steps(
+    elapsed_ns: u64,
+    fuel: u64
+) -> u64
+    reaches none
+{
+    let est: u64 = elapsed_ns *| 2u64;
+    let clamped_low: u64 = match est == 0u64 {
+        true -> 1u64,
+        false -> est
+    };
+    let cap: u64 = match fuel > 1u64 {
+        true -> fuel - 1u64,
+        false -> 1u64
+    };
+    transition clamped_low > cap {
+        true -> cap,
+        false -> clamped_low
+    }
+}
+
+machine classify_exit(
+    vcpu: u32,
+    m: @mutable |cpu|::Cpu,
+    rip: u64,
+    reason: u64,
+    fuel: u64,
+    elapsed_ns: u64
+)
+    reaches none
+{
+    match {
+        reason == EXIT_VMX_TIMER -> {
+            m.pc = rip;
+            m.next = rip;
+            m.steps = m.steps +| fuel;
+        },
+        reason == EXIT_EXC_NMI -> {
+            mutable irq_info: u64 = 0u64;
+            mutable irq_err: u64 = 0u64;
+            mutable qual: u64 = 0u64;
+            _ = |ffi|::Hv::vmx_vcpu_read_vmcs(vcpu, VMCS_RO_VMEXIT_IRQ_INFO, @mutable irq_info);
+            _ = |ffi|::Hv::vmx_vcpu_read_vmcs(vcpu, VMCS_RO_VMEXIT_IRQ_ERROR, @mutable irq_err);
+            _ = |ffi|::Hv::vmx_vcpu_read_vmcs(vcpu, VMCS_RO_EXIT_QUALIFIC, @mutable qual);
+            let vec: u64 = irq_info & 0xffu64;
+            m.pc = rip;
+            m.next = rip;
+            m.steps = m.steps +| charge_steps(elapsed_ns, fuel);
+            match {
+                vec == 0u64 -> |cpu|::stop(m, |cpu|::DIVIDE, rip),
+                vec == 6u64 -> |cpu|::stop(m, |cpu|::UNSUPPORTED, rip),
+                vec == 13u64 -> {
+                    let is_int80: bool8 = irq_err == 0x402u64 && |cpu|::permits(m, rip, 2u64, |cpu|::FETCH) && |cpu|::input(m, rip, 2u64) == 0x80cdu64;
+                    match is_int80 {
+                        true -> {
+                            m.next = rip +% 2u64;
+                            |cpu|::stop(m, |cpu|::TRAP, rip);
+                        },
+                        false -> |cpu|::stop(m, |cpu|::UNSUPPORTED, rip)
+                    };
+                },
+                vec == 14u64 -> {
+                    let kind: u64 = match {
+                        (irq_err & 0x10u64) != 0u64 -> |cpu|::FETCH,
+                        (irq_err & 0x02u64) != 0u64 -> |cpu|::WRITE,
+                        _ -> |cpu|::READ
+                    };
+                    |cpu|::stop(m, kind, qual);
+                },
+                _ -> |cpu|::stop(m, |cpu|::UNSUPPORTED, rip)
+            };
+        },
+        _ -> {
+            m.pc = rip;
+            m.next = rip;
+            m.steps = m.steps +| charge_steps(elapsed_ns, fuel);
+            |cpu|::stop(m, |cpu|::UNSUPPORTED, rip);
+        }
+    };
+}

@@ -742,10 +742,15 @@ build/host/desktop-check/cathedral --check-nesting
 
 ### macOS x86-64
 
-Run from the Cathedral root with Omega on PATH on an Intel Mac.
+Run from the Cathedral root with Omega on PATH on an Intel Mac. Sign the
+executable ad-hoc with the hypervisor entitlement to run hosted `.cxe` apps
+natively on Intel VT-x via Apple's `Hypervisor.framework` (without signing,
+execution falls back cleanly to the pure-Omega interpreter):
 
 ```sh
 omega build --target macos_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
+codesign --force --sign - --entitlements tools/desktop/host/macos/entitlements.plist \
+  build/host/desktop/cathedral.app/Contents/MacOS/cathedral
 build/host/desktop/cathedral.app/Contents/MacOS/cathedral --saved
 ```
 
@@ -753,8 +758,12 @@ The [macOS adapter](../../../tools/desktop/host/macos/surface.omg) opens a
 native Cocoa/AppKit window, presents BGRX32 frames through CoreGraphics
 (`CGImage` + `NSImageView`), translates `NSEvent` keyboard, modifier, pointer
 and scroll input, locks `build/native-workspace.bin` with `flock` and parks
-nested Matrix sessions in an unlinked sparse temporary file. Run the headless
-macOS regression checks with `--check` and `--check-nesting`:
+nested Matrix sessions in an unlinked sparse temporary file. The
+[macOS Hypervisor backend](../../../tools/hosted/x64/macos/hypervisor.omg)
+executes Cathedral `.cxe` user binaries directly in 64-bit Ring-3 on Intel
+VT-x with hardware W^X page tables, `INT 0x80` gate trapping and deadline-based
+preemption. Run the headless macOS regression checks with `--check` and
+`--check-nesting`:
 
 ```sh
 build/host/desktop/cathedral.app/Contents/MacOS/cathedral --check

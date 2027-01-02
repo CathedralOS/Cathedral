@@ -1,0 +1,270 @@
+// Self-contained verification of the hosted x86-64 execution backend
+// (native Intel VT-x via Hypervisor.framework on signed macOS x86-64 builds,
+// or the portable pure-Omega interpreter fallback).
+use state.omg as cpu;
+use cpu/execute.omg;
+use cpu/engine.omg;
+use {tasks}/admission/geometry.omg;
+
+public machine is_native(
+) -> bool8
+    terminates?
+    reaches none
+{
+    |engine|::Backend::native()
+}
+
+public machine verify(
+) -> bool8
+    terminates?
+{
+    verify_mask() == 0x7fu64
+}
+
+public machine verify_mask(
+) -> u64
+    terminates?
+{
+    mutable m: |cpu|::Cpu;
+    let loaded: bool8 = setup(@mutable m);
+    let b0: u64 = match loaded {
+        true -> 1u64,
+        false -> 0u64
+    };
+    let b1: u64 = match loaded && test_arith_and_trap(@mutable m) {
+        true -> 2u64,
+        false -> 0u64
+    };
+    let b2: u64 = match loaded && test_wx_faults(@mutable m) {
+        true -> 4u64,
+        false -> 0u64
+    };
+    let b3: u64 = match loaded && test_exceptions(@mutable m) {
+        true -> 8u64,
+        false -> 0u64
+    };
+    let b4: u64 = match loaded && test_preemption(@mutable m) {
+        true -> 16u64,
+        false -> 0u64
+    };
+    let b5: u64 = match loaded && test_shared_slots(@mutable m) {
+        true -> 32u64,
+        false -> 0u64
+    };
+    let b6: u64 = match loaded && test_native_sse(@mutable m) {
+        true -> 64u64,
+        false -> 0u64
+    };
+    b0 | b1 | b2 | b3 | b4 | b5 | b6
+}
+
+machine setup(
+    m: @mutable |cpu|::Cpu
+) -> bool8
+    terminates?
+{
+    mutable image: |geometry|::ProgramImage;
+    image.entry = |cpu|::BASE;
+    image.file_len = 8192u64;
+    image.stack_pages = 8u64;
+    image.count = 2u64;
+    image.segments[0] = |geometry|::UserSegment {
+        address: |cpu|::BASE,
+        file_offset: 0u64,
+        file_size: 4096u64,
+        memory_size: 4096u64,
+        writable: false,
+        executable: true
+    };
+    image.segments[1] = |geometry|::UserSegment {
+        address: |cpu|::BASE +| 4096u64,
+        file_offset: 4096u64,
+        file_size: 4096u64,
+        memory_size: 4096u64,
+        writable: true,
+        executable: false
+    };
+
+    mutable bytes: [u8; 2097152];
+    // +0x00: mov rax, 0x123456789abcdef0; push rax; pop rbx; add rbx, 1; mov [r8], rbx; mov rax, rbx; int 0x80
+    let t0: [u8; 24] = [
+        0x48, 0xb8, 0xf0, 0xde, 0xbc, 0x9a, 0x78, 0x56, 0x34, 0x12, 0x50, 0x5b, 0x48, 0x83, 0xc3, 0x01, 0x49, 0x89, 0x18, 0x48, 0x89, 0xd8, 0xcd, 0x80
+    ];
+    write_bytes(@mutable bytes, 0x00u64, @t0[..], 0u64);
+
+    // +0x40: mov byte ptr [r9], 0x90 (write to RX or RO page -> #PF WRITE)
+    let t1: [u8; 4] = [0x41, 0xc6, 0x01, 0x90];
+    write_bytes(@mutable bytes, 0x40u64, @t1[..], 0u64);
+
+    // +0x50: mov al, [r9] (read unmapped page -> #PF READ)
+    let t2: [u8; 3] = [0x41, 0x8a, 0x01];
+    write_bytes(@mutable bytes, 0x50u64, @t2[..], 0u64);
+
+    // +0x60: xor rax, rax; xor rdx, rdx; xor rcx, rcx; div rcx (#DE DIVIDE)
+    let t3: [u8; 12] = [
+        0x48, 0x31, 0xc0, 0x48, 0x31, 0xd2, 0x48, 0x31, 0xc9, 0x48, 0xf7, 0xf1
+    ];
+    write_bytes(@mutable bytes, 0x60u64, @t3[..], 0u64);
+
+    // +0x70: ud2 (#UD UNSUPPORTED)
+    let t4: [u8; 2] = [0x0f, 0x0b];
+    write_bytes(@mutable bytes, 0x70u64, @t4[..], 0u64);
+
+    // +0x80: jmp $ (eb fe, bounded slice preemption)
+    let t5: [u8; 2] = [0xeb, 0xfe];
+    write_bytes(@mutable bytes, 0x80u64, @t5[..], 0u64);
+
+    // +0x90: mov rax, [r8]; add rax, 7; mov [r9], rax; int 0x80 (shared slots)
+    let t6: [u8; 12] = [
+        0x49, 0x8b, 0x00, 0x48, 0x83, 0xc0, 0x07, 0x49, 0x89, 0x01, 0xcd, 0x80
+    ];
+    write_bytes(@mutable bytes, 0x90u64, @t6[..], 0u64);
+
+    // +0xb0: SSE2 3.0f + 3.0f = 6.0f (0x40c00000) -> hardware-only proof!
+    let t7: [u8; 30] = [
+        0x48, 0x83, 0xec, 0x10, 0xc7, 0x04, 0x24, 0x00, 0x00, 0x40, 0x40, 0xf3, 0x0f, 0x10, 0x04, 0x24, 0xf3, 0x0f, 0x58, 0xc0, 0x66, 0x0f, 0x7e, 0xc0, 0x48,
+        0x83, 0xc4, 0x10, 0xcd, 0x80
+    ];
+    write_bytes(@mutable bytes, 0xb0u64, @t7[..], 0u64);
+
+    |cpu|::load_mapped(m, @image, @bytes[..])
+}
+
+machine write_bytes(
+    dst: @mutable [u8; 2097152],
+    at: u64,
+    src: @[u8],
+    i: u64
+)
+    terminates?
+{
+    match i < src.length && at +| i < 2097152u64 {
+        true -> {
+            dst[at +| i] = src[i];
+            match {
+                _ -> write_bytes(dst, at, src, i + 1u64)
+            }
+        },
+        false -> {}
+    };
+}
+
+machine reset_run(
+    m: @mutable |cpu|::Cpu,
+    offset: u64
+) {
+    m.status = |cpu|::RUN;
+    m.address = 0u64;
+    m.pc = |cpu|::BASE +| offset;
+    m.next = m.pc;
+    m.regs[4] = |cpu|::TOP -| 16u64;
+}
+
+machine test_arith_and_trap(
+    m: @mutable |cpu|::Cpu
+) -> bool8
+    terminates?
+{
+    reset_run(m, 0x00u64);
+    m.regs[8] = |cpu|::BASE +| 4096u64;
+    |execute|::run(m, 50000u64);
+    let written: u64 = |cpu|::input(m, |cpu|::BASE +| 4096u64, 8u64);
+    let expected: u64 = 0x123456789abcdef1u64;
+    m.status == |cpu|::TRAP && m.pc == |cpu|::BASE +| 22u64 && m.next == |cpu|::BASE +| 24u64 && m.regs[0] == expected && m.regs[3] == expected
+        && m.regs[4] == |cpu|::TOP -| 16u64 && written == expected && |execute|::reply(m, 99u64) && m.status == |cpu|::RUN && m.regs[0] == 99u64
+        && m.pc == |cpu|::BASE +| 24u64
+}
+
+machine test_wx_faults(
+    m: @mutable |cpu|::Cpu
+) -> bool8
+    terminates?
+{
+    // Write to RX code segment -> WRITE fault.
+    reset_run(m, 0x40u64);
+    m.regs[9] = |cpu|::BASE;
+    |execute|::run(m, 50000u64);
+    let write_ok: bool8 = m.status == |cpu|::WRITE && m.address == |cpu|::BASE;
+
+    // Read unmapped address -> READ fault.
+    reset_run(m, 0x50u64);
+    m.regs[9] = |cpu|::BASE +| 0x8000u64;
+    |execute|::run(m, 50000u64);
+    let read_ok: bool8 = m.status == |cpu|::READ && m.address == |cpu|::BASE +| 0x8000u64;
+
+    // Fetch from NX stack -> FETCH fault.
+    m.status = |cpu|::RUN;
+    m.address = 0u64;
+    m.pc = |cpu|::TOP -| 16u64;
+    m.next = m.pc;
+    |execute|::run(m, 50000u64);
+    let fetch_ok: bool8 = m.status == |cpu|::FETCH && m.address == |cpu|::TOP -| 16u64;
+
+    write_ok && read_ok && fetch_ok
+}
+
+machine test_exceptions(
+    m: @mutable |cpu|::Cpu
+) -> bool8
+    terminates?
+{
+    reset_run(m, 0x60u64);
+    |execute|::run(m, 50000u64);
+    let div_ok: bool8 = m.status == |cpu|::DIVIDE;
+
+    reset_run(m, 0x70u64);
+    |execute|::run(m, 50000u64);
+    let ud_ok: bool8 = m.status == |cpu|::UNSUPPORTED;
+
+    div_ok && ud_ok
+}
+
+machine test_preemption(
+    m: @mutable |cpu|::Cpu
+) -> bool8
+    terminates?
+{
+    reset_run(m, 0x80u64);
+    let before: u64 = m.steps;
+    |execute|::run(m, 50000u64);
+    m.status == |cpu|::RUN && m.pc == |cpu|::BASE +| 0x80u64 && m.steps >= before +| 50000u64
+}
+
+machine test_shared_slots(
+    m: @mutable |cpu|::Cpu
+) -> bool8
+    terminates?
+{
+    m.active = 3u64;
+    |cpu|::publish(m, 1u64, 0u64, 0x4100u64);
+    reset_run(m, 0x90u64);
+    m.regs[8] = |cpu|::page_address(1u64);
+    m.regs[9] = |cpu|::page_address(0u64);
+    |execute|::run(m, 50000u64);
+    let rw_ok: bool8 = m.status == |cpu|::TRAP && m.regs[0] == 0x4107u64 && |cpu|::word(m, 0u64, 0u64) == 0x4107u64;
+
+    // Attempting to write to read-only odd slot 1 must fault with WRITE.
+    reset_run(m, 0x40u64);
+    m.regs[9] = |cpu|::page_address(1u64);
+    |execute|::run(m, 50000u64);
+    let ro_ok: bool8 = m.status == |cpu|::WRITE && m.address == |cpu|::page_address(1u64);
+    m.active = 0u64;
+    rw_ok && ro_ok
+}
+
+machine test_native_sse(
+    m: @mutable |cpu|::Cpu
+) -> bool8
+    terminates?
+{
+    let outcome: bool8 = match |engine|::Backend::native() {
+        true -> {
+            reset_run(m, 0xb0u64);
+            m.regs[0] = 0u64;
+            |execute|::run(m, 50000u64);
+            m.status == |cpu|::TRAP && m.regs[0] == 0x40c00000u64
+        },
+        false -> true
+    };
+    outcome
+}

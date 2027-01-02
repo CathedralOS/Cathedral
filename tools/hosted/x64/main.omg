@@ -10,26 +10,49 @@ use limits.omg;
 use {engine}/process.omg as runner;
 use {engine}/services/objects.omg;
 use {engine}/state.omg as cpu;
+use {engine}/cpu/checks.omg as hv_checks;
 use checks.omg;
+use {system}/arguments/arguments.omg as args;
 use {system}/console/console.omg;
 use {system}/filesystem/filesystem.omg as fs;
 use {system}/filesystem/filesystem_host.omg as paths;
 use {omega}/language/core/process/process_exit.omg as process;
 
+machine hv_only(
+) -> bool8 {
+    mutable flag: [u8; 16];
+    let outcome: bool8 = match |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+        |args|::ArgumentRead::Ok { length } -> length == 10 && @flag[..10] == "--check-hv",
+        _ -> false
+    };
+    outcome
+}
+
 machine entry_start()
     blocks?
     terminates?
 {
-    mutable p: |runner|::Process;
-    match |provider_checks|::selected() {
+    match hv_only() {
         true -> {
-            let ok: bool8 = blocks? open(@mutable p.machine_state) && |provider_checks|::verify(@mutable p, 1) && blocks? open(@mutable p.machine_state)
-                && |provider_checks|::verify(@mutable p, 256) && blocks? open(@mutable p.machine_state) && |provider_checks|::verify(@mutable p, 260);
+            let mask: u64 = |hv_checks|::verify_mask();
+            let ok: bool8 = mask == 0x7fu64;
             match ok {
-                true -> |console|::Console::write_line("PASS: independent Chooser picker and launcher"),
+                true ->
+                    match |hv_checks|::is_native() {
+                        true -> |console|::Console::write_line("PASS: native Hypervisor.framework Intel VT-x Ring-3 execution, W^X, traps, preemption and SSE2"),
+                        false -> |console|::Console::write_line("PASS: hosted x86-64 fallback interpreter execution")
+                    },
                 false -> {
-                    show(@p);
-                    report(@p.machine_state);
+                    |console|::Console::write_line("FAIL: hosted x86-64 backend checks");
+                    field("mask ", mask);
+                    field(
+                        "  native ",
+                        match |hv_checks|::is_native() {
+                            true -> 1u64,
+                            false -> 0u64
+                        }
+                    );
+                    |console|::Console::write_line("");
                 }
             };
             |process|::ProcessExit::exit_process(
@@ -39,7 +62,29 @@ machine entry_start()
                 }
             );
         },
-        false -> blocks? ordinary(@mutable p)
+        false -> {
+            mutable p: |runner|::Process;
+            match |provider_checks|::selected() {
+                true -> {
+                    let ok: bool8 = blocks? open(@mutable p.machine_state) && |provider_checks|::verify(@mutable p, 1) && blocks? open(@mutable p.machine_state)
+                        && |provider_checks|::verify(@mutable p, 256) && blocks? open(@mutable p.machine_state) && |provider_checks|::verify(@mutable p, 260);
+                    match ok {
+                        true -> |console|::Console::write_line("PASS: independent Chooser picker and launcher"),
+                        false -> {
+                            show(@p);
+                            report(@p.machine_state);
+                        }
+                    };
+                    |process|::ProcessExit::exit_process(
+                        match ok {
+                            true -> 0,
+                            false -> 1
+                        }
+                    );
+                },
+                false -> blocks? ordinary(@mutable p)
+            };
+        }
     };
 }
 
