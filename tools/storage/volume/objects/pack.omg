@@ -1284,6 +1284,25 @@ public machine repack_volume(
     }
 }
 
+// Compare the whole disk, including the prefix and suffix outside the volume.
+machine same_image(
+    source: |fs|::File,
+    backup: |fs|::File,
+    length: u64
+) -> bool8
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemMetadataQuery
+{
+    let image: |io|::SizeResult = blocks? |io|::file_size(source);
+    let copy: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata(backup);
+    let valid: bool8 = match copy {
+        |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta) && meta.nlink == 1 && meta.length >= 0i64 && meta.length as u64 == length,
+        _ -> false
+    };
+    image.ok && image.size == length && valid && blocks? |io|::ranges_equal(source, backup, 0, length)
+}
+
 // Create or verify the content-addressed `.before-compact-<blake3>.raw` backup.
 machine ensure_backup(
     src_file: |fs|::File,
@@ -1323,12 +1342,13 @@ machine ensure_backup(
                 ),
             _ -> false
         };
-        _ = blocks? |fs|::Filesystem::close(bak_file);
-        let _: bool8 = match s_ok {
+        let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(bak_file);
+        let complete: bool8 = s_ok && closed in |fs|::UnitResult::Ok;
+        let _: bool8 = match complete {
             true -> true,
             _ -> blocks? rm_bak(backup_path)
         };
-        s_ok
+        complete
 
         machine rm_bak(
             backup_path: @[u8]
@@ -1375,7 +1395,7 @@ machine ensure_backup(
     {
         let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::symlink_metadata(backup_path as + |paths|::Path);
         let is_reg: bool8 = match mr {
-            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta) && meta.nlink == 1,
             _ -> false
         };
         transition is_reg {
@@ -1410,11 +1430,7 @@ machine ensure_backup(
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemMetadataQuery
     {
-        let sz: |io|::SizeResult = blocks? |io|::file_size(bak_file);
-        let same: bool8 = match sz.ok && sz.size == total_size {
-            true -> blocks? |io|::ranges_equal(src_file, bak_file, 0u64, total_size),
-            _ -> false
-        };
+        let same: bool8 = blocks? same_image(src_file, bak_file, total_size);
         _ = blocks? |fs|::Filesystem::close(bak_file);
         same
     }
@@ -1742,9 +1758,9 @@ public machine cmd_rewrite_extent(
             read: true,
             write: true,
             append: false,
-            truncate: true,
-            create: true,
-            create_new: false
+            truncate: false,
+            create: false,
+            create_new: true
         };
         blocks? |fs|::Filesystem::open_with(p as + |paths|::Path, opts)
     }
@@ -2101,7 +2117,7 @@ public machine cmd_rewrite_extent(
             && src_sb.page_count <= |superblock|::MAX_PAGES
         blocks?
         terminates?
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
+        reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
         let bo: |fs|::OpenResult = blocks? |fs|::Filesystem::open(bak_path as + |paths|::Path);
         transition bo {
@@ -2131,14 +2147,15 @@ public machine cmd_rewrite_extent(
             && src_sb.page_count <= |superblock|::MAX_PAGES
         blocks?
         terminates?
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation
+        reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery
     {
         let delta: u64 = target_bytes - old_bytes;
         let target_len: u64 = orig_size + delta;
         let tail_src: u64 = offset + old_bytes;
         let tail_len: u64 = orig_size - tail_src;
         let tail_dst: u64 = offset + target_bytes;
-        let grow_ok: bool8 = match delta > 0u64 {
+        let ready: bool8 = blocks? same_image(file, f_bak, orig_size);
+        let grow_ok: bool8 = ready && match delta > 0u64 {
             true -> blocks? resize_and_move_tail(f_bak, file, target_len, tail_src, tail_dst, tail_len),
             _ -> true
         };
@@ -2160,9 +2177,18 @@ public machine cmd_rewrite_extent(
             true -> blocks? cold_verify(f_bak, file, offset, tail_src, tail_dst, tail_len, target_bytes, hdr, src_sb),
             _ -> false
         };
-        let _: bool8 = match ver_ok {
-            true -> true,
-            _ -> blocks? restore_backup(f_bak, file, orig_size)
+        let restored: bool8 = !ver_ok && ready && blocks? restore_backup(f_bak, file, orig_size);
+        match {
+            ver_ok -> {},
+            !ready -> {
+                |stderr|::ErrorConsole::write_line("compact/grow: backup changed before publication, image untouched");
+            },
+            restored -> {
+                |stderr|::ErrorConsole::write_line("compact/grow: publication failed, verified original disk restored");
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("compact/grow: restoration could not be verified, keep the backup and check the disk before use");
+            }
         };
         _ = blocks? |fs|::Filesystem::close(f_bak);
         ver_ok
@@ -2301,11 +2327,11 @@ public machine cmd_rewrite_extent(
         requires orig_size <= MAX_I64_AS_U64
         blocks?
         terminates?
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery
     {
-        _ = blocks? |fs|::Filesystem::set_len(file, orig_size as i64);
-        let ok: bool8 = blocks? |io|::copy_range(f_bak, file, 0u64, 0u64, orig_size);
-        _ = blocks? |fs|::Filesystem::sync_data(file);
-        ok
+        let resized: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(file, orig_size as i64);
+        let copied: bool8 = blocks? |io|::copy_range(f_bak, file, 0u64, 0u64, orig_size);
+        let synced: |fs|::UnitResult = blocks? |fs|::Filesystem::sync(file);
+        resized in |fs|::UnitResult::Ok && copied && synced in |fs|::UnitResult::Ok && blocks? same_image(file, f_bak, orig_size)
     }
 }

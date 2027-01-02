@@ -15,8 +15,8 @@ with the source path, which is now `tools/storage/build.omg`.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/volume-cli tools/storage/build.omg
-build/host/volume-cli/omega-program --help
-build/host/volume-cli/omega-program --self-test
+build/host/volume-cli/cathedral_volume_cli --help
+build/host/volume-cli/cathedral_volume_cli --self-test
 ```
 
 ## Volume maintenance
@@ -55,6 +55,21 @@ volume-cli verify-retention <IMAGE> <OFFSET> <BYTES> <REVISION>
 volume-cli verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 ```
+
+Use an offline image in a trusted directory with exclusive access. The
+low-level volume CLI does not coordinate with running guests. The
+[repacker](../../../tools/storage/volume/objects/pack.omg) uses
+`.compact-tmp`, `.compact-lvla` and `.compact-lvlb` siblings. Installation,
+collection and verification use temporary siblings ending in `.tmp`.
+Existing staging files are never overwritten. If a process stopped during
+a write, preserve its files and verify the disk and backup before moving
+the abandoned temporary files aside.
+
+Before publishing a compacted or grown volume, the repacker compares the
+backup with the entire original file. If publication fails, it attempts
+restoration and checks the resize, copy, sync, file length and bytes.
+The command returns failure even after successful restoration. After an
+unverified restoration, keep the backup and check the disk offline.
 
 ## Installation and upgrades
 

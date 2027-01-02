@@ -299,8 +299,9 @@ public machine cmd_install(
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         let ready: bool8 = hdr.ready && hdr.length > 0u64 && offset <= orig_len && bytes <= orig_len - offset;
-        transition ready {
-            true -> blocks? prepare_install(f, orig_len, hdr, args, base, image_path, offset, bytes, count, end, desktop),
+        transition {
+            hdr.generation == 0xFFFF_FFFF_FFFF_FFFFu64 -> blocks? close_fail(f, "install: volume generation exhausted"),
+            ready -> blocks? prepare_install(f, orig_len, hdr, args, base, image_path, offset, bytes, count, end, desktop),
             _ -> blocks? close_fail(f, "install: incomplete volume")
         }
     }
@@ -318,7 +319,12 @@ public machine cmd_install(
         end: u64,
         desktop: bool8
     ) -> bool8
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
+        requires hdr.generation < 0xFFFF_FFFF_FFFF_FFFFu64
+            && args.count <= |argv|::MAX_ARGS
+            && base <= |argv|::MAX_ARGS
+            && count <= 64u64
+            && base + 5u64 + count * 2u64 == end
+            && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -357,7 +363,8 @@ public machine cmd_install(
         end: u64,
         desktop: bool8
     ) -> bool8
-        requires args.count <= |argv|::MAX_ARGS
+        requires hdr.generation < 0xFFFF_FFFF_FFFF_FFFFu64
+            && args.count <= |argv|::MAX_ARGS
             && base <= |argv|::MAX_ARGS
             && count <= 64u64
             && base + 5u64 + count * 2u64 == end
@@ -385,19 +392,32 @@ public machine cmd_install(
             @scr.bytes[0..scr.len],
             scr_bytes,
             @id,
-            match hdr.generation < 0xFFFF_FFFF_FFFF_FFFFu64 {
-                true -> hdr.generation + 1u64,
-                false -> 1u64
-            }
+            hdr.generation + 1u64
         );
         let ok: bool8 = match copied {
-            |compact|::CopyCountOutcome::Ok { count as initial_cnt } ->
-                blocks? edit_and_publish(orig_len, hdr, bak, scr, stg, gc_p, scr_bytes, args, base, image_path, offset, bytes, count, end, desktop),
+            |compact|::CopyCountOutcome::Ok { count as initial_cnt } -> {
+                let published: bool8 = blocks? edit_and_publish(
+                    orig_len,
+                    hdr,
+                    bak,
+                    scr,
+                    stg,
+                    gc_p,
+                    scr_bytes,
+                    args,
+                    base,
+                    image_path,
+                    offset,
+                    bytes,
+                    count,
+                    end,
+                    desktop
+                );
+                _ = blocks? |io|::remove_path(@scr.bytes[0..scr.len]);
+                published
+            },
             |compact|::CopyCountOutcome::Err -> fail("install: failed creating scratch volume")
         };
-        _ = blocks? |io|::remove_path(@scr.bytes[0..scr.len]);
-        _ = blocks? |io|::remove_path(@stg.bytes[0..stg.len]);
-        _ = blocks? |io|::remove_path(@gc_p.bytes[0..gc_p.len]);
         ok
     }
 
@@ -418,7 +438,8 @@ public machine cmd_install(
         end: u64,
         desktop: bool8
     ) -> bool8
-        requires args.count <= |argv|::MAX_ARGS
+        requires hdr.generation < 0xFFFF_FFFF_FFFF_FFFFu64
+            && args.count <= |argv|::MAX_ARGS
             && base <= |argv|::MAX_ARGS
             && count <= 64u64
             && base + 5u64 + count * 2u64 == end
@@ -622,16 +643,13 @@ public machine cmd_install(
         offset: u64,
         bytes: u64
     ) -> bool8
-        requires bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP
+        requires hdr.generation < 0xFFFF_FFFF_FFFF_FFFFu64 && bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         let id: [u8; 16] = hdr.id;
-        let next_gen: u64 = match hdr.generation < 0xFFFF_FFFF_FFFF_FFFFu64 {
-            true -> hdr.generation + 1u64,
-            false -> 1u64
-        };
+        let next_gen: u64 = hdr.generation + 1u64;
         let cr: |compact|::CopyCountOutcome = blocks? |compact|::build_compact_stage(
             @scr.bytes[0..scr.len],
             0u64,
@@ -641,9 +659,9 @@ public machine cmd_install(
             @id,
             next_gen
         );
-        transition cr {
-            |compact|::CopyCountOutcome::Ok { count } ->
-                blocks? |compact|::publish_stage_and_verify(
+        let result: bool8 = match cr {
+            |compact|::CopyCountOutcome::Ok { count } -> {
+                let published: bool8 = blocks? |compact|::publish_stage_and_verify(
                     image_path,
                     offset,
                     bytes,
@@ -654,9 +672,13 @@ public machine cmd_install(
                     count,
                     @stg.bytes[0..stg.len],
                     @bak.bytes[0..bak.len]
-                ),
-            |compact|::CopyCountOutcome::Err -> fail("install: compacted records do not fit assigned volume")
-        }
+                );
+                _ = blocks? |io|::remove_path(@stg.bytes[0..stg.len]);
+                published
+            },
+            |compact|::CopyCountOutcome::Err -> fail("install: cannot create compact stage or records do not fit assigned volume")
+        };
+        result
     }
 }
 
@@ -915,7 +937,6 @@ public machine cmd_upgrade_hierarchy(
             true -> blocks? |hierarchy|::enforce_root_quota(eng, vol, @gc_p.bytes[0..gc_p.len], "HIERARCHY"),
             false -> false
         };
-        _ = blocks? |io|::remove_path(@gc_p.bytes[0..gc_p.len]);
         let cm_ok: bool8 = match q_ok {
             true ->
                 match blocks? |heng|::engine_commit(eng, vol) {

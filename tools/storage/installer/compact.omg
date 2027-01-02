@@ -124,11 +124,21 @@ public machine build_compact_stage(
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
-        let od: |fs|::OpenResult = blocks? |io|::create_trunc_rw(stage_path);
-        transition od {
-            |fs|::OpenResult::Ok { file } -> blocks? with_both(sf, src_offset, src_bytes, file, target_bytes, target_id, target_gen),
+        let od: |fs|::OpenResult = blocks? |io|::create_new_rw(stage_path);
+        let result: CopyCountOutcome = match od {
+            |fs|::OpenResult::Ok { file } -> {
+                let built: CopyCountOutcome = blocks? with_both(sf, src_offset, src_bytes, file, target_bytes, target_id, target_gen);
+                match built {
+                    CopyCountOutcome::Err -> {
+                        _ = blocks? |io|::remove_path(stage_path);
+                    },
+                    _ -> {}
+                };
+                built
+            },
             _ -> blocks? close_s_err(sf)
-        }
+        };
+        result
     }
 
     machine close_s_err(
@@ -156,10 +166,13 @@ public machine build_compact_stage(
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         let res: CopyCountOutcome = blocks? run_copy(sf, src_offset, src_bytes, df, target_bytes, target_id, target_gen);
-        _ = blocks? |fs|::Filesystem::sync_data(df);
-        _ = blocks? |fs|::Filesystem::close(df);
+        let sync: |fs|::UnitResult = blocks? |fs|::Filesystem::sync_data(df);
+        let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(df);
         _ = blocks? |fs|::Filesystem::close(sf);
-        res
+        transition sync in |fs|::UnitResult::Ok && closed in |fs|::UnitResult::Ok {
+            true -> res,
+            false -> CopyCountOutcome::Err
+        }
     }
 
     machine run_copy(
@@ -771,7 +784,12 @@ public machine publish_stage_and_verify(
             true -> blocks? cold_verify_published(image_path, offset, new_bytes, expected_id, stage_path, @suf_path.bytes[0..suf_path.len], verify_len),
             false -> |hst|::OptU64::Err
         };
-        _ = blocks? |io|::remove_path(@suf_path.bytes[0..suf_path.len]);
+        match saved && verify_len > 0 {
+            true -> {
+                _ = blocks? |io|::remove_path(@suf_path.bytes[0..suf_path.len]);
+            },
+            false -> {}
+        };
         transition vr {
             |hst|::OptU64::Some { value as after_len } -> done_ok(record_count, old_logical_len, after_len),
             _ -> blocks? restore_backup(image_path, backup_path, orig_len)
@@ -822,11 +840,21 @@ public machine publish_stage_and_verify(
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
-        let ob: |fs|::OpenResult = blocks? |io|::create_trunc_rw(suf_path);
-        transition ob {
-            |fs|::OpenResult::Ok { file as bf } -> blocks? cp_suf(af, src_off, bf, suffix_len),
+        let ob: |fs|::OpenResult = blocks? |io|::create_new_rw(suf_path);
+        let result: bool8 = match ob {
+            |fs|::OpenResult::Ok { file as bf } -> {
+                let copied: bool8 = blocks? cp_suf(af, src_off, bf, suffix_len);
+                match copied {
+                    false -> {
+                        _ = blocks? |io|::remove_path(suf_path);
+                    },
+                    true -> {}
+                };
+                copied
+            },
             _ -> blocks? close_1_false(af)
-        }
+        };
+        result
     }
 
     machine close_1_false(

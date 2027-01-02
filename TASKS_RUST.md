@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Exclusive staging files and checked disk maintenance recovery
+
+- [Volume maintenance](wiki/tools/storage/volume.md#volume-maintenance) and installation use exclusive staging creation, clean up only owned files, check publication recovery and reject an exhausted header generation. The low-level CLI still requires exclusive operator access.
+- Tested links at each repacker staging path, both install stages, desktop verification, collection and suffix paths. Pre-existing files survived. A linked backup failed. Forced a grow failure with a file limit after staging. Exact SHA-256, length and guards were restored, the command failed, and retry grew 32 to 36 MiB with 2,468 records. A sealed maximum-generation fixture failed install with unchanged bytes.
+- Format and volume tests passed, full smoke and OsEmu 27/27 passed. QEMU desktop-storage-capacity reported zero changed physical bytes. All three desktop-signal-remove boots and both standard desktop boots passed, including volume verification.
+
 ### Install an external CXE under a caller-chosen name
 
 - [Named install](wiki/tools/boot/harness.md#install-a-named-application) preflights an absolute CXE with elf-trim and the desktop size check. The offline installer requires an unused name on create or the exact selected template manifest for replacement. Keep per-app selection digests separately from the desktop receipt. Content digests can repeat after a rollback.
