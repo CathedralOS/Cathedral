@@ -18,11 +18,27 @@ use {system}/time/time_host.omg;
 
 // --- Shared pure serial parsers & op formatters ---
 
-// Parse all `storage-control-retired (\d+) (\d+) (\d+) (\d+) (\d+)` records and verify
-// every row equals `(1, 1, 6|8, 1, 3)` with non-increasing channel counts across retries
-// (6 once stock audio stops without AC97, 8 while stock audio driver/mixer hold their 2
-// private channels; a leaked storage control channel would raise the count to 7 or 9+)
-// and either `count == want_count` (when `!any_nonempty`) or `count >= 1` (when `any_nonempty`).
+// Count the two retained display and input handoff routes in addition to
+// the six session charges. Audio owns a third route until stop() closes
+// it. The driver's two channels can retire before the owner observes exit.
+machine retired_channels(
+    serial: @[u8],
+    row: u64,
+    channels: u64
+) -> bool8
+    reaches none
+{
+    let stopped: u64 = |qmp|::find_bytes(serial, 0, "Cathedral desktop: audio stopped");
+    let unavailable: u64 = |qmp|::find_bytes(serial, 0, "Cathedral desktop: audio unavailable");
+    let valid: bool8 = match stopped < row || unavailable < row {
+        true -> channels == 8,
+        false -> channels == 9 || channels == 11
+    };
+    valid
+}
+
+// Check the full resource tuple after every retirement. Retries may
+// release audio channels but must never accumulate storage channels.
 public machine verify_storage_control_retired(
     text: @[u8],
     want_count: u64,
@@ -31,7 +47,7 @@ public machine verify_storage_control_retired(
     reaches none
 {
     transition text.length <= |qmp|::SERIAL_CAP {
-        true -> scan(text, 0, 0, 8, want_count, any_nonempty, text.length),
+        true -> scan(text, 0, 0, 11, want_count, any_nonempty, text.length),
         false -> false
     }
 
@@ -74,7 +90,7 @@ public machine verify_storage_control_retired(
                                                             true -> {
                                                                 let ch: u64 = |qmp|::parse_u64(@s[p3..e3]);
                                                                 let row_ok: bool8 = |qmp|::parse_u64(@s[p1..e1]) == 1 && |qmp|::parse_u64(@s[p2..e2]) == 1
-                                                                    && (ch == 6 || ch == 8) && ch <= prev_ch && |qmp|::parse_u64(@s[p4..e4]) == 1
+                                                                    && retired_channels(s, hit, ch) && ch <= prev_ch && |qmp|::parse_u64(@s[p4..e4]) == 1
                                                                     && |qmp|::parse_u64(@s[p5..e5]) == 3;
                                                                 match row_ok {
                                                                     true -> {
@@ -1882,14 +1898,18 @@ public machine provider_settings_self_test(
 ) -> bool8
     reaches none
 {
-    let ret_ok: bool8 = verify_storage_control_retired("storage-control-retired 1 1 8 1 3\nstorage-control-retired 1 1 6 1 3\n", 2, false);
-    let ret_bad_cnt: bool8 = !verify_storage_control_retired("storage-control-retired 1 1 6 1 3\n", 2, false);
-    let ret_bad_val: bool8 = !verify_storage_control_retired("storage-control-retired 1 1 7 1 3\n", 1, false) && !verify_storage_control_retired(
-        "storage-control-retired 1 1 9 1 3\n",
+    let ret_ok: bool8 = verify_storage_control_retired(
+        "storage-control-retired 1 1 11 1 3\nstorage-control-retired 1 1 9 1 3\nCathedral desktop: audio stopped\nstorage-control-retired 1 1 8 1 3\n",
+        3,
+        false
+    );
+    let ret_bad_cnt: bool8 = !verify_storage_control_retired("storage-control-retired 1 1 9 1 3\n", 2, false);
+    let ret_bad_val: bool8 = !verify_storage_control_retired("storage-control-retired 1 1 10 1 3\n", 1, false) && !verify_storage_control_retired(
+        "Cathedral desktop: audio stopped\nstorage-control-retired 1 1 9 1 3\n",
         1,
         false
-    ) && !verify_storage_control_retired("storage-control-retired 1 1 6 1 3\nstorage-control-retired 1 1 8 1 3\n", 2, false);
-    let ret_any_ok: bool8 = verify_storage_control_retired("x\nstorage-control-retired 1 1 6 1 3\n", 0, true);
+    ) && !verify_storage_control_retired("storage-control-retired 1 1 9 1 3\nstorage-control-retired 1 1 11 1 3\n", 2, false);
+    let ret_any_ok: bool8 = verify_storage_control_retired("Cathedral desktop: audio unavailable\nstorage-control-retired 1 1 8 1 3\n", 0, true);
     let ret_any_empty: bool8 = !verify_storage_control_retired("no records here\n", 0, true);
 
     let pk1_ok: bool8 = verify_provider_startup_panics("Cathedral user panic: storage/main.omg:10\ndeliberate storage startup failure\n", 1);

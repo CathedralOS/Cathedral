@@ -6,6 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Interrupt installer merged and desktop recovery rechecked
+
+[Omega #30190](https://github.com/CathedralOS/Omega/pull/30190) merged as
+`8706322e673632d40c7596ba70fd73f0cbbd4e6e`. Its Rust build and matching
+library passed QEMU smoke and all 27 OsEmu checks through the Ring 3 fault.
+Of 33 desktop modes, 28 passed on the first run. The provider rechecks
+passed startup, live, offline and nested recovery. Retirement checks include
+the retained display and input channels and account for audio shutdown.
+Split now waits for fresh Matrix reclamation evidence as well as a cleared
+surface. Both split modes passed. Lifecycle, management and soak repairs
+and verification on a newer main snapshot are pending.
+
 ### Files input and launcher readiness on the rebased interrupt branch
 
 Files accepts lowercase letters, digits and non-leading spaces in its
@@ -22,17 +34,14 @@ matching library passed full smoke and all 27 OsEmu markers. Both boots
 of `desktop` and `desktop-files` passed, including the host volume check
 and both disk guards. A loaded run missed the Notes focus-change check.
 The rerun used separate CPUs for QEMU and the compiler and kept the
-original assertions. Main qualification follows the Omega merge.
+original assertions.
 
 ### Verified roadmap checkpoints
 
-Use [the pinned toolchain](wiki/tools/boot/harness.md#omega-toolchain) for
-these results. The Rust compiler and library both come from Omega
-`759616677ecea7dd245f66ebfa406ae6cf7ba023`. The interrupt implementation
-in [#30190](https://github.com/CathedralOS/Omega/pull/30190) is still a
-draft with merge conflicts. These kernel and installed workloads have
-not been qualified on Omega main. Earlier failures below are historical
-where a later entry records the repair and rerun.
+The roadmap below records runs on the earlier Rust compiler and library
+from Omega `759616677ecea7dd245f66ebfa406ae6cf7ba023`. See the
+[toolchain guide](wiki/tools/boot/harness.md#omega-toolchain) for the
+current main revision. Later reruns supersede earlier failures.
 
 | Area | Landed changes and regression checks |
 | --- | --- |
@@ -191,9 +200,8 @@ phase. See [the synchronization fix](#hosted-replay-and-task-suspension).
 ### Linux application, storage and memory verification
 
 See the [toolchain instructions](wiki/tools/boot/harness.md#omega-toolchain)
-for the exact compiler and library pair. `7596166` is the head of the
-interrupt implementation PR, separate from Omega main. The kernel and
-installed desktop results here use this pair unless specified.
+for the current compiler and library pair. This historical run used
+`7596166` from the interrupt implementation branch unless specified.
 
 The runner at `129d51c7` passed all five live-recovery boots. Input and
 display replacement preserved unsaved drafts and the cold boots
@@ -400,7 +408,7 @@ workload passed all three QEMU boots with intact guards.
 
 ### Verification baseline on 7596166
 
-Use the Rust-built Omega at `759616677ecea7dd245f66ebfa406ae6cf7ba023`
+The baseline used Rust-built Omega at `759616677ecea7dd245f66ebfa406ae6cf7ba023`
 with its matching library. Linux x86-64 verification includes all 25 host
 tool self-tests, 957 package edges, ABI boundary checks, full kernel smoke
 (27/27 OsEmu markers), the two installed Files boots, three batch recovery

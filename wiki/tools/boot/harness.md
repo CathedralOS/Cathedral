@@ -97,8 +97,8 @@ directories. Hosted checks run in the terminal with simulated services.
 
 ## Omega toolchain
 
-The tested Linux x86-64 pair is Rust-built Omega
-[`759616677ecea7dd245f66ebfa406ae6cf7ba023`](https://github.com/CathedralOS/Omega/commit/759616677ecea7dd245f66ebfa406ae6cf7ba023)
+The tested Linux x86-64 pair is Rust-built Omega main at
+[`8706322e673632d40c7596ba70fd73f0cbbd4e6e`](https://github.com/CathedralOS/Omega/commit/8706322e673632d40c7596ba70fd73f0cbbd4e6e)
 and its own `source/library`. It includes the static interrupt installer
 from [#30190](https://github.com/CathedralOS/Omega/pull/30190). The stock
 release predates this interface. A successful host tool build alone
