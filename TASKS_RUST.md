@@ -6,6 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Commit Notes selection only with a verified read
+
+[Notes](wiki/architecture/distribution/apps/notes.md) stages enumeration,
+duplicate and next-tab changes until it has a valid revision-pinned record.
+A failed switch previously left the old draft under the new selection.
+F1 now reconciles the same realm and confirmed object across reordering
+and refuses a missing target. A lost first create still uses the sole
+candidate in the private single-writer realm. The hosted stale-switch,
+missing and reordered tests passed in Psi and native with Omega e2847167.
+QEMU omega-apps-test and both notes-recovery-test boots passed, including
+storage replacement, exact text/history/quota, 608 records and disk guards.
+
 ### Endpoint-bound DNS over VirtIO-net
 
 The [network-dns lab](wiki/tools/network/lab.md#resolve-the-approved-peer-in-qemu)

@@ -47,6 +47,11 @@ uncertainty and optional service refusal. Then follow:
   pinned bulk reads, publication, duplication and explicit reconciliation.
   A failed write may have committed; the next F1 reads confirmed state while
   retaining the draft, and another F1 deliberately publishes any difference.
+  [Selection](../../../../source/distribution/applications/notes/app/storage/selection.omg)
+  stages tab changes until the revision and contents check out. F1 follows
+  the confirmed object ID across a reordered listing. A missing object or a
+  changed realm leaves the draft and previous selection intact. After a lost
+  first-create reply, the single-writer realm can contain at most one candidate.
 - [rendering/rendering.omg](../../../../source/distribution/applications/notes/app/rendering/rendering.omg): retained surfaces,
   frame demand and publication. [pixels.omg](../../../../source/distribution/applications/notes/app/rendering/pixels.omg) draws
   three rows around the caret using the distribution's

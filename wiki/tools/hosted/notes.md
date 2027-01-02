@@ -25,6 +25,12 @@ Another F1 repeats the lookup without a second create. Only revision 28
 can confirm the note. Both runs must end with the original text, one
 confirmed object and no unsaved changes.
 
+The failed-switch check supplies F4 with a stale read for the next tab.
+It then removes the original object from the listing and retries F1. Notes
+must keep the original selection and draft. When that object returns at a
+different index, F1 must request its ID and commit the new selection only
+after reading the matching revision.
+
 The test uses the same [session transport](../../../tools/hosted/session/kernel/transport.omg)
 as [Colors](colors.md). It deliberately picks a note small
 enough for one message. Startup, storage metadata, and the read after the

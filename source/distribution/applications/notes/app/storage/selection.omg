@@ -1,0 +1,65 @@
+// Stage all changes to the tab list while the old draft is still visible.
+// Keep F1 tied to the same object even when enumeration order changes.
+use state.omg as local_state;
+
+public machine switch_to(
+    editor: @mutable |local_state|::State,
+    index: u64
+) {
+    editor.loading = |local_state|::LoadMode::ReplaceDraft;
+    editor.pending.realm = editor.realm;
+    editor.pending.ids = editor.ids;
+    editor.pending.count = editor.count;
+    editor.pending.current = index;
+}
+
+public machine choose(
+    editor: @mutable |local_state|::State
+) -> bool8 {
+    let valid: bool8 = match editor.loading {
+        |local_state|::LoadMode::ReplaceDraft -> {
+            editor.pending.current = match editor.current < editor.pending.count {
+                true -> editor.current,
+                false -> editor.pending.count -| 1
+            };
+            true
+        },
+        |local_state|::LoadMode::Reconcile ->
+            match {
+                editor.pending.realm != editor.realm && editor.realm != 0 -> false,
+                // A lost first-create reply has no confirmed object ID.
+                editor.count == 0 -> editor.pending.count <= 1,
+                editor.current >= editor.count || editor.current >= 8 -> false,
+                _ -> find(@mutable editor.pending, editor.ids[editor.current], 0)
+            }
+    };
+    valid
+}
+
+machine find(
+    pending: @mutable |local_state|::Selection,
+    object: u64,
+    index: u64
+) -> bool8
+    requires index <= 8
+    terminates by 8u64 - index
+{
+    let found: bool8 = match {
+        index >= pending.count || index >= 8 -> false,
+        pending.ids[index] == object -> {
+            pending.current = index;
+            true
+        },
+        _ -> find(pending, object, index + 1)
+    };
+    found
+}
+
+public machine commit(
+    editor: @mutable |local_state|::State
+) {
+    editor.realm = editor.pending.realm;
+    editor.ids = editor.pending.ids;
+    editor.count = editor.pending.count;
+    editor.current = editor.pending.current;
+}

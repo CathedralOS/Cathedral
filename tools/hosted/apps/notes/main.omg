@@ -19,8 +19,8 @@ machine entry()
     crashes? Trap
     terminates?
 {
-    match run(true) && run(false) && toolbar() && pending_write() && scroll() {
-        true -> |console|::Console::write_line("PASS: Notes save, uncertain create and nested Matrix loss surveys"),
+    match run(true) && run(false) && toolbar() && pending_write() && failed_switch() && scroll() {
+        true -> |console|::Console::write_line("PASS: Notes save, uncertain create, failed switch and nested Matrix loss surveys"),
         false -> {
             crash Trap;
         }
@@ -118,6 +118,50 @@ machine pending_write(
     load_empty(@mutable e) && key(@mutable e, 22) in |op|::Command::Poll && key(@mutable e, 6) in |op|::Command::Publish && |notes|::advance(@mutable e, @lost) in |op|::Command::Poll
         && pointer(@mutable e, 120, 8, 1) in |op|::Command::Poll && pointer(@mutable e, 120, 8, 0) in |op|::Command::Poll && key(@mutable e, 10) in |op|::Command::Poll
         && e.error == |protocol|::IO_ERROR && e.length == 1 && e.draft[0] == 104 && pointer(@mutable e, 35, 8, 1) in |op|::Command::BindStorage
+}
+
+// F4 stages the second tab. A stale read must not retarget F1 to it,
+// even if another object later appears before the original object.
+machine failed_switch(
+) -> bool8 {
+    mutable editor: |local_state|::State;
+    let ready: bool8 = load_empty(@mutable editor) && key(@mutable editor, 22) in |op|::Command::Poll && key(@mutable editor, 6) in |op|::Command::Publish
+        && storage(@mutable editor, |op|::StorageResult::Saved { object: 19, revision: 28 }) in |op|::Command::Poll;
+    editor.count = 2;
+    editor.ids[1] = 23;
+    mutable record: |op|::Record;
+    record.length = 5;
+    record.bytes[0] = 78;
+    record.bytes[1] = 84;
+    record.bytes[2] = 83;
+    record.bytes[3] = 49;
+    record.bytes[4] = 120;
+    let switched: bool8 = ready && target (key(@mutable editor, 10), 23) && storage(@mutable editor, |op|::StorageResult::Head { revision: 7, length: 5 }) in |op|::Command::Read
+        && storage(@mutable editor, |op|::StorageResult::Read { revision: 6, reported: 5, record: record }) in |op|::Command::Poll;
+    let retained: bool8 = switched && editor.current == 0 && editor.revision == 28 && editor.draft[0] == 104 && editor.error == |protocol|::IO_ERROR;
+    let missing: bool8 = retained && key(@mutable editor, 6) in |op|::Command::BindStorage && bind(@mutable editor) && storage(
+        @mutable editor,
+        |op|::StorageResult::Listed { count: 1, entries: [23, 0, 0, 0, 0, 0] }
+    ) in |op|::Command::Poll && editor.error == |protocol|::IO_ERROR && editor.count == 2 && editor.ids[0] == 19;
+    record.bytes[4] = 104;
+    missing && key(@mutable editor, 6) in |op|::Command::BindStorage && bind(@mutable editor) && target (
+        storage(@mutable editor, |op|::StorageResult::Listed { count: 3, entries: [11, 19, 23, 0, 0, 0] }),
+        19
+    ) && storage(@mutable editor, |op|::StorageResult::Head { revision: 29, length: 5 }) in |op|::Command::Read && storage(
+        @mutable editor,
+        |op|::StorageResult::Read { revision: 29, reported: 5, record: record }
+    ) in |op|::Command::Poll && editor.current == 1 && editor.ids[1] == 19 && editor.count == 3 && editor.error == 0 && editor.revision == 29
+        && !|document|::changed(@editor)
+
+    machine target(
+        command: |op|::Command,
+        expected: u64
+    ) -> bool8 {
+        transition command {
+            |op|::Command::Head { object } -> (object == expected),
+            _ -> false
+        }
+    }
 }
 
 machine scroll(
