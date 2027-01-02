@@ -98,7 +98,7 @@ directories. Hosted checks run in the terminal with simulated services.
 ## Omega toolchain
 
 The tested Linux x86-64 pair is Rust-built Omega main at
-[`8706322e673632d40c7596ba70fd73f0cbbd4e6e`](https://github.com/CathedralOS/Omega/commit/8706322e673632d40c7596ba70fd73f0cbbd4e6e)
+[`e284716718439b7d3927a6717069e7818ac42d04`](https://github.com/CathedralOS/Omega/commit/e284716718439b7d3927a6717069e7818ac42d04)
 and its own `source/library`. It includes the static interrupt installer
 from [#30190](https://github.com/CathedralOS/Omega/pull/30190). The stock
 release predates this interface. A successful host tool build alone
@@ -106,12 +106,13 @@ does not verify interrupt support.
 
 Point `OMEGA_ROOT` at an isolated checkout of that revision. From
 Cathedral, verify the printed commit before building. The commands
-assume Cargo's default target directory.
+assume Cargo's default target directory and use the release profile
+settings from the QEMU run.
 
 ```sh
 export OMEGA_ROOT="$(cd ../Omega && pwd)"
 git -C "$OMEGA_ROOT" rev-parse HEAD
-(cd "$OMEGA_ROOT" && cargo build --locked --release -p omega)
+(cd "$OMEGA_ROOT" && CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo build --locked --release -p omega)
 export OMEGA_BIN="$OMEGA_ROOT/target/release/omega"
 export OMEGA_LIBRARY_ROOT="$OMEGA_ROOT/source/library"
 export PATH="$OMEGA_ROOT/target/release:$PATH"

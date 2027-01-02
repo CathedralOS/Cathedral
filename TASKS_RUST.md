@@ -6,6 +6,28 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### QEMU verification on Omega main e2847167
+
+Linux x86-64 used the [Rust build and matching library](wiki/tools/boot/harness.md#omega-toolchain)
+from `e284716718439b7d3927a6717069e7818ac42d04`, QEMU q35 TCG, OVMF and 256 MiB.
+Full smoke passed, with OsEmu verifying all 27 markers through the Ring 3
+fault. All 33 desktop modes passed across the sweep and focused reruns.
+Both standard desktop boots, host volume verification and the disk guards
+passed. Storage capacity testing left zero physical bytes changed.
+
+The first soak run exposed a second ordering issue. The nested Notes
+process and the outer desktop each occupy slot 1 in their respective
+Matrix instances. The [runner](tools/boot/desktop/runner/workloads_nested.omg)
+now waits for Notes reclamation before closing the outer desktop and
+requiring a second fresh reclamation record. All four cycles across fresh
+and cold boots ended at 9 private pages, 54 reader pages, 424 frames and
+18 free slots for the root. Both split modes, nested desktop, Files,
+both latency modes, smoke and the default desktop passed again after
+the change.
+
+All 26 host tool self-tests passed, along with source layout (959 Omega
+package edges), the ABI boundary check and formatting for changed files.
+
 ### Four soak cycles on Omega 8706322e
 
 The [soak profile](wiki/tools/boot/harness.md) now records the boot
@@ -19,8 +41,7 @@ Two depth-three cycles and two more after a cold boot completed with
 intact disk guards. All four cycles ended at 9 private pages, 54 reader
 pages, 432 frames and 18 free slots for the root. All seven analyzer
 self-tests passed. This completes the 33 desktop modes across the first
-run and focused reruns on the #30190 merge. A fresh sweep on the newer
-main snapshot is pending.
+run and focused reruns on the #30190 merge.
 
 ### Lifecycle and management probes on Omega 8706322e
 
@@ -34,7 +55,6 @@ after editing before checking the hung application's image.
 
 Both full QEMU modes passed with intact disk guards, including the
 original and recovered launcher, stale ticket denial and cold reopen.
-Soak is the last outstanding desktop mode on this merge revision.
 
 ### Interrupt installer merged and desktop recovery rechecked
 
@@ -45,8 +65,7 @@ Of 33 desktop modes, 28 passed on the first run. The provider rechecks
 passed startup, live, offline and nested recovery. Retirement checks include
 the retained display and input channels and account for audio shutdown.
 Split now waits for fresh Matrix reclamation evidence as well as a cleared
-surface. Both split modes passed. Lifecycle, management and soak repairs
-and verification on a newer main snapshot are pending.
+surface. Both split modes passed.
 
 ### Files input and launcher readiness on the rebased interrupt branch
 

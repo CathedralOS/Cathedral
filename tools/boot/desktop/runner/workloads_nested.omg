@@ -213,6 +213,18 @@ machine nested_color(
     )
 }
 
+machine background_pixels(
+    query: @mutable |ppm|::QueryList,
+    depth: u64
+) -> bool8
+    requires depth <= 4
+    reaches none
+{
+    let x: u64 = vp_x(depth);
+    let h: u64 = vp_h(depth);
+    |ppm|::q_add_px(query, x + 13, x + 18, 16, 24, 39) && |ppm|::q_add_px(query, 247, x + h - 54, 145, 228, 255)
+}
+
 public machine nested_bg(
     flow: @|net|::ConnectedFlow,
     qb: @mutable |ses|::QmpConnBuf,
@@ -231,11 +243,9 @@ public machine nested_bg(
     terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
 {
-    let x: u64 = vp_x(depth);
-    let h: u64 = vp_h(depth);
     mutable q: |ppm|::QueryList;
     |ppm|::q_init(@mutable q);
-    |ppm|::q_add_px(@mutable q, x + 13, x + 18, 16, 24, 39) && |ppm|::q_add_px(@mutable q, 247, x + h - 54, 145, 228, 255) && blocks? |ses|::scan_q(
+    background_pixels(@mutable q, depth) && blocks? |ses|::scan_q(
         flow,
         qb,
         font,
@@ -410,7 +420,8 @@ public machine nested_enter(
 // --- 1. `split` / `split-deep` ---
 
 data SubtreeClose [copy] {
-    case Split;
+    case Split(margin: u64);
+    case Notes(depth: u64);
     case Dock;
 }
 
@@ -425,31 +436,23 @@ machine close_subtree(
     out_dir: @[u8],
     allowed_panic: @[u8],
     control: SubtreeClose,
-    margin: u64,
     sbuf: @mutable |qmp|::SerialBuf
 ) -> bool8
-    requires margin <= 24
     blocks?
     terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
 {
     // The surface can disappear before Matrix finishes reclaiming slot 1.
-    // Only a retirement recorded after this close can end the current cycle.
+    // Notes and the outer desktop each occupy their own owner's slot 1.
+    // Finish one close before taking the serial offset for the next.
     let before_close: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
     mutable q: |ppm|::QueryList;
     |ppm|::q_init(@mutable q);
     let closed: bool8 = match control {
-        SubtreeClose::Split ->
-            blocks? |ses|::click(flow, qb, st, 1010 - margin, margin + 10) && |ppm|::q_add_px(@mutable q, margin + 5, margin + 10, 16, 24, 39),
-        SubtreeClose::Dock ->
-            blocks? nested_task_close(flow, qb, st, 0) && |ppm|::q_add_px(@mutable q, 13, 18, 16, 24, 39) && |ppm|::q_add_px(
-                @mutable q,
-                247,
-                714,
-                145,
-                228,
-                255
-            )
+        SubtreeClose::Split { margin } ->
+            margin <= 24 && blocks? |ses|::click(flow, qb, st, 1010 - margin, margin + 10) && |ppm|::q_add_px(@mutable q, margin + 5, margin + 10, 16, 24, 39),
+        SubtreeClose::Notes { depth } -> depth <= 4 && blocks? nested_app_close(flow, qb, st, depth) && background_pixels(@mutable q, depth),
+        SubtreeClose::Dock -> blocks? nested_task_close(flow, qb, st, 0) && background_pixels(@mutable q, 0)
     };
     closed && blocks? |ses|::scan_q(
         flow,
@@ -796,7 +799,7 @@ public machine run_split(
             sbuf
         ) && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, e1, false, sbuf);
         let outcome: bool8 = match ok0 && rnd == 0 && !resumed {
-            false -> ok0 && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split, 8, sbuf),
+            false -> ok0 && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split { margin: 8 }, sbuf),
             true -> blocks? split_round0_body(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
         };
         outcome
@@ -1084,20 +1087,23 @@ public machine run_split(
             allowed_panic,
             1,
             sbuf
-        ) && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split, 24, sbuf) && blocks? |ses|::click(
+        ) && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split { margin: 24 }, sbuf)
+            && blocks? |ses|::click(flow, qb, st, 176, 704) && blocks? |ses|::key(flow, qb, "f2") && blocks? |ses|::click(flow, qb, st, 472, 724)
+            && blocks? |ses|::click(flow, qb, st, 648, 724) && blocks? split_text_q(
             flow,
             qb,
+            font,
             st,
-            176,
-            704
-        ) && blocks? |ses|::key(flow, qb, "f2") && blocks? |ses|::click(flow, qb, st, 472, 724) && blocks? |ses|::click(flow, qb, st, 648, 724)
-            && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 260, 690, "BAR HEIGHT", sbuf) && blocks? |ses|::click(
-            flow,
-            qb,
-            st,
-            728,
-            740
-        ) && blocks? split_px_q(
+            serial_s,
+            ppm_s,
+            png_s,
+            out_dir,
+            allowed_panic,
+            260,
+            690,
+            "BAR HEIGHT",
+            sbuf
+        ) && blocks? |ses|::click(flow, qb, st, 728, 740) && blocks? split_px_q(
             flow,
             qb,
             font,
@@ -1314,7 +1320,7 @@ public machine run_split(
                 ) && blocks? |ppm|::copy_file_stream(png_s, @dp.bytes[0..|qmp|::clamp_u64(dp.len, 1024)])
             }
         };
-        ok2 && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split, 8, sbuf)
+        ok2 && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split { margin: 8 }, sbuf)
     }
 }
 
@@ -2664,12 +2670,7 @@ public machine run_soak(
             flow,
             qb,
             "f1"
-        ) && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, tok_s, false, sbuf) && blocks? nested_app_close(
-            flow,
-            qb,
-            st,
-            max_d
-        ) && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, sbuf) && blocks? close_subtree(
+        ) && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, tok_s, false, sbuf) && blocks? close_subtree(
             flow,
             qb,
             font,
@@ -2679,10 +2680,9 @@ public machine run_soak(
             png_s,
             out_dir,
             allowed_panic,
-            SubtreeClose::Dock,
-            0,
+            SubtreeClose::Notes { depth: max_d },
             sbuf
-        );
+        ) && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Dock, sbuf);
         saved.len = 0;
         _ = |qmp|::buf_append(saved, tok_s);
         let outcome: bool8 = match ok_ui {
