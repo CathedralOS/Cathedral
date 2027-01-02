@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Boot an external application through the named installer
+
+- Added `desktop-signal-named` and a [release test guide](wiki/tools/packaging/programs.md#test-a-release). Start with a stock disk, install the separate workspace's Signal CXE under Beacon through the same path as `--install-app`, then create a user in the guest. The stock transaction adds no Preview entry.
+- On Rust-built Omega bfa4d2df, the installer selected fd580e1a and verified 1,982 prepared records. The catalogue launch, state check, toggle, close and disk guards passed on both QEMU boots. The harness self-test, format and format check passed.
+- The QEMU smoke image again matched the OsEmu run. The full desktop cold reopen, three VirtIO block boots and live database recovery passed, including exact revisions after precommit and lost-reply failures. Psi and native agreed on all 19 cases across scheduler, user tasks, storage format and engine, xHCI and Notes.
+
 ### Check desktop service compatibility before selecting an independent release
 
 - Read up to 168 service declaration bytes from the same chunks used to compute a named app's manifest. Reuse Matrix's stock offer filter and the platform version matcher. An optional unavailable import stays optional. Compare every stored program manifest with its dry-run digest before publishing a revision. Authority remains with the launch owner and broker.

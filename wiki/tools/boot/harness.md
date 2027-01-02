@@ -211,7 +211,7 @@ build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 \
   desktop-signal 600000 256 "$QEMU" "$OVMF" "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
 ```
 
-The Signal modes stage this file at the Preview path
+Except for `desktop-signal-named`, the Signal modes stage this file at the Preview path
 on a disposable disk without touching `build/preview.cxe` or the saved
 interactive volume. The [test](../../../tools/boot/desktop/runner/workloads_signal.omg)
 waits for Signal's icon on the second catalogue page, launches it and
@@ -220,6 +220,24 @@ color and produce a fresh commit record. After close and reclamation
 the guest boots again on the same disk, verifies the changed state and
 switches back. Both boots check disk guards. Inspect `signal-on.png`
 and `signal-off.png` under `build/boot-harness-rs/desktop-signal/`.
+
+### Install Signal by name and launch it
+
+Use the same external `build/signal.cxe` as above. Run
+
+```sh
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 \
+  desktop-signal-named 600000 256 "$QEMU" "$OVMF" "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+```
+
+The [desktop workload](../../../tools/boot/harness/workloads/desktop.omg)
+first builds a stock disk without Preview. It then calls the same
+[named installer](../../../tools/boot/harness/image/application.omg) as
+`--install-app`, with the fresh name `Beacon` and no previous manifest.
+Expect `STOCK_SELECTED Beacon`. The launcher still uses Signal's own icon
+and title. The user created on the first boot must discover it, launch
+it and save On. The same user must reopen On and save Off on the next boot.
+Both boots check the disk guards.
 
 ### Recover Signal after an interrupted save
 
@@ -697,7 +715,7 @@ disk verification can fall outside these intervals. Reject failed runs
 from a timing sample and retain their diagnostics. The serial, pixel and
 disk assertions still determine success.
 
-Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `virtio-volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `edu-window-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-signal`, `desktop-signal-recovery`, `desktop-signal-clipboard`, `desktop-signal-grow`, `desktop-signal-update`, `desktop-signal-denied`, `desktop-signal-remove`, `desktop-files`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
+Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `virtio-volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `edu-window-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-signal`, `desktop-signal-named`, `desktop-signal-recovery`, `desktop-signal-clipboard`, `desktop-signal-grow`, `desktop-signal-update`, `desktop-signal-denied`, `desktop-signal-remove`, `desktop-files`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 
 The `matrix-desktop-test` profile installs the nested Matrix and Colors probe in storage and runs a fresh boot followed by a cold boot on the same disk. `matrix-desktop-pressure-test` installs the spinner under the same nested Matrix and checks focus and scanout under its CPU ceiling. During provider loss, the [recovery probe](../../../source/distribution/desktop/lab/desktop/probes/providers.omg) submits each toggle once and [checks the durable result](../../../source/distribution/desktop/lab/desktop/probes/saves.omg) before checking the pixels. A timed-out health read can be repeated safely. Repeating the toggle would undo the change. `matrix-database-test` checks both private data roots against the seeded image. `database-recovery-test` injects provider stalls and lost replies in the guest.
 

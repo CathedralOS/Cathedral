@@ -153,7 +153,7 @@ F5 starts an
 [interpreted preview](wiki/tools/desktop/overview.md#run-an-independent-program)
 with Interaction and no storage. F9 adds private storage in memory.
 To develop an app, [create a separate Omega project](wiki/tools/packaging/programs.md#build-in-a-separate-workspace).
-[Try it in QEMU](wiki/tools/boot/harness.md#try-an-independently-built-app)
+[Test its release in QEMU](wiki/tools/packaging/programs.md#test-a-release)
 or [install it by name](wiki/tools/boot/harness.md#install-a-named-application)
 on a saved desktop disk.
 

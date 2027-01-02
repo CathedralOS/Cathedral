@@ -84,6 +84,28 @@ boot profile, stock native entry point or existing disk is required.
 before changing its appearance. The automated test checks the original
 colors and positions.
 
+### Test a release
+
+Before changing the example, [stage its CXE](../boot/harness.md#verify-an-external-cxe-across-cold-boots).
+Start with the named install. The remaining tests use their own disposable
+desktop images. They check the supplied Signal design, including its icon,
+marker positions and colors. If your app changes these, adapt the
+[UI probes](../../../tools/boot/desktop/runner/workloads_signal.omg).
+
+| Question | Guest check |
+| --- | --- |
+| Can a separate install reach the launcher and retain state? | [Named install and cold reopen](../boot/harness.md#install-signal-by-name-and-launch-it) |
+| Can another app receive a user-approved copy? | [Clipboard into Notes, undo, redo and explicit save](../boot/harness.md#copy-from-signal-to-notes) |
+| Does the app preserve private state after a failed save? | [Interrupt one commit, retry and cold boot again](../boot/harness.md#recover-signal-after-an-interrupted-save) |
+| What happens without a storage grant? | [Refusal and restoration](../boot/harness.md#check-the-storage-permission-boundary) |
+| Does a replacement read the previous format? | [Upgrade, write, roll back and read](../boot/harness.md#upgrade-and-roll-back-signal) |
+| Can removal preserve private state? | [Retire and reinstall](../boot/harness.md#remove-and-restore-the-app) |
+
+For your own release, use a separate offline desktop copy. Check the
+[required and optional service cases](../boot/harness.md#install-a-named-application)
+and save the manifest from each successful installation. Record which
+data formats each release can read before offering rollback.
+
 ### Build identity and release files
 
 For [child fault diagnosis](../hosted/diagnostics.md), archive
