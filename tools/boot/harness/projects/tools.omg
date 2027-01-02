@@ -400,7 +400,7 @@ machine run_one(
 
 // Exercise the OS-specific desktop commands shipped to VS Code. The reviewed
 // OVMF environment in omega-kernel/omginst2.omg uses a 256 MiB machine.
-machine f5_launch_memory(
+machine f5_launch_commands(
     repo: @[u8]
 ) -> bool8
     blocks?
@@ -440,11 +440,14 @@ machine f5_launch_memory(
         let outcome: bool8 = match blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable text[..], 16384) {
             |fs|::IoResult::Ok { count } -> {
                 let commands: @[u8] = @text[..|u|::clamp_u64(count, 16384)];
-                |u|::contains (commands, "\"value\": \"interactive-fresh\"") && |u|::contains (commands, "\"value\": \"interactive\"") && qualified(
+                !|u|::contains (commands, "${input:guest}-stage") && !|u|::contains (commands, "xargs -0 qemu-system") && |u|::contains (
                     commands,
-                    "windows_x86_64 ${input:guest} ",
+                    "\"value\": \"interactive-fresh\""
+                ) && |u|::contains (commands, "\"value\": \"interactive\"") && qualified(commands, "windows_x86_64 ${input:guest} ", 0) && qualified(
+                    commands,
+                    "linux_x86_64 ${input:guest} ",
                     0
-                ) && qualified(commands, "linux_x86_64 ${input:guest}-stage ", 0) && qualified(commands, "macos_arm64 ${input:guest}-stage ", 0)
+                ) && qualified(commands, "macos_arm64 ${input:guest} ", 0)
             },
             _ -> false
         };
@@ -485,15 +488,15 @@ public machine cmd_self_test_all(
     terminates?
     reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
-    let outcome: i32 = match blocks? f5_launch_memory(repo) {
+    let outcome: i32 = match blocks? f5_launch_commands(repo) {
         true -> {
-            |u|::info("[PASS] F5 desktop guest memory on Windows, Linux and macOS");
+            |u|::info("[PASS] F5 direct launch and 256 MiB guest on Windows, Linux and macOS");
             // Warm omega-kernel first so digest-tree caching is active for the full sweep.
             mutable ok_bin: |u|::PathBuf;
             _ = blocks? ensure_tool(repo, compiler, target, lib_root, "omega-kernel", @mutable ok_bin);
             blocks? walk(repo, compiler, target, lib_root, 0, SELF_TEST_TOOL_COUNT)
         },
-        false -> |u|::fail("[FAIL] F5 desktop launch commands must specify the qualified 256 MiB guest")
+        false -> |u|::fail("[FAIL] F5 must launch 256 MiB guests directly through the harness on all three hosts")
     };
     outcome
 

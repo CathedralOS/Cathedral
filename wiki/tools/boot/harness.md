@@ -82,14 +82,15 @@ When clang and ld.lld are available in `LLVM_BIN`, F5 also prepares all six stoc
 Windows additionally checks `C:\Program Files\LLVM\bin` and Linux looks alongside clang on PATH. Without LLVM it launches
 the built-in versions. See [stock application builds](#stock-application-builds).
 
-**QEMU** runs the full distribution with AC'97 audio. Windows starts QEMU
-from the harness. On Linux and macOS the terminal launches the staged
-`qemu.args` with the host's graphics and audio settings.
+**QEMU** runs the full distribution with AC'97 audio. On Windows, Linux and
+macOS the harness launches QEMU and waits for it to exit. The runner
+receives a [list of session variables](../../../tools/boot/window-session/environment.omg)
+for the display and audio backends. Use an absolute QEMU executable path.
 
-| QEMU choice | Windows mode | Linux and macOS mode | Disk under `build/boot-harness-rs/` |
-| --- | --- | --- | --- |
-| Fresh install | `interactive-fresh` | `interactive-fresh-stage` | Replaces only `<mode>/guest.raw` on each run. |
-| Saved install | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. |
+| QEMU choice | Mode | Disk under `build/boot-harness-rs/` |
+| --- | --- | --- |
+| Fresh install | `interactive-fresh` | Replaces only `interactive-fresh/guest.raw` on each run. |
+| Saved install | `interactive` | Creates or updates `cathedral-storage.raw`. |
 
 Use the [command line](#choosing-a-test) for automated tests and hosted
 checks. The kernel smoke test has no data disk. Guest tests use their own
@@ -175,14 +176,14 @@ If staging fails after LLVM is found, F5 stops with the build error. The next la
 
 For hardware acceleration or a custom app, use the harness from the
 terminal. Substitute one of these modes in the [fresh Linux command](../../../README.md#run-cathedral)
-in both the `--boot` arguments and the directory containing `qemu.args`.
+as the `--boot` mode.
 On Windows, use the example below. All three modes use disposable disks.
 
 | Purpose | Windows | Linux | macOS |
 | --- | --- | --- | --- |
-| Accelerated desktop | `interactive-hardware` | `interactive-hardware-stage` | Unavailable |
-| Preview an app | `interactive-app` | `interactive-app-stage` | `interactive-app-stage` |
-| Accelerated preview | `interactive-app-hardware` | `interactive-app-hardware-stage` | Unavailable |
+| Accelerated desktop | `interactive-hardware` | `interactive-hardware` | Unavailable |
+| Preview an app | `interactive-app` | `interactive-app` | `interactive-app` |
+| Accelerated preview | `interactive-app-hardware` | `interactive-app-hardware` | Unavailable |
 
 Acceleration requires Windows Hypervisor Platform on x86-64 Windows
 (`qemu-system-x86_64 -accel help` should list `whpx`) or access to
@@ -660,7 +661,7 @@ to boot independently while keeping the saved image for recovery.
 
 - `cathedral-harness --boot ... desktop` tests the default image with physical input, repeated launches, draft checks, cold-boot persistence, and host `volume-cli verify-desktop` on a disposable disk. See [Distribution navigation](../../architecture/distribution/index.md#desktop-composition).
 - `cathedral-harness --boot ... omega-desktop` composes and runs the desktop with the [standalone Omega stock matrix](../../architecture/distribution/workspace.md#matrix-process) as root and user template under `shell`, checking startup, user creation/login, self-configuration, Colors launch/paint/checker image through both matrices, QMP cursor tracking, focus click, and Enter color save.
-- `cathedral-harness --boot ... interactive-stage` emits NUL-delimited `qemu.args` in the mode directory. F5 launches that command from the host terminal with its graphics and audio environment.
+- `cathedral-harness --boot ... interactive-stage` emits NUL-delimited `qemu.args` in the mode directory. This prepares files for a manual launch and exits without running the guest. Use `interactive` to keep the disk locked during the run.
 - `cathedral-harness --boot ... desktop-audio` boots the ordinary F5 profile, creates a user and launches Tone through the chooser. The runner requests exclusive playback, checks the status color through mute and unmute, releases the request, clicks Tone’s stop button and checks that its process returns successfully. It records five AC97 WAV files for open, mute, unmute, close and reopen, and checks for the 375 Hz stereo pattern in the three playing phases. In each playing capture at least a quarter of the frames must sustain that cadence. Each quiet phase must contain at least 4,096 frames, lack the tone and have no more than 1% of frames at or above 32 PCM counts on either channel.
 - `cathedral-harness --boot ... desktop-lock` runs two cold boots on the ordinary F5 profile exercising [session locking](../../spec/human_surface/compositor_and_seat.md#session-locking) across both execution policies: signs in via the ordinary picker, opens Notes, types an unsaved draft (`keep`), checks a short OS press, opens protected recovery with a left OS hold and cancels sign out, locks with `F9` (interactive seat gating without suspension) and `F10` (interactive seat gating + kernel `TASK_SUSPEND`/`TASK_RESUME` subtree suspension), verifies the protected outer `SESSION LOCKED`/`UNLOCK` screen in slot 0 hides Notes pixels, absorbs credential/probe input (`bad`/`xyz`/`F1` and clicks over Notes) without leaking to slot 1 or allowing child `SLOT_SUSPEND`/`SEAT_LOCK` access, unlocks via both `Enter` and pointer click on `UNLOCK`, confirms exact unsaved draft retention, edits and saves (`keep ok`) through existing storage grants without redistribution, confirms sign out from right OS recovery, verifies persistence across cold reboot, and checks `volume-cli verify-guards`.
 - `cathedral-harness --boot ... desktop-live-recovery` runs five QEMU boots. It replaces physical input and the display compositor independently while Notes holds a draft, saves, and checks persistence after each cold boot. The final case checks [live update notices](../../architecture/distribution/session.md#live-update-notices) by observing a failed submission to an empty slot and a separate deferral from the editor. It suspends the entire user subtree before the OS hold, exercises recovery and dismisses the confirmation by pointer while the user cannot respond. It then kills the user session with Tone and Notes open. It checks the display and input reconnection markers, the account and warning at sign-in, and a fresh Notes draft. AC97 recordings check for Tone before the crash, silence at sign-in and playback after re-entry. A second failure must show the protected restart screen. Each case verifies the disk guards.

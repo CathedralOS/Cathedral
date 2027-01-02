@@ -1,0 +1,125 @@
+// Only the interactive runner and its QEMU process need the window
+// session. Keep credentials, loader settings and compiler variables out.
+use {system}/arguments/arguments.omg as args;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/slice.omg;
+
+public data Environment {
+    bytes: [u8; 32768];
+    starts: [u64; 16];
+    lengths: [u64; 16];
+    count: u64;
+}
+
+public machine read(
+    destination: @mutable Environment
+) -> bool8
+    reaches |proc_auth|::ProcessArguments
+{
+    destination.count = 0;
+    let keys: [@[u8]; 16] = [
+        "DISPLAY",
+        "XAUTHORITY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "XDG_SESSION_TYPE",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "PULSE_SERVER",
+        "PULSE_COOKIE",
+        "PIPEWIRE_REMOTE",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_DIRS",
+        "LANG",
+        "TMPDIR",
+        "SDL_VIDEODRIVER",
+        "SDL_AUDIODRIVER"
+    ];
+    collect(destination, @keys[..], 0, 0)
+
+    machine collect<'a>(
+        destination: @mutable Environment,
+        keys: @[@'a [u8]],
+        index: u64,
+        offset: u64
+    ) -> bool8
+        requires index <= keys.length && keys.length <= 16 && offset <= 32768
+        reaches |proc_auth|::ProcessArguments
+        terminates by keys.length - index
+    {
+        let result: bool8 = match {
+            index == keys.length -> true,
+            index < keys.length && destination.count < 16 && keys[index].length < 32768 - offset -> {
+                let name: @[u8] = keys[index];
+                let value: u64 = offset + name.length + 1;
+                destination.bytes[value - 1] = 61;
+                let read_result: |args|::EnvironmentRead = |args|::ProcessEnvironmentReader::read_variable(name, @mutable destination.bytes[value..]);
+                match read_result {
+                    |args|::EnvironmentRead::Missing -> collect(destination, keys, index + 1, offset),
+                    |args|::EnvironmentRead::Unsupported -> true,
+                    |args|::EnvironmentRead::Ok { length } ->
+                        match length <= 32768 - value && destination.count < 16 && |slice|::copy_bytes_range(
+                                name,
+                                @mutable destination.bytes[..],
+                                0,
+                                offset,
+                                name.length
+                            ) {
+                            true -> {
+                                destination.starts[destination.count] = offset;
+                                destination.lengths[destination.count] = value - offset + length;
+                                destination.count = destination.count + 1;
+                                collect(destination, keys, index + 1, value + length)
+                            },
+                            false -> false
+                        },
+                    _ -> false
+                }
+            },
+            _ -> false
+        };
+        result
+    }
+}
+
+public machine entries<'a>(
+    source: @'a Environment
+) -> [@'a [u8]; 16]
+    reaches none
+{
+    let result: [@'a [u8]; 16] = [
+        entry(source, 0),
+        entry(source, 1),
+        entry(source, 2),
+        entry(source, 3),
+        entry(source, 4),
+        entry(source, 5),
+        entry(source, 6),
+        entry(source, 7),
+        entry(source, 8),
+        entry(source, 9),
+        entry(source, 10),
+        entry(source, 11),
+        entry(source, 12),
+        entry(source, 13),
+        entry(source, 14),
+        entry(source, 15)
+    ];
+    result
+
+    machine entry<'a>(
+        source: @'a Environment,
+        index: u64
+    ) -> @'a [u8]
+        requires index < 16
+        reaches none
+    {
+        let start: u64 = source.starts[index];
+        let length: u64 = source.lengths[index];
+        let result: @'a [u8] = match index < source.count && start <= 32768 && length <= 32768 - start {
+            true -> @source.bytes[start..start + length],
+            false -> ""
+        };
+        result
+    }
+}

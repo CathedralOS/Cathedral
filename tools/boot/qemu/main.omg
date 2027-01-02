@@ -2,6 +2,7 @@
 // Uses native `ConsoleProcessService`, `NetworkService`, `Filesystem`,
 // `TimeHost`, `ProcessArgumentReader`, and `Console`.
 
+use {window_session}/environment.omg as window;
 use display/png.omg;
 use qmp.omg;
 use checks/qmp_colors_suites.omg as qcs;
@@ -2264,7 +2265,7 @@ machine spawn_interactive_child<'p>(
     cwd: @[u8]
 ) -> |cp|::SpawnOutcome
     blocks?
-    reaches |launch_auth|::ProgramLaunch
+    reaches |proc_auth|::ProcessArguments + |launch_auth|::ProgramLaunch
 {
     let n: u64 = |qmp|::clamp_u64(cargs.count, CHILD_MAX_ARGS);
     let arr: [@'p [u8]; 48] = [
@@ -2317,20 +2318,26 @@ machine spawn_interactive_child<'p>(
         child_arg_at(cargs, 46),
         child_arg_at(cargs, 47)
     ];
-    let empty_env: [@[u8]; 1] = [""];
+    mutable session: |window|::Environment;
+    let ready: bool8 = |window|::read(@mutable session);
+    let environment: [@[u8]; 16] = |window|::entries(@session);
     let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
         stdin: |cp|::StreamMode::Inherit,
         stdout: |cp|::StreamMode::Inherit,
         stderr: |cp|::StreamMode::Inherit
     };
-    blocks? |cp|::ConsoleProcessService::spawn(exe, @arr[0..n], cwd, @empty_env[0..0], stdio)
+    let child: |cp|::SpawnOutcome = match ready && session.count <= 16 {
+        true -> blocks? |cp|::ConsoleProcessService::spawn(exe, @arr[0..n], cwd, @environment[0..session.count], stdio),
+        false -> |cp|::SpawnOutcome::Error { kind: |cp|::ProcessErrorKind::InvalidInput }
+    };
+    child
 }
 
 machine run_interactive(
     slab: @ArgSlab
 ) -> i32
     blocks?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+    reaches |proc_auth|::ProcessArguments + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
     terminates?
 {
     // --interactive <output-dir> -- <exe> [args...]
@@ -2481,7 +2488,7 @@ public machine main()
         slab: @ArgSlab
     ) -> i32
         blocks?
-        reaches |proc_auth|::StandardInput + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+        reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardInput + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkServe + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
         terminates?
     {
         let outcome: i32 = match slab.count >= 2 {

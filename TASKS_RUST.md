@@ -6,6 +6,13 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Keep the saved guest locked during F5 on Linux and macOS
+
+- F5 and the README use the direct harness launch on all hosts. A [shared list](tools/boot/window-session/environment.omg) passes display and sound settings to the interactive runner and QEMU only. The host self-test requires 256 MiB and direct launch. It refused staged macOS and wrong-memory Linux and Windows fixtures.
+- Direct Linux QEMU reached the user chooser. Confirmed the child received the audio setting and excluded an unrelated environment variable. Both locks were held and compaction and named installation refused. After exit installed the independently built starter as Lighthouse, verified 1,996 records and the unchanged desktop receipt, then created a user and launched and edited the app across two guarded QEMU boots. Moved the disposable disk and its receipts out of the saved location afterwards.
+- The runner preserved spaces in display settings and kept session values out of staged arguments. Windows x64 and macOS ARM64 compiler checks passed. QEMU was headless here. Native window and audio presentation on these hosts remain untested.
+- Desktop capacity refused writes with zero physical changes. The two-boot desktop suite passed offline verification. Layout, ABI, all 26 host checks, full smoke and OsEmu 27/27 passed.
+
 ### Serialize disk writes across the volume CLI and saved interactive runs
 
 - Moved host locking into [file-locks](tools/hosted/file-locks/locks.omg). The desktop session lock spans harness operations. Volume writers and the harness's direct saved QEMU child use an adjacent writer lock. Retired the fixture lock stub. Separate files avoid Windows positioned I/O conflicts. Manually launched guests and alternate paths still require exclusive access.

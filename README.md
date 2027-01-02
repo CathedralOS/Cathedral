@@ -186,11 +186,12 @@ For a fresh full OS boot on Linux, run the following commands.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
-build/host/harness/cathedral_harness --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-fresh-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
-(cd build/boot-harness-rs/interactive-fresh-stage && xargs -0 qemu-system-x86_64 < qemu.args)
+build/host/harness/cathedral_harness --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-fresh 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
 ```
 
-The QEMU process inherits the terminal's graphical session and audio settings.
+The harness passes [selected graphics and audio settings](tools/boot/window-session/environment.omg)
+to QEMU. Use `interactive` for a saved install. The harness keeps the
+saved disk locked until QEMU exits.
 The automated `matrix-desktop-test` boot mode exercises the nested desktop and
 persistence suite. For a shorter edit cycle, [choose a hosted check or an
 installed test with controlled services](wiki/tools/boot/harness.md#choosing-a-test).

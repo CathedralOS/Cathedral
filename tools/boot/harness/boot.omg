@@ -5,6 +5,7 @@ use {system}/time/time.omg;
 use {system}/time/time_host.omg;
 use timing.omg;
 use {file_locks}/locks.omg;
+use {window_session}/environment.omg as window;
 use workloads/network_peer.omg as peer;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -434,9 +435,26 @@ machine dispatch_qemu(
             };
             let pre: [@[u8]; 2] = [command, out_dir];
             let accelerator: @[u8] = |modes|::window_accelerator(mode, target);
-            match |modes|::uses_saved_disk(mode) {
-                false -> blocks? |qemu|::spawn_machine(qr_bin, @pre[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo, accelerator),
-                true ->
+            mutable session: |window|::Environment;
+            let ready: bool8 = |modes|::stage_window(mode) || |window|::read(@mutable session);
+            let environment: [@[u8]; 16] = |window|::entries(@session);
+            match {
+                !ready || session.count > 16 -> |u|::fail("boot: cannot read window session settings"),
+                !|modes|::uses_saved_disk(mode) ->
+                    blocks? |qemu|::spawn_machine(
+                        qr_bin,
+                        @pre[..],
+                        memory_mib,
+                        qemu_exe,
+                        oa,
+                        staged.has_disk,
+                        disk_arg,
+                        false,
+                        repo,
+                        accelerator,
+                        @environment[0..session.count]
+                    ),
+                _ ->
                     match blocks? |locks|::adjacent(|u|::pslice(@staged.disk_path), |locks|::Scope::Writer) {
                         |locks|::Acquisition::Held { file } -> {
                             let status: i32 = blocks? |qemu|::spawn_machine(
@@ -449,7 +467,8 @@ machine dispatch_qemu(
                                 disk_arg,
                                 false,
                                 repo,
-                                accelerator
+                                accelerator,
+                                @environment[0..session.count]
                             );
                             _ = blocks? |locks|::release(file);
                             status
