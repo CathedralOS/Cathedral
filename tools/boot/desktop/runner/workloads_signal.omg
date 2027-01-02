@@ -118,10 +118,12 @@ machine active(
         before_edit,
         sbuf
     );
+    let clipboard: bool8 = |qmp|::bytes_eq(phase, "clipboard");
+    let copied: bool8 = changed && (!clipboard || reboot || (blocks? |ses|::key(flow, qb, "f8") && blocks? |ses|::key(flow, qb, "c")));
     let before_close: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
     mutable blank: |ppm|::QueryList;
     |ppm|::q_init(@mutable blank);
-    let done: bool8 = changed && blocks? |desktop|::app_close(flow, qb, st) && |ppm|::q_add_px(@mutable blank, 13, 18, 16, 24, 39) && blocks? |ses|::scan_q(
+    let done: bool8 = copied && blocks? |desktop|::app_close(flow, qb, st) && |ppm|::q_add_px(@mutable blank, 13, 18, 16, 24, 39) && blocks? |ses|::scan_q(
         flow,
         qb,
         font,
@@ -146,6 +148,7 @@ machine active(
     ) == 0;
     let ok: bool8 = match {
         !done -> false,
+        clipboard -> blocks? check_clipboard(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, reboot, sbuf),
         denied && !no_write -> |ses|::fail_msg("Signal storage refusal did not leave a clean serial interval"),
         denied -> {
             |console|::Console::write_line("PASS: Signal received UNAVAILABLE, blocked the edit and closed without a commit");
@@ -302,4 +305,95 @@ machine removed(
         false -> {}
     };
     saved
+}
+
+machine check_clipboard(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    reboot: bool8,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
+    // Signal is gone. Return to the first page, wait for the Notes icon
+    // and open its own private document in the reclaimed slot.
+    mutable first: |ppm|::QueryList;
+    |ppm|::q_init(@mutable first);
+    let expected: @[u8] = match reboot {
+        true -> "on",
+        false -> ""
+    };
+    let opened: bool8 = blocks? |ses|::click(flow, qb, st, 661, 720) && |ppm|::q_add_px(@mutable first, 322, 708, 136, 204, 255) && blocks? |ses|::scan_q(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        @first,
+        |ses|::SER_NONE,
+        "",
+        0,
+        0,
+        "back to Notes",
+        sbuf
+    ) && blocks? |desktop|::click_chrome(flow, qb, st, 1) && blocks? |desktop|::check_note(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        expected,
+        0,
+        |qmp|::NOT_FOUND,
+        sbuf
+    );
+    let ok: bool8 = match {
+        !opened -> false,
+        reboot -> {
+            |console|::Console::write_line("PASS: Notes reopened the saved Signal text after cold boot");
+            true
+        },
+        _ -> {
+            let pasted: bool8 = blocks? |desktop|::focus_app(flow, qb, st) && blocks? |ses|::key(flow, qb, "f8") && blocks? |ses|::key(flow, qb, "v")
+                && blocks? |desktop|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "on", 1, |qmp|::NOT_FOUND, sbuf)
+                && blocks? |ses|::key(flow, qb, "f1") && blocks? |desktop|::check_note(
+                flow,
+                qb,
+                font,
+                st,
+                serial_s,
+                ppm_s,
+                png_s,
+                out_dir,
+                allowed_panic,
+                "on",
+                0,
+                |qmp|::NOT_FOUND,
+                sbuf
+            );
+            match pasted {
+                true -> |console|::Console::write_line("PASS: Notes pasted Signal text into an unsaved draft and saved on F1"),
+                false -> {}
+            };
+            pasted
+        }
+    };
+    ok
 }

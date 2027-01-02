@@ -1,0 +1,143 @@
+// Stock desktop Interaction extension. A clipboard belongs to one desktop.
+// Key presses come from its parent seat, never from request payloads.
+use {omega}/language/core/math/nat.omg;
+
+public const COPY: u64 = 0x3159504f43504c43;
+public const PASTE: u64 = 0x3154534150504c43;
+public const PREFIX: u64 = 14; // F8
+public const COPY_KEY: u64 = 17; // C
+public const PASTE_KEY: u64 = 36; // V
+const WINDOW: u64 = 300;
+
+public data Recipient [copy] {
+    slot: u64;
+    incarnation: u64;
+    epoch: u64;
+    channel: u64;
+    cycle: u64;
+}
+
+public data Clipboard {
+    content: [u64; 8];
+    target: Recipient;
+    started: u64;
+    pending: u64;
+}
+
+public machine cancel(
+    board: @mutable Clipboard
+) {
+    board.pending = 0;
+}
+
+machine current(
+    board: @Clipboard,
+    target: Recipient,
+    now: u64
+) -> bool8 {
+    target.slot != 0 && target.incarnation != 0 && target.epoch != 0 && target.channel != 0 && target.cycle != 0 && target.slot == board.target.slot
+        && target.incarnation == board.target.incarnation && target.epoch == board.target.epoch && target.channel == board.target.channel && target.cycle == board.target.cycle
+        && now -% board.started < WINDOW
+}
+
+public machine press(
+    board: @mutable Clipboard,
+    target: Recipient,
+    key: u64,
+    now: u64
+) {
+    let armed: bool8 = board.pending == PREFIX && current(board, target, now);
+    board.pending = match {
+        key == PREFIX -> PREFIX,
+        armed && key == COPY_KEY -> COPY,
+        armed && key == PASTE_KEY -> PASTE,
+        _ -> 0
+    };
+    board.target = target;
+    board.started = now;
+}
+
+public machine byte_at(
+    words: @[u64; 8],
+    index: u64
+) -> u8
+    requires index < 40
+{
+    ((words[3 + index / 8] >>((index % 8) * 8)) & 255) as u8
+}
+
+public machine canonical(
+    words: @[u64; 8]
+) -> bool8 {
+    words[2] <= 40 && check(words, 0)
+
+    machine check(
+        words: @[u64; 8],
+        index: u64
+    ) -> bool8
+        terminates by index -> |nat|::Nat::IncreasingTo(40u64)
+    {
+        transition index < 40 {
+            true -> inspect(words, index),
+            false -> (true)
+        }
+    }
+
+    machine inspect(
+        words: @[u64; 8],
+        index: u64
+    ) -> bool8
+        requires index < 40
+        terminates by index -> |nat|::Nat::IncreasingTo(40u64)
+    {
+        let value: u8 = byte_at(words, index);
+        let valid: bool8 = match index < words[2] {
+            true -> value >= 32 && value <= 126,
+            false -> value == 0
+        };
+        transition valid {
+            true -> check(words, index + 1),
+            false -> (false)
+        }
+    }
+}
+
+// Spend the recipient's gesture before decoding. No caller can probe the
+// presence, size or contents of a copy without a fresh paste gesture.
+public machine request(
+    board: @mutable Clipboard,
+    target: Recipient,
+    now: u64,
+    words: @[u64; 8],
+    denied: u64
+) -> [u64; 8] {
+    let refusal: [u64; 8] = [denied, 0, 0, 0, 0, 0, 0, 0];
+    let pending: u64 = board.pending;
+    let authorized: bool8 = current(board, target, now) && pending == words[0] && words[1] == target.epoch && canonical(words);
+    match target.slot == board.target.slot {
+        true -> cancel(board),
+        false -> {}
+    };
+    let result: [u64; 8] = match {
+        authorized && pending == COPY && words[2] > 0 -> {
+            board.content = [
+                0,
+                0,
+                words[2],
+                words[3],
+                words[4],
+                words[5],
+                words[6],
+                words[7]
+            ];
+            [0, target.epoch, 0, 0, 0, 0, 0, 0]
+        },
+        authorized && pending == PASTE && words[2] == 0 && board.content[2] > 0 -> {
+            mutable reply: [u64; 8] = board.content;
+            reply[1] = target.epoch;
+            reply
+        },
+        _ -> refusal
+    };
+    result
+}

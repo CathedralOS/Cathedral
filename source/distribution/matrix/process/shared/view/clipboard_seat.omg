@@ -1,0 +1,110 @@
+use {protocol}/main.omg as wire;
+// Only a press delivered from the parent seat can authorize a transfer.
+// Locally granted producers never reach this path, even with matching names.
+use {delivery}/clipboard.omg;
+use {runtime}/time.omg;
+use {runtime}/kernel.omg;
+use {world}/input/main.omg as input;
+use {world}/events.omg;
+use {world}/names.omg;
+use {world}/level.omg;
+use state.omg as shared_state;
+
+machine recipient(
+    context: @|shared_state|::State,
+    index: u64
+) -> |clipboard|::Recipient {
+    let none: |clipboard|::Recipient;
+    let result: |clipboard|::Recipient = match context.desktop && context.has_parent && index < 4 {
+        true -> {
+            let stream: |input|::Stream = context.world.input.streams[index];
+            let group: |input|::Group = context.world.input.groups[stream.group];
+            match stream.id.inherited && !stream.retiring && !group.retiring && group.focus >= 2 && group.focus <= 4 {
+                true -> focused(context, group.focus - 1, stream),
+                false -> none
+            }
+        },
+        false -> none
+    };
+    result
+
+    machine focused(
+        context: @|shared_state|::State,
+        slot: u64,
+        stream: |input|::Stream
+    ) -> |clipboard|::Recipient
+        requires slot <= 3
+    {
+        let none: |clipboard|::Recipient;
+        let incarnation: u64 = context.slots[slot].listener.incarnation;
+        let epoch: u64 = context.world.children[slot].grant.epoch;
+        let valid: bool8 = context.slots[slot].live && !context.retire_after_present[slot] && !context.world.children[slot].locked && !context.world.children[slot].hidden
+            && |level|::binding_matches(@context.world, slot, incarnation, epoch);
+        transition valid {
+            true -> (|clipboard|::Recipient { slot: slot, incarnation: incarnation, epoch: epoch, channel: stream.id.value, cycle: stream.cursor_cycle }),
+            false -> (none)
+        }
+    }
+}
+
+public machine observe(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    snapshot: @[u64; 8],
+    previous: @[u64; 5],
+    valid: bool8
+)
+    reaches none
+{
+    let kind: u64 = snapshot[5] & 255;
+    match {
+        !valid || kind == |wire|::CANCEL || kind == |wire|::CANCEL_KEYS || kind == |wire|::RETIRED || (kind == |wire|::POINTER && ((snapshot[5] >> 8) & 7) != 0) ->
+            |clipboard|::cancel(@mutable context.clipboard),
+        kind == |wire|::KEY && snapshot[7] == |wire|::PRESS && (snapshot[6] == |clipboard|::PREFIX || context.clipboard.pending != 0) -> {
+            let index: u64 = |input|::stream_of(@context.world.input, |names|::upstream(snapshot[5] >> 32));
+            let target: |clipboard|::Recipient = recipient(context, index);
+            let slot: u64 = target.slot;
+            match slot > 0 && slot < 5 && index < 4 && context.world.children[slot].next_event != previous[slot] && delivered(
+                    @context.world.children[slot].queues[index],
+                    context.world.children[slot].next_event,
+                    snapshot[6]
+                ) {
+                true -> {
+                    let tick: |time|::Tick = |time|::read(gate, context.clock);
+                    match tick {
+                        |time|::Tick::Read { value } -> |clipboard|::press(@mutable context.clipboard, target, snapshot[6], value),
+                        _ -> |clipboard|::cancel(@mutable context.clipboard)
+                    };
+                },
+                false -> |clipboard|::cancel(@mutable context.clipboard)
+            };
+        },
+        _ -> {}
+    };
+}
+
+machine delivered(
+    queue: @|events|::Queue,
+    order: u64,
+    key: u64
+) -> bool8 {
+    let length: u64 = queue.len;
+    length > 0 && length <= 17 && queue.orders[length - 1] == order && queue.entries[length - 1] == |events|::pack(|wire|::KEY, key, |wire|::PRESS, 0)
+}
+
+public machine request(
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    now: u64,
+    words: @[u64; 8]
+) -> [u64; 8] {
+    let index: u64 = |input|::stream_of(@context.world.input, |names|::upstream(context.clipboard.target.channel));
+    let target: |clipboard|::Recipient = recipient(context, index);
+    let denied: [u64; 8] = [|kernel|::DENIED, 0, 0, 0, 0, 0, 0, 0];
+    let result: [u64; 8] = match target.slot == slot && target.incarnation == incarnation {
+        true -> |clipboard|::request(@mutable context.clipboard, target, now, words, |kernel|::DENIED),
+        false -> denied
+    };
+    result
+}

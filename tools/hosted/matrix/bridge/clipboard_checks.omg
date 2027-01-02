@@ -1,0 +1,77 @@
+use {delivery}/clipboard.omg;
+use assertion.omg;
+
+// A second app can receive the bytes after a fresh gesture. No launch,
+// storage identifier or authority is included in the reply.
+public machine verify()
+    crashes? Trap
+{
+    mutable board: |clipboard|::Clipboard;
+    let writer: |clipboard|::Recipient = |clipboard|::Recipient { slot: 1, incarnation: 9, epoch: 2, channel: 5, cycle: 1 };
+    let reader: |clipboard|::Recipient = |clipboard|::Recipient { slot: 2, incarnation: 7, epoch: 3, channel: 5, cycle: 1 };
+    let copy: [u64; 8] = [|clipboard|::COPY, 2, 2, 0x6e6f, 0, 0, 0, 0];
+    let paste: [u64; 8] = [|clipboard|::PASTE, 3, 0, 0, 0, 0, 0, 0];
+    |assertion|::require(|clipboard|::request(@mutable board, writer, 1, @copy, 17)[0] == 17);
+    |clipboard|::press(@mutable board, writer, |clipboard|::PREFIX, 2);
+    |clipboard|::press(@mutable board, writer, |clipboard|::COPY_KEY, 3);
+    |assertion|::require(|clipboard|::request(@mutable board, writer, 4, @copy, 17)[0] == 0);
+    |assertion|::require(|clipboard|::request(@mutable board, reader, 5, @paste, 17)[0] == 17);
+    |clipboard|::press(@mutable board, writer, |clipboard|::PREFIX, 6);
+    |clipboard|::press(@mutable board, reader, |clipboard|::PASTE_KEY, 7);
+    |assertion|::require(|clipboard|::request(@mutable board, reader, 8, @paste, 17)[0] == 17);
+    mutable changed: |clipboard|::Recipient = reader;
+    changed.incarnation = 8;
+    denied(@mutable board, reader, changed, @paste, 22);
+    changed = reader;
+    changed.epoch = 4;
+    denied(@mutable board, reader, changed, @paste, 22);
+    changed = reader;
+    changed.channel = 1;
+    denied(@mutable board, reader, changed, @paste, 22);
+    changed = reader;
+    changed.cycle = 2;
+    denied(@mutable board, reader, changed, @paste, 22);
+    denied(@mutable board, reader, reader, @paste, 400);
+    mutable extra: [u64; 8] = paste;
+    extra[7] = 1;
+    denied(@mutable board, reader, reader, @extra, 22);
+    mutable invalid: [u64; 8] = copy;
+    invalid[3] = 0x616263;
+    refused(@mutable board, writer, @invalid);
+    invalid[3] = 0x610a;
+    refused(@mutable board, writer, @invalid);
+    invalid[2] = 41;
+    refused(@mutable board, writer, @invalid);
+    |clipboard|::press(@mutable board, reader, |clipboard|::PREFIX, 40);
+    |clipboard|::press(@mutable board, reader, |clipboard|::PASTE_KEY, 41);
+    let text: [u64; 8] = |clipboard|::request(@mutable board, reader, 42, @paste, 17);
+    |assertion|::require(text[0] == 0 && text[1] == 3 && text[2] == 2 && text[3] == 0x6e6f && |clipboard|::canonical(@text));
+    |assertion|::require(|clipboard|::request(@mutable board, reader, 43, @paste, 17)[0] == 17);
+}
+
+machine denied(
+    board: @mutable |clipboard|::Clipboard,
+    reader: |clipboard|::Recipient,
+    caller: |clipboard|::Recipient,
+    request: @[u64; 8],
+    now: u64
+)
+    crashes? Trap
+{
+    |clipboard|::press(board, reader, |clipboard|::PREFIX, 20);
+    |clipboard|::press(board, reader, |clipboard|::PASTE_KEY, 21);
+    let result: [u64; 8] = |clipboard|::request(board, caller, now, request, 17);
+    |assertion|::require(result[0] == 17 && result[2] == 0 && result[3] == 0 && board.pending == 0);
+}
+
+machine refused(
+    board: @mutable |clipboard|::Clipboard,
+    writer: |clipboard|::Recipient,
+    copy: @[u64; 8]
+)
+    crashes? Trap
+{
+    |clipboard|::press(board, writer, |clipboard|::PREFIX, 30);
+    |clipboard|::press(board, writer, |clipboard|::COPY_KEY, 31);
+    |assertion|::require(|clipboard|::request(board, writer, 32, copy, 17)[0] == 17 && board.pending == 0);
+}

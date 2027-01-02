@@ -48,6 +48,11 @@ moves a marker between the left and right sides and uses amber for a
 storage error. If the broker refuses storage with `UNAVAILABLE`, Signal
 keeps interaction, shows a centered amber marker and blocks edits locally.
 See the [permission test](../boot/harness.md#check-the-storage-permission-boundary).
+Press **F8** then **C** to copy `on` or `off` to the
+[desktop clipboard](../../architecture/distribution/documents.md#desktop-clipboard).
+In Notes press **F8** then **V** to paste. The optional copy request uses
+the same Interaction connection. See the [two-boot test](../boot/harness.md#copy-from-signal-to-notes).
+
 With storage available, press Enter to change the saved position. It needs the
 interaction and storage contracts and requests no child slots.
 

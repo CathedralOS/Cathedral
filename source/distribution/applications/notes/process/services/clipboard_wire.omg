@@ -1,0 +1,84 @@
+use {omega}/language/core/math/nat.omg;
+use {delivery}/clipboard.omg;
+use {app}/operations.omg;
+
+public machine paste(
+    epoch: u64
+) -> [u64; 8] {
+    [|clipboard|::PASTE, epoch, 0, 0, 0, 0, 0, 0]
+}
+
+public machine copy(
+    epoch: u64,
+    draft: @[u8; 240],
+    length: u64
+) -> [u64; 8] {
+    mutable words: [u64; 8] = [|clipboard|::COPY, epoch, 0, 0, 0, 0, 0, 0];
+    match length <= 40 {
+        true -> {
+            words[2] = length;
+            pack(@mutable words, draft, length, 0);
+        },
+        false -> {}
+    };
+    let result: [u64; 8] = match |clipboard|::canonical(@words) {
+        true -> words,
+        false -> [|clipboard|::COPY, epoch, 0, 0, 0, 0, 0, 0]
+    };
+    result
+}
+
+machine pack(
+    words: @mutable [u64; 8],
+    draft: @[u8; 240],
+    length: u64,
+    index: u64
+)
+    terminates by index -> |nat|::Nat::IncreasingTo(40u64)
+{
+    match index < 40 && index < length {
+        true -> {
+            let word: u64 = 3 + index / 8;
+            words[word] = words[word] | ((draft[index] as u64) <<% ((index % 8) * 8));
+        },
+        false -> {}
+    };
+    transition index < 40 && index < length {
+        true -> pack(words, draft, length, index + 1),
+        false -> {}
+    }
+}
+
+public machine receive(
+    epoch: u64,
+    words: @[u64; 8]
+) -> |operations|::Reply {
+    let result: |operations|::Reply = match words[0] == 0 && words[1] == epoch && words[2] > 0 && |clipboard|::canonical(words) {
+        true -> {
+            mutable bytes: [u8; 40];
+            unpack(@mutable bytes, words, 0);
+            |operations|::Reply::Pasted { length: words[2], bytes: bytes }
+        },
+        false -> |operations|::Reply::Complete
+    };
+    result
+}
+
+machine unpack(
+    bytes: @mutable [u8; 40],
+    words: @[u64; 8],
+    index: u64
+)
+    terminates by index -> |nat|::Nat::IncreasingTo(40u64)
+{
+    match index < 40 && index < words[2] {
+        true -> {
+            bytes[index] = |clipboard|::byte_at(words, index);
+        },
+        false -> {}
+    };
+    transition index < 40 && index < words[2] {
+        true -> unpack(bytes, words, index + 1),
+        false -> {}
+    }
+}

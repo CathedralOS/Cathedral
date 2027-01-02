@@ -2,6 +2,45 @@
 
 [Distribution guide](index.md) · [Specification](../../spec/README.md)
 
+## Desktop clipboard
+
+Within one installed desktop press **F8**, release it and press **C**
+to copy from the focused app. Focus a recipient and press **F8**, then
+**V** to paste. [Signal](../../tools/packaging/programs.md#build-in-a-separate-workspace)
+offers its displayed switch position. [Notes](apps/notes.md) supports both
+commands. Closing the source leaves a copy in that desktop's memory until
+another successful copy or the end of the desktop instance. Nested desktops
+have separate clipboards. Avoid copying secrets. The receiving app can
+retain pasted text.
+
+The [stock Matrix](../../../source/distribution/matrix/process/shared/view/clipboard_seat.omg)
+observes key presses delivered from the parent seat to an app's input queue.
+An app's local input producer cannot issue these gestures. Both presses must
+reach the same focused app on the same stream and view. Each step expires
+after 300 ticks. A different press, pointer click or input cancellation
+interrupts the sequence. The broker checks the active slot, process
+incarnation, grant epoch, stream, interruption cycle and Interaction import
+at use. One gesture allows one request. A client cannot enumerate contents.
+
+Implement this optional [Interaction convention](../../../source/distribution/desktop/documents/clipboard.omg)
+using eight 64-bit words without attachments. The stock desktop uses the
+following encoding.
+
+| Word | Copy request | Paste request | Successful reply |
+| --- | --- | --- | --- |
+| 0 | `0x3159504f43504c43` | `0x3154534150504c43` | Zero |
+| 1 | Current view epoch | Current view epoch | Requester's epoch |
+| 2 | Byte length, 1–40 | Zero | Pasted length or zero for copy |
+| 3–7 | Text | All zero | Pasted text or all zero for copy |
+
+Pack printable ASCII bytes from the least significant byte of word 3
+and zero all unused bytes. Check the status, epoch, length, character set
+and padding before accepting text. A refused copy leaves the previous
+clipboard intact. An absent copy, expired permission or unsupported owner
+may deny the request. Leave the draft alone on failure and wait for a new
+gesture. No path, storage identifier, service handle or application-specific
+storage format travels with the text.
+
 ## Files and shared documents
 
 [Source](../../../source/distribution/desktop/documents/)

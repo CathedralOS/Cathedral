@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Exchange text between an external app and Notes
+
+- [Stock clipboard](wiki/architecture/distribution/documents.md#desktop-clipboard) accepts one bounded Interaction request after F8 then C or V. The owner verifies parent-seat delivery, focus, epoch, incarnation, stream and interruption cycle. No storage authority, handles, kernel API or durable clipboard. [Notes](wiki/architecture/distribution/apps/notes.md) validates the entire paste before editing.
+- Rust-built Omega e2847167, Linux x86-64. Created a separate Signal project with `--new-app`, built it with `--build-app`, and staged the resulting CXE. [desktop-signal-clipboard](wiki/tools/boot/harness.md#copy-from-signal-to-notes) passed both QEMU TCG boots with 256 MiB and both disk guards. Signal copied `on`, closed and was reclaimed. Notes showed a dirty draft before F1. On reboot Signal changed to off and Notes reopened `on`.
+- Hosted desktop policy checks pass for stale/replayed requests, refused and malformed copies, timeout, recipient identity, middle insertion, repeat and atomic refusal. Harness self-test, changed-source formatting, source layout (961 edges), ELF and both ABI checks passed.
+
 ### Independent application and storage verification on 24cce2e8
 
 Start with [a separate workspace](wiki/tools/packaging/programs.md#build-in-a-separate-workspace), [cold-boot tests](wiki/tools/boot/harness.md#verify-an-external-cxe-across-cold-boots) and [named installation](wiki/tools/boot/harness.md#install-a-named-application). Keep the exact release files. Installation assumes a trusted host and offline disk. Retiring an application retains its data.

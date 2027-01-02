@@ -1,3 +1,4 @@
+use {notes}/session/clipboard_edit.omg;
 use {omega}/language/core/math/nat.omg;
 use {notes}/main.omg as notes;
 use {notes}/state.omg as local_state;
@@ -119,4 +120,43 @@ machine type_note(
         |document|::edit(session, 0, text[position] as u64);
         type_note(session, text, position + 1u64)
     }
+}
+
+// A paste is one draft edit, even in the middle of a document. Invalid
+// suffixes and insufficient room must leave the entire draft untouched.
+public machine paste()
+    crashes? Trap
+{
+    mutable editor: |local_state|::State;
+    editor.loaded = true;
+    editor.epoch = 8;
+    editor.length = 2;
+    editor.cursor = 1;
+    editor.draft[0] = 97;
+    editor.draft[1] = 98;
+    editor.revision = 7;
+    editor.more = true;
+    _ = |clipboard_edit|::key(@mutable editor, 4, 14, 1);
+    _ = |clipboard_edit|::key(@mutable editor, 4, 14, 0);
+    let request: |operations|::Command = |clipboard_edit|::key(@mutable editor, 4, 36, 1);
+    |assertion|::require(request in |operations|::Command::PasteText && editor.phase in |local_state|::Phase::TextTransferred);
+    mutable bytes: [u8; 40];
+    bytes[0] = 111;
+    bytes[1] = 110;
+    let pasted: |operations|::Completion = |operations|::Completion {
+        transport_status: 0,
+        reply: |operations|::Reply::Pasted { length: 2, bytes: bytes }
+    };
+    _ = |notes|::advance(@mutable editor, @pasted);
+    |assertion|::require(editor.length == 4 && editor.cursor == 3 && editor.draft[0] == 97 && editor.draft[1] == 111 && editor.draft[2] == 110
+        && editor.draft[3] == 98 && editor.dirty && editor.revision == 7 && editor.saved_length == 0);
+    _ = |clipboard_edit|::key(@mutable editor, 4, 36, 2);
+    |assertion|::require(editor.length == 4 && editor.cursor == 3);
+    editor.dirty = false;
+    bytes[1] = 65;
+    _ = |clipboard_edit|::finish(@mutable editor, |operations|::Reply::Pasted { length: 2, bytes: bytes });
+    |assertion|::require(editor.length == 4 && editor.cursor == 3 && editor.draft[3] == 98 && !editor.dirty);
+    editor.length = 239;
+    _ = |clipboard_edit|::finish(@mutable editor, pasted.reply);
+    |assertion|::require(editor.length == 239 && editor.cursor == 3 && editor.draft[3] == 98 && !editor.dirty);
 }

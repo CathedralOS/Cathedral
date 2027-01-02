@@ -12,6 +12,15 @@ realm, F1 save/reconcile, F2 reload, F3 duplicate, F4 next, F6 cursor preference
 and an app-owned X with Save/Discard/Cancel. Optional storage can be withheld;
 temporary notes retain drafts and close protection.
 
+For the [desktop clipboard](../documents.md#desktop-clipboard), press **F8**
+then **C** to copy the entire draft. Use **F8** then **V** to insert at the
+caret. This first version accepts 1–40 lowercase ASCII letters, digits or
+spaces. A multiline or oversize copy keeps the previous clipboard. A paste
+that would overflow the draft or contains unsupported characters leaves
+the draft unchanged. Review the result and use **F1** to save. See the
+[editor commands](../../../../source/distribution/applications/notes/app/session/clipboard_edit.omg)
+and [Interaction adapter](../../../../source/distribution/applications/notes/process/services/clipboard_wire.omg).
+
 Click a line to place the caret. The top row exposes the existing F1 Save,
 F3 Copy and F4 Next commands. Save before copying or switching documents.
 The cyan underline marks the current saved document. If storage was
