@@ -6,6 +6,19 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Offline manifest and compaction checks
+
+The offline packer now checks both key and value writes before advancing
+a leaf. File-backed objects and capacity fixtures share one checked chunk
+encoder. Simplified installer indexing, overflow and digest copies while
+retaining their bound contracts. The volume tool built without the eight
+unreachable branch warnings under Rust-built Omega e2847167. Seeded Signal,
+filled the root with 125 live objects and verified that an empty creation
+failed even after collection. Compaction verified all 4,734 records. The
+result reopened and both guards matched. QEMU smoke, OsEmu 27/27 and both
+desktop boots passed with 2,349 exact records, including shared Notes
+content, retained revisions, quota and the empty second root.
+
 ### Notes undo and redo with a real clipboard round trip
 
 [Notes](wiki/architecture/distribution/apps/notes.md) keeps 16 edits and

@@ -894,14 +894,9 @@ public machine put_content_file(
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
-        let ps: @[[u8; 32]] = @parts[0..count];
-        let ob: @mutable [u8] = @mutable mbuf[..];
-        let mlen: u64 = match ps.length <= |layout|::MAX_CHUNK_PARTS && ob.length >= |layout|::HEADER_BYTES && ps.length * 32u64 <= ob.length - |layout|::HEADER_BYTES {
-            true -> |layout|::encode_chunks(total_len, 4032u32, ps, ob),
-            _ -> 16690u64
-        };
-        transition mlen <= 16689u64 {
-            true -> blocks? commit_m(eng, vol, root, mbuf, mlen, charged, out_digest),
+        let manifest_length: u64 = chunk_manifest(total_len, @parts[0..count], @mutable mbuf[..]);
+        transition manifest_length >= |layout|::HEADER_BYTES && manifest_length <= 16689u64 {
+            true -> blocks? commit_m(eng, vol, root, mbuf, manifest_length, charged, out_digest),
             _ -> false
         }
 
@@ -1139,14 +1134,9 @@ public machine put_content_xorshift(
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
-        let ps: @[[u8; 32]] = @parts[0..count];
-        let ob: @mutable [u8] = @mutable mbuf[..];
-        let mlen: u64 = match ps.length <= |layout|::MAX_CHUNK_PARTS && ob.length >= |layout|::HEADER_BYTES && ps.length * 32u64 <= ob.length - |layout|::HEADER_BYTES {
-            true -> |layout|::encode_chunks(total_len, 4032u32, ps, ob),
-            _ -> 641u64
-        };
-        transition mlen <= 640u64 {
-            true -> blocks? put_gm(eng, vol, root, mbuf, mlen, charged, out_digest),
+        let manifest_length: u64 = chunk_manifest(total_len, @parts[0..count], @mutable mbuf[..]);
+        transition manifest_length >= |layout|::HEADER_BYTES && manifest_length <= 640u64 {
+            true -> blocks? put_gm(eng, vol, root, mbuf, manifest_length, charged, out_digest),
             _ -> false
         }
 
@@ -1674,4 +1664,21 @@ public machine recompute_root_quota(
             _ -> OptU64 { found: true, value: next_acc }
         }
     }
+}
+
+// File-backed programs and generated capacity fixtures use the same
+// encoding. Zero signals invalid input. Even an empty manifest has a header.
+machine chunk_manifest(
+    total_length: u64,
+    digests: @[[u8; 32]],
+    destination: @mutable [u8]
+) -> u64
+    reaches none
+    terminates?
+{
+    let length: u64 = match digests.length <= |layout|::MAX_CHUNK_PARTS && destination.length >= |layout|::HEADER_BYTES && digests.length * 32 <= destination.length - |layout|::HEADER_BYTES {
+        true -> |layout|::encode_chunks(total_length, 4032, digests, destination),
+        false -> 0
+    };
+    length
 }
