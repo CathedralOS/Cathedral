@@ -1,3 +1,4 @@
+use {file_locks}/locks.omg;
 // Pure-Omega component + standalone user-ELF builder (`cathedral_omega_user_builder`).
 // Uses the component packager, ELF reader, manifest publisher and linker.
 //
@@ -733,7 +734,10 @@ machine record_library<'a>(
     ) && o_append(inputs, "\n")
 }
 
-machine do_build_component(
+// A component and all linkers consuming it share one output directory.
+// Keep the lock through the caller's final publication so another request
+// cannot change the inputs, native build or app.bin mid-link.
+machine prepare_component(
     mode: UserBuild,
     repo: @[u8],
     compiler: @[u8],
@@ -744,7 +748,7 @@ machine do_build_component(
     lib_root: @[u8],
     digest_tool: @[u8],
     out_comp_dir: @mutable PathBuf
-) -> bool8
+) -> |locks|::Acquisition
     blocks?
     terminates?
     reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
@@ -800,33 +804,48 @@ machine do_build_component(
         "packages.tsv",
         @mutable catalog
     );
-    let packaged: bool8 = match ok_p && blocks? ensure_dir(pslice(out_comp_dir)) {
-        false -> false,
-        true ->
-            blocks? step_cache_or_build(
-                repo,
-                compiler,
-                target,
-                machine_s,
-                src_dir,
-                packager,
-                elf_tool,
-                cacheable,
-                pslice(@builder),
-                pslice(@catalog),
-                lib_root,
-                digest_tool,
-                pslice(@src_root),
-                pslice(out_comp_dir),
-                pslice(@tsv_p),
-                pslice(@native_d),
-                pslice(@build_omg),
-                pslice(@app_bin),
-                pslice(@prof_p),
-                @entries[0..clamp_u64(count, 3)]
-            )
+    mutable lock_path: PathBuf;
+    let ready: bool8 = ok_p && p_join(pslice(out_comp_dir), "publication.lock", @mutable lock_path) && blocks? ensure_dir(pslice(out_comp_dir));
+    let outcome: |locks|::Acquisition = match ready {
+        false -> |locks|::Acquisition::Failed,
+        true -> {
+            match blocks? |locks|::acquire(pslice(@lock_path), true) {
+                |locks|::Acquisition::Held { file } -> {
+                    let packaged: bool8 = blocks? step_cache_or_build(
+                        repo,
+                        compiler,
+                        target,
+                        machine_s,
+                        src_dir,
+                        packager,
+                        elf_tool,
+                        cacheable,
+                        pslice(@builder),
+                        pslice(@catalog),
+                        lib_root,
+                        digest_tool,
+                        pslice(@src_root),
+                        pslice(out_comp_dir),
+                        pslice(@tsv_p),
+                        pslice(@native_d),
+                        pslice(@build_omg),
+                        pslice(@app_bin),
+                        pslice(@prof_p),
+                        @entries[0..clamp_u64(count, 3)]
+                    );
+                    match packaged {
+                        true -> |locks|::Acquisition::Held { file: file },
+                        false -> {
+                            _ = blocks? |locks|::release(file);
+                            |locks|::Acquisition::Failed
+                        }
+                    }
+                },
+                _ -> |locks|::Acquisition::Failed
+            }
+        }
     };
-    packaged
+    outcome
 
     machine step_cache_or_build<'a>(
         repo: @'a [u8],
@@ -1067,10 +1086,21 @@ machine do_build_user(
 {
     let cxe: bool8 = mode in UserBuild::Cxe;
     mutable comp_dir: PathBuf;
-    let ok_c: bool8 = blocks? do_build_component(mode, repo, compiler, target, src_dir, packager, elf_tool, lib_root, digest_tool, @mutable comp_dir);
-    let exit_status: i32 = match ok_c {
-        false -> fail("omega-user-builder: component build failed"),
-        true -> {
+    let prepared: |locks|::Acquisition = blocks? prepare_component(
+        mode,
+        repo,
+        compiler,
+        target,
+        src_dir,
+        packager,
+        elf_tool,
+        lib_root,
+        digest_tool,
+        @mutable comp_dir
+    );
+    let exit_status: i32 = match prepared {
+        |locks|::Acquisition::Failed -> fail("omega-user-builder: component build failed"),
+        |locks|::Acquisition::Held { file } -> {
             let is_x64: bool8 = bytes_eq(target, "linux_x86_64");
             let abi_rel: @[u8] = match is_x64 {
                 true -> "source/platform/libraries/user-runtime/arch/x86_64",
@@ -1097,7 +1127,7 @@ machine do_build_user(
                 },
                 @mutable output
             );
-            match ok_p && blocks? ensure_dir(pslice(@out_dir)) {
+            let linked: i32 = match ok_p && blocks? ensure_dir(pslice(@out_dir)) {
                 false -> fail("omega-user-builder: failed to prepare user output directory"),
                 true ->
                     match blocks? call_linker(
@@ -1120,6 +1150,10 @@ machine do_build_user(
                         },
                         false -> fail("omega-user-builder: user link failed")
                     }
+            };
+            match blocks? |locks|::release(file) {
+                true -> linked,
+                false -> fail("omega-user-builder: failed to release publication lock")
             }
         }
     };
@@ -1283,11 +1317,31 @@ public machine main()
         mutable out_dir: PathBuf;
         let exit_status: i32 = match {
             !valid -> usage(),
-            blocks? do_build_component(UserBuild::Elf, pslice(@repo), pslice(@compiler), pslice(@target), pslice(@source_dir), pslice(@packager), pslice(@elf_tool), pslice(@library_path), pslice(@digest_tool), @mutable out_dir) -> {
-                |console|::Console::write_line(pslice(@out_dir));
-                0
-            },
-            _ -> fail("omega-user-builder: build-component failed")
+            _ -> {
+                match blocks? prepare_component(
+                        UserBuild::Elf,
+                        pslice(@repo),
+                        pslice(@compiler),
+                        pslice(@target),
+                        pslice(@source_dir),
+                        pslice(@packager),
+                        pslice(@elf_tool),
+                        pslice(@library_path),
+                        pslice(@digest_tool),
+                        @mutable out_dir
+                    ) {
+                    |locks|::Acquisition::Held { file } -> {
+                        match blocks? |locks|::release(file) {
+                            true -> {
+                                |console|::Console::write_line(pslice(@out_dir));
+                                0
+                            },
+                            false -> fail("omega-user-builder: failed to release publication lock")
+                        }
+                    },
+                    _ -> fail("omega-user-builder: build-component failed")
+                }
+            }
         };
         exit_status
     }

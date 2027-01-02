@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Serialize concurrent builds that share component output
+
+- The [user builder](wiki/tools/packaging/programs.md#build-identity-and-release-files) holds the shared file lock across dependency receipts, native component generation, extraction and final link. This closes a race observed when overlapping builds attempted to publish Notes.
+- Ran two external Signal builds concurrently with Notes. One Signal writer waited while Notes held its own lock. All three builds succeeded. Both Signal results matched the previous CXE byte-for-byte. A syntax error in the separate project released the lock and preserved the last good executable. Restoring the source reproduced the same bytes. The component builder self-test, formatting, full QEMU smoke and OsEmu 27/27 passed on Linux x86-64.
+
 ### Check offline CoW allocation ownership
 
 - [Full verification](wiki/tools/storage/volume.md#verify-allocation-ownership) now tracks each incoming tree or overflow reference, catches repeated ownership and checks the resulting map against the selected generation on open, comparison and repack. Point lookups also reject repeated overflow pages.

@@ -192,6 +192,21 @@ The harness passes the compiler its library path, executable search path
 and package cache. When invoking the user builder directly, export
 `OMEGA_CACHE_DIR` for dependencies pinned to Git.
 
+The builder holds an exclusive `publication.lock` in the component
+output directory from dependency collection through the final program
+link. This covers standalone component builds and both ELF and CXE
+builds using that component. Other components can build concurrently.
+Keep the lock file in place. The OS releases it when the owner closes
+the file or exits. Direct calls to individual tools bypass the lock.
+Keep sources and tool versions fixed during a build.
+
+To check concurrent publication, start two identical `--build-app`
+commands against one fresh project. Both should finish successfully
+and report the same path. Compare the result with a separate serial
+build of that source. A syntax error in a later build must leave the last
+good program in place and a corrected build must complete without
+removing any lock file.
+
 On a cache miss the builder captures Omega's native publication line
 (`published native output to ...`). The component must publish one
 shared library directly under the requested native output directory.
