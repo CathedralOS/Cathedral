@@ -740,6 +740,27 @@ build/host/desktop-check/cathedral --check
 build/host/desktop-check/cathedral --check-nesting
 ```
 
+### macOS x86-64
+
+Run from the Cathedral root with Omega on PATH on an Intel Mac.
+
+```sh
+omega build --target macos_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
+build/host/desktop/cathedral.app/Contents/MacOS/cathedral --saved
+```
+
+The [macOS adapter](../../../tools/desktop/host/macos/surface.omg) opens a
+native Cocoa/AppKit window, presents BGRX32 frames through CoreGraphics
+(`CGImage` + `NSImageView`), translates `NSEvent` keyboard, modifier, pointer
+and scroll input, locks `build/native-workspace.bin` with `flock` and parks
+nested Matrix sessions in an unlinked sparse temporary file. Run the headless
+macOS regression checks with `--check` and `--check-nesting`:
+
+```sh
+build/host/desktop/cathedral.app/Contents/MacOS/cathedral --check
+build/host/desktop/cathedral.app/Contents/MacOS/cathedral --check-nesting
+```
+
 ### Portable workspace checks on macOS and Linux
 
 Build the shared workspace checks on Apple silicon with the following
@@ -754,11 +775,6 @@ The checker takes no arguments and runs silently. A failed assertion traps.
 The [linked fixtures](../../../tools/desktop/checks/fixtures.omg) exercise
 the same workspace, app, IPC and interpreter assertions as the linked
 Linux suite. The [Linux entry point](../../../tools/desktop/host/linux/start.omg)
-owns X11 and sparse storage checks. Use the normal Linux build for those
-checks, the six staged apps or the ten-level parking exercise.
-
-The Mac targets have been cross-built on Linux. Native execution still
-needs verification on each architecture. This profile opens no window.
-The interactive Mac host needs window, input, file and page providers.
-It also needs a way to accommodate the active workspace when native calls
-use the loader's stack. The portable checker avoids those calls.
+and [macOS entry point](../../../tools/desktop/host/macos/start.omg) own
+platform event and sparse storage checks. Use the normal platform build for
+those checks, the six staged apps or the ten-level parking exercise.

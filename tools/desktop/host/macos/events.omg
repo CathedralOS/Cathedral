@@ -1,0 +1,403 @@
+use {omega}/language/core/float/float_operations.omg as floats;
+use {omega}/language/core/numeric/numeric_conversion.omg as numeric;
+use {system}/input/platforms/darwin/input.omg as darwin_input;
+use {system}/window/platforms/darwin/gui.omg as cocoa;
+use host/macos/state.omg as mac;
+use windows/screen.omg;
+
+// Translate macOS NSEvent records into CINE's desktop event codes.
+// Key presses queue a follow-up text event (258) for Chat and path prompts.
+machine event(
+    kind: u64,
+    key: u64,
+    raw: u64
+) -> |screen|::Event {
+    |screen|::Event { kind: kind, a: key, b: raw }
+}
+
+public machine key_code(
+    apple_code: u64
+) -> u64 {
+    let outcome: u64 = match apple_code {
+        0 -> 65,
+        1 -> 83,
+        2 -> 68,
+        3 -> 70,
+        4 -> 72,
+        5 -> 71,
+        6 -> 90,
+        7 -> 88,
+        8 -> 67,
+        9 -> 86,
+        11 -> 66,
+        12 -> 81,
+        13 -> 87,
+        14 -> 69,
+        15 -> 82,
+        16 -> 89,
+        17 -> 84,
+        18 -> 49,
+        19 -> 50,
+        20 -> 51,
+        21 -> 52,
+        22 -> 54,
+        23 -> 53,
+        24 -> 61,
+        25 -> 57,
+        26 -> 55,
+        27 -> 189,
+        28 -> 56,
+        29 -> 48,
+        30 -> 93,
+        31 -> 79,
+        32 -> 85,
+        33 -> 91,
+        34 -> 73,
+        35 -> 80,
+        36 -> 13,
+        37 -> 76,
+        38 -> 74,
+        39 -> 39,
+        40 -> 75,
+        41 -> 59,
+        42 -> 92,
+        43 -> 188,
+        44 -> 47,
+        45 -> 78,
+        46 -> 77,
+        47 -> 46,
+        48 -> 9,
+        49 -> 32,
+        50 -> 192,
+        51 -> 8,
+        53 -> 27,
+        76 -> 13,
+        82 -> 48,
+        83 -> 49,
+        84 -> 50,
+        85 -> 51,
+        86 -> 52,
+        87 -> 53,
+        88 -> 54,
+        89 -> 55,
+        91 -> 56,
+        92 -> 57,
+        96 -> 116,
+        97 -> 117,
+        98 -> 118,
+        99 -> 114,
+        100 -> 119,
+        101 -> 120,
+        103 -> 122,
+        109 -> 121,
+        111 -> 123,
+        114 -> 45,
+        115 -> 36,
+        116 -> 33,
+        117 -> 46,
+        118 -> 115,
+        119 -> 35,
+        120 -> 113,
+        121 -> 34,
+        122 -> 112,
+        123 -> 37,
+        124 -> 39,
+        125 -> 40,
+        126 -> 38,
+        _ -> 0
+    };
+    outcome
+}
+
+public machine pack_point(
+    x: i32,
+    y: i32
+) -> u64 {
+    let cx: u64 = match x > 0 {
+        true -> (x as u64) & 0xffff,
+        _ -> 0
+    };
+    let cy: u64 = match y > 0 {
+        true -> (y as u64) & 0xffff,
+        _ -> 0
+    };
+    cx | (cy << 16)
+}
+
+public machine decode_key_event(
+    state: @mutable |mac|::State,
+    press: bool8,
+    apple_code: u64,
+    modifiers: u64,
+    repeat: bool8,
+    scalar: u64
+) -> |screen|::Event {
+    let value: u64 = key_code(apple_code);
+    let command: bool8 = (modifiers & 0x100000) != 0;
+    let control: bool8 = (modifiers & 0x40000) != 0;
+    let option: bool8 = (modifiers & 0x80000) != 0;
+    state.text = match {
+        !press || command || control || option -> 0,
+        scalar >= 32 && scalar <= 126 -> scalar,
+        value == 13 || value == 9 || value == 8 -> value,
+        _ -> 0
+    };
+    let outcome: |screen|::Event = match {
+        !press -> event(257, value, 0),
+        command && apple_code == 12 -> event(16, 0, 0),
+        _ ->
+            event(
+                256,
+                value,
+                match repeat {
+                    true -> 0x40000000,
+                    _ -> 0
+                }
+            )
+    };
+    outcome
+}
+
+public machine decode_modifier_flags(
+    state: @mutable |mac|::State,
+    modifiers: u64
+) -> |screen|::Event {
+    let shift_now: bool8 = (modifiers & 0x20000) != 0;
+    let control_now: bool8 = (modifiers & 0x40000) != 0;
+    let outcome: |screen|::Event = match {
+        shift_now != state.shift_down -> {
+            state.shift_down = shift_now;
+            match shift_now {
+                true -> event(256, 16, 0),
+                _ -> event(257, 16, 0)
+            }
+        },
+        control_now != state.control_down -> {
+            state.control_down = control_now;
+            match control_now {
+                true -> event(256, 17, 0),
+                _ -> event(257, 17, 0)
+            }
+        },
+        _ -> event(1, 0, 0)
+    };
+    outcome
+}
+
+public machine decode_pointer_event(
+    state: @mutable |mac|::State,
+    kind: u64,
+    x: i32,
+    y: i32,
+    scroll_up: bool8,
+    has_scroll: bool8
+) -> |screen|::Event {
+    let coordinate: u64 = pack_point(x, y);
+    let outcome: |screen|::Event = match {
+        kind == 1 -> {
+            state.buttons = true;
+            event(513, 0, coordinate)
+        },
+        kind == 2 -> {
+            state.buttons = false;
+            event(514, 0, coordinate)
+        },
+        kind == 3 -> event(516, 0, coordinate),
+        kind == 5 || kind == 6 || kind == 7 -> event(512, 0, coordinate),
+        kind == 22 && has_scroll ->
+            event(
+                522,
+                match scroll_up {
+                    true -> 0x00780000,
+                    _ -> 0xff880000
+                },
+                coordinate
+            ),
+        _ -> event(1, 0, 0)
+    };
+    outcome
+}
+
+machine clamp_coordinate(
+    value: f64,
+    limit: i32
+) -> i32 {
+    let max_value: i32 = match limit > 0 {
+        true -> limit - 1,
+        _ -> 0
+    };
+    let clamped: i32 = match value == value && value >= 0.0 && value < 4294967296.0 {
+        true -> {
+            let raw: u32 = |floats|::U32::from_f64(value);
+            match raw > 32767 {
+                true -> max_value,
+                _ -> {
+                    let rounded: i32 = |numeric|::narrow_u32_to_i32_wrapping(raw);
+                    match rounded > max_value {
+                        true -> max_value,
+                        _ -> rounded
+                    }
+                }
+            }
+        },
+        _ ->
+            match value == value && value >= 4294967296.0 {
+                true -> max_value,
+                _ -> 0
+            }
+    };
+    clamped
+}
+
+machine measure_dimension(
+    points: f64
+) -> i32 {
+    let outcome: i32 = match points == points && points >= 1.0 && points < 4294967296.0 {
+        true -> {
+            let raw: u32 = |floats|::U32::from_f64(points);
+            match raw <= 32767 {
+                true -> |numeric|::narrow_u32_to_i32_wrapping(raw),
+                _ -> 32767
+            }
+        },
+        _ -> 0
+    };
+    outcome
+}
+
+machine event_scalar(
+    record: u64,
+    selectors: @|darwin_input|::Selectors
+) -> u64 {
+    let text: u64 = |cocoa|::ObjectiveC::send(record, selectors.text);
+    let len: u64 = match text != 0 {
+        true -> |cocoa|::ObjectiveC::send(text, selectors.length),
+        _ -> 0
+    };
+    let outcome: u64 = match len >= 1 {
+        true -> |cocoa|::ObjectiveC::send_scalar(text, selectors.character, 0) & 0xffff,
+        _ -> 0
+    };
+    outcome
+}
+
+public machine poll(
+    state: @mutable |mac|::State
+) -> |screen|::Event
+    terminates?
+{
+    let outcome: |screen|::Event = match {
+        state.lost -> event(16, 0, 0),
+        state.text != 0 -> {
+            let ch: u64 = state.text;
+            state.text = 0;
+            event(258, ch, 0)
+        },
+        state.repaint -> {
+            state.repaint = false;
+            event(15, 0, 0)
+        },
+        _ -> poll_native(state)
+    };
+    outcome
+}
+
+machine poll_native(
+    state: @mutable |mac|::State
+) -> |screen|::Event
+    terminates?
+{
+    let visible: bool8 = (|cocoa|::ObjectiveC::send(state.window, state.visible_selector) & 255) != 0;
+    let bounds: |cocoa|::ViewBounds = |cocoa|::AppKitView::bounds(state.view, state.bounds_selector);
+    let width: i32 = measure_dimension(bounds.width);
+    let height: i32 = measure_dimension(bounds.height);
+    let key_now: bool8 = |cocoa|::ObjectiveC::send(state.app, state.key_window_selector) == state.window;
+    let outcome: |screen|::Event = match {
+        !visible -> {
+            state.lost = true;
+            event(16, 0, 0)
+        },
+        width > 0 && height > 0 && (width != state.width || height != state.height) -> {
+            state.width = width;
+            state.height = height;
+            event(5, 0, 0)
+        },
+        key_now != state.focused -> {
+            state.focused = key_now;
+            match key_now {
+                true -> event(15, 0, 0),
+                _ -> {
+                    state.buttons = false;
+                    state.shift_down = false;
+                    state.control_down = false;
+                    state.text = 0;
+                    event(8, 0, 0)
+                }
+            }
+        },
+        _ -> dequeue(state)
+    };
+    outcome
+}
+
+machine dequeue(
+    state: @mutable |mac|::State
+) -> |screen|::Event
+    terminates?
+{
+    _ = |cocoa|::ObjectiveC::pool_pop(state.pool);
+    state.pool = |cocoa|::ObjectiveC::pool_push();
+    let record: u64 = |cocoa|::ObjectiveC::send_scalar4(state.app, state.next_event_selector, 0xFFFF_FFFF, state.poll_date, state.mode, 1);
+    let outcome: |screen|::Event = match record == 0 {
+        true -> event(0, 0, 0),
+        _ -> handle_record(state, record)
+    };
+    outcome
+}
+
+machine handle_record(
+    state: @mutable |mac|::State,
+    record: u64
+) -> |screen|::Event
+    terminates?
+{
+    let kind: u64 = |cocoa|::ObjectiveC::send(record, state.selectors.kind);
+    let owner: u64 = |cocoa|::ObjectiveC::send(record, state.selectors.owner);
+    // Avoid sending keyDown (10) to NSApplication::sendEvent:, which rings the
+    // macOS system alert beep on an NSImageView content view.
+    match kind != 10 {
+        true -> {
+            _ = |cocoa|::ObjectiveC::send_scalar(state.app, state.dispatch_selector, record);
+        },
+        _ -> {}
+    };
+    let outcome: |screen|::Event = match {
+        owner != state.window -> event(1, 0, 0),
+        kind == 10 || kind == 11 -> {
+            let code: u64 = |cocoa|::ObjectiveC::send(record, state.selectors.key) & 0xffff;
+            let modifiers: u64 = |cocoa|::ObjectiveC::send(record, state.selectors.flags);
+            let repeat: bool8 = kind == 10 && (|cocoa|::ObjectiveC::send(record, state.selectors.repeat_key) & 255) != 0;
+            let scalar: u64 = match kind == 10 {
+                true -> event_scalar(record, @state.selectors),
+                _ -> 0
+            };
+            decode_key_event(state, kind == 10, code, modifiers, repeat, scalar)
+        },
+        kind == 12 -> {
+            let modifiers: u64 = |cocoa|::ObjectiveC::send(record, state.selectors.flags);
+            decode_modifier_flags(state, modifiers)
+        },
+        kind == 1 || kind == 2 || kind == 3 || kind == 5 || kind == 6 || kind == 7 || kind == 22 -> {
+            let pt: |darwin_input|::Point = |darwin_input|::AppKitInput::point(record, state.selectors.position);
+            let x: i32 = clamp_coordinate(pt.horizontal, state.width);
+            let y: i32 = clamp_coordinate(|floats|::F64::from_i32(state.height) - pt.vertical, state.height);
+            let dy: f64 = match kind == 22 {
+                true -> |darwin_input|::AppKitInput::delta(record, state.selectors.delta_y),
+                _ -> 0.0
+            };
+            decode_pointer_event(state, kind, x, y, dy > 0.0, dy != 0.0 && dy == dy)
+        },
+        _ -> event(1, 0, 0)
+    };
+    outcome
+}

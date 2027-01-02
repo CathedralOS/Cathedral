@@ -1,0 +1,232 @@
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {system}/calling/calling.omg as abi;
+use {system}/calling/platforms/posix/byte_view_calling.omg as views;
+use host/pages.omg;
+use workspace/workspace.omg;
+
+// Private, immediately unlinked sparse file per stack direction on macOS.
+// Page.address is the end offset, zero for an empty stack.
+public boundary trait Memory: |abi|::Calling<|views|::SystemVByteViewCalling> {
+    machine mkstemp(
+        template: @mutable [u8; 27]
+    ) -> i32
+        reaches none;
+
+    machine unlink(
+        path: @[u8; 27]
+    ) -> i32
+        reaches none;
+
+    machine set_cloexec(
+        file: i32,
+        cmd: i32,
+        arg: i32
+    ) -> i32
+        reaches none;
+
+    machine save(
+        file: i32,
+        data: @[u8],
+        offset: u64
+    ) -> i64
+        reaches none;
+
+    machine restore(
+        file: i32,
+        session: @mutable |workspace|::Session,
+        count: u64,
+        offset: u64
+    ) -> i64
+        reaches none;
+
+    machine truncate(
+        file: i32,
+        size: u64
+    ) -> i32
+        reaches none;
+
+    machine close(
+        file: i32
+    ) -> i32
+        reaches none;
+}
+
+public MacosPages satisfies |pages|::Pages {
+    machine clear(
+        stack: @mutable |pages|::Stack
+    )
+        reaches none
+    {
+        match stack.handle > 0 && stack.handle - 1 <= 2147483647 {
+            true -> {
+                _ = Memory::close((stack.handle - 1) as i32);
+            },
+            _ -> {}
+        };
+        let empty: |pages|::Stack;
+        $stack = empty;
+    }
+
+    machine push(
+        stack: @mutable |pages|::Stack,
+        w: @mutable |workspace|::Session,
+        dirty: bool8
+    ) -> bool8
+        terminates?
+        reaches |trust|::RawMemoryRead
+    {
+        match stack.handle == 0 {
+            true -> {
+                mutable template: [u8; 27] = "/tmp/cathedral-cine-XXXXXX\x00";
+                let file: i32 = Memory::mkstemp(@mutable template);
+                match file >= 0 {
+                    true -> {
+                        _ = Memory::unlink(@template);
+                        // F_SETFD (2), FD_CLOEXEC (1).
+                        _ = Memory::set_cloexec(file, 2, 1);
+                        stack.handle = (file as u64) + 1;
+                    },
+                    _ -> {}
+                };
+            },
+            _ -> {}
+        };
+        let count: u64 = size_of::<|workspace|::Session>();
+        let offset: u64 = stack.top.address;
+        let outcome: bool8 = match stack.handle > 0 && stack.handle - 1 <= 2147483647 && offset <= 9223372036854775807 -| count {
+            true -> {
+                w.link = stack.top;
+                let file: i32 = (stack.handle - 1) as i32;
+                let prepared: bool8 = Memory::truncate(file, offset) == 0 && Memory::truncate(file, offset +| count) == 0;
+                match prepared && snapshot(file, w, offset) {
+                    true -> {
+                        stack.top = |workspace|::Page {
+                            address: offset +| count,
+                            length: count,
+                            pending: dirty || stack.top.pending
+                        };
+                        true
+                    },
+                    _ -> {
+                        _ = Memory::truncate(file, offset);
+                        false
+                    }
+                }
+            },
+            _ -> false
+        };
+        outcome
+    }
+
+    machine pop(
+        stack: @mutable |pages|::Stack,
+        destination: @mutable |workspace|::Session
+    ) -> bool8
+        reaches none
+    {
+        let page: |workspace|::Page = stack.top;
+        let outcome: bool8 = match stack.handle > 0 && stack.handle - 1 <= 2147483647 && page.length == size_of::<|workspace|::Session>() && page.address >= page.length
+                && page.length > 0 {
+            true -> {
+                let result: i64 = Memory::restore((stack.handle - 1) as i32, destination, size_of::<|workspace|::Session>(), page.address - page.length);
+                match result >= 0 && result as u64 == page.length && destination.link.address == page.address - page.length {
+                    true -> {
+                        retire(stack, destination.link);
+                        true
+                    },
+                    _ -> false
+                }
+            },
+            _ -> false
+        };
+        outcome
+    }
+
+    machine drop_top(
+        stack: @mutable |pages|::Stack,
+        previous: |workspace|::Page
+    )
+        reaches none
+    {
+        retire(stack, previous)
+    }
+}
+
+machine retire(
+    stack: @mutable |pages|::Stack,
+    previous: |workspace|::Page
+)
+    reaches none
+{
+    match stack.handle > 0 && stack.handle - 1 <= 2147483647 {
+        true -> {
+            _ = Memory::truncate((stack.handle - 1) as i32, previous.address);
+        },
+        _ -> {}
+    };
+    stack.top = previous;
+}
+
+machine snapshot(
+    file: i32,
+    w: @|workspace|::Session,
+    offset: u64
+) -> bool8
+    reaches |trust|::RawMemoryRead
+    terminates?
+{
+    let address_value: u64 = address_of(w) as u64;
+    let count: u64 = size_of::<|workspace|::Session>();
+    copy_page(file, offset, address_value, count)
+}
+
+machine copy_page(
+    file: i32,
+    offset: u64,
+    address_value: u64,
+    count: u64
+) -> bool8
+    reaches |trust|::RawMemoryRead
+    terminates?
+{
+    let bytes: @[u8] = |trust|::borrow_slice_at::<u8>(address_value, count);
+    let words: @[u64] = |trust|::borrow_slice_at::<u64>(address_value, count / 8);
+    save_blocks(file, offset, bytes, words)
+}
+
+machine save_blocks(
+    file: i32,
+    offset: u64,
+    bytes: @[u8],
+    words: @[u64]
+) -> bool8
+    terminates?
+{
+    let outcome: bool8 = match {
+        bytes.length == 0 -> true,
+        bytes.length < 4096 -> Memory::save(file, bytes, offset) == bytes.length as i64,
+        words.length >= 512 -> {
+            let empty: bool8 = zero(@words[..512], 0);
+            match empty || Memory::save(file, @bytes[..4096], offset) == 4096 {
+                true -> save_blocks(file, offset +| 4096, @bytes[4096..], @words[512..]),
+                _ -> false
+            }
+        },
+        _ -> false
+    };
+    outcome
+}
+
+machine zero(
+    words: @[u64],
+    at: u64
+) -> bool8
+    terminates?
+{
+    let outcome: bool8 = match {
+        at >= words.length -> true,
+        words[at] != 0 -> false,
+        _ -> zero(words, at + 1)
+    };
+    outcome
+}
