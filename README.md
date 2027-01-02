@@ -152,8 +152,10 @@ builds it tries `.cth` then `.elf` only when the preceding file is missing.
 F5 starts an
 [interpreted preview](wiki/tools/desktop/overview.md#run-an-independent-program)
 with Interaction and no storage. F9 adds private storage in memory.
-Try a standalone x86-64 Notes or Colors build.
-For a full kernel run, [try the app in QEMU](wiki/tools/boot/harness.md#try-an-independently-built-app).
+To develop an app, [create a separate Omega project](wiki/tools/packaging/programs.md#build-in-a-separate-workspace).
+[Try it in QEMU](wiki/tools/boot/harness.md#try-an-independently-built-app)
+or [install it by name](wiki/tools/boot/harness.md#install-a-named-application)
+on a saved desktop disk.
 
 Use the [tested Omega compiler and library](wiki/tools/boot/harness.md#omega-toolchain)
 for kernel builds. The tested revision includes the interrupt installation

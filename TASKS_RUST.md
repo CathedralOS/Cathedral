@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Create a standalone application workspace
+
+- [Create and build Signal](wiki/tools/packaging/programs.md#build-in-a-separate-workspace) with the harness. The new-app command copies an explicit source inventory into a new directory. Local dependencies stay with the application.
+- Linux x86-64 compared all 90 files in a destination containing spaces, built the edited result, refused overwriting the edit, refused a symlink destination and a traversal entry, and accepted CRLF inventory lines. Installed the result as Lighthouse on a saved disk copy, verified 2,646 records, then launched, edited, closed and rebooted in QEMU. The second launch restored the state. Both guards and the existing desktop receipt were unchanged.
+- The harness self-test and format checks passed. The standard two-boot desktop run for the updated packager finished successfully including both guard checks and offline object verification.
+
 ### Select only the component Omega published for the current build
 
 - The user builder captures Omega's native publication line and accepts one shared library directly in the requested output directory. Removed directory enumeration authority and fallback selection of old outputs. Changes to the compiler's message format will require coordination.

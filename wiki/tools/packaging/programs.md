@@ -52,19 +52,32 @@ With storage available, press Enter to change the saved position. It needs the
 interaction and storage contracts and requests no child slots.
 
 From a clean Cathedral checkout with the [toolchain](../boot/harness.md#omega-toolchain)
-and harness above, create a new project. The archive supplies a snapshot
-of the dependencies at the checked-out revision. The project needs no
-kernel source, boot profile, stock native entry point or existing disk.
+and harness above, choose a new absolute project path under an existing
+writable directory. On Linux x86-64 run
 
 ```sh
-project="$(mktemp -d "$PWD/../signal.XXXXXX")"
-git archive HEAD source/platform/contracts/reference source/platform/libraries/user-runtime \
-  source/distribution/applications/colors/app source/distribution/applications/colors/process \
-  | tar -xC "$project"
-cp -R tools/packaging/examples/signal "$project/source/signal"
-build/host/harness/cathedral_harness --build-app "$PWD" "$OMEGA_BIN" linux_x86_64 \
+project="$(dirname "$PWD")/My first app"
+app="$PWD/build/host/harness/cathedral_harness"
+"$app" --new-app "$PWD" "$project"
+"$app" --build-app "$PWD" "$OMEGA_BIN" linux_x86_64 \
   "$project" signal "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
 ```
+
+`--new-app` copies the [listed source files](../../../tools/packaging/examples/signal.sources)
+from your working tree into the new project. It needs a trusted checkout
+and destination. Existing directories are refused. If copying fails,
+inspect the partial project before retrying in a new directory.
+
+Start with `source/signal/signal.omg` for the view, `main.omg` for the
+event loop and `process.json` for service requests. Edit these files in
+the new project and rerun just the build command. Keep the included runtime
+and contract sources under version control with the app. They stay at
+the copied version when the Cathedral checkout changes. No kernel source,
+boot profile, stock native entry point or existing disk is required.
+
+[Verify the original switch across two cold boots](../boot/harness.md#verify-an-external-cxe-across-cold-boots)
+before changing its appearance. The automated test checks the original
+colors and positions.
 
 ### Build identity and release files
 
@@ -84,7 +97,7 @@ follows up to 128 path entries per `build.omg`. Use a literal in each
 collection. This is a source convention for trusted projects. The tool
 does not evaluate arbitrary build code to discover dependencies.
 
-Edit `$project/source/signal` and repeat the last command. Keep
+Keep
 `build/omega-cxe/signal/program.cxe` and its `receipt.cxe.json` together
 in that project. The builder also caches the component there. A failed
 command can leave the previous good image in place. Check the exit code

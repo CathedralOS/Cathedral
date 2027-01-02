@@ -1,0 +1,160 @@
+// The starter snapshot is a reviewed list. Never walk the developer's
+// checkout looking for extra inputs, local files or build products.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
+use util.omg as u;
+use image/bundle.omg;
+
+public machine dispatch(
+) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable repo: |u|::PathBuf;
+    mutable destination: |u|::PathBuf;
+    mutable extra: |u|::PathBuf;
+    let valid: bool8 = |u|::read_arg(2, @mutable repo) == 1 && |u|::read_arg(3, @mutable destination) == 1 && |u|::read_arg(4, @mutable extra) == 0
+        && |bundle|::absolute_path(|u|::pslice(@repo)) && |bundle|::absolute_path(|u|::pslice(@destination));
+    let result: i32 = match valid {
+        true -> blocks? create(|u|::pslice(@repo), |u|::pslice(@destination)),
+        false -> |u|::fail("usage: --new-app <absolute Cathedral root> <new absolute workspace path>")
+    };
+    result
+}
+
+machine create(
+    repo: @[u8],
+    workspace: @[u8]
+) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable manifest: |u|::PathBuf;
+    mutable list: |u|::OutBuf;
+    mutable ignore: |u|::PathBuf;
+    let loaded: bool8 = |u|::p_join(repo, "tools/packaging/examples/signal.sources", @mutable manifest) && blocks? |u|::read_file_out(
+        |u|::pslice(@manifest),
+        @mutable list
+    );
+    let status: i32 = match {
+        !loaded || list.len == 0 || list.len >= |u|::OUT_CAP -> |u|::fail("new-app: missing or oversized starter inventory"),
+        !|bytes|::no_nul(workspace) -> |u|::fail("new-app: invalid destination"),
+        _ ->
+            match blocks? |fs|::Filesystem::create_dir(workspace as + |paths|::Path) {
+                |fs|::UnitResult::Ok -> {
+                    let copied: bool8 = blocks? entries(repo, workspace, @list.bytes[0..list.len], 0) && |u|::p_join(workspace, ".gitignore", @mutable ignore)
+                        && blocks? |u|::write_file(|u|::pslice(@ignore), "/build/\n");
+                    match copied {
+                        true -> {
+                            |u|::info("Created source/signal. Build this workspace with --build-app and package signal.");
+                            0
+                        },
+                        false -> |u|::fail("new-app: incomplete project, check the source inventory and available disk space")
+                    }
+                },
+                _ -> |u|::fail("new-app: destination must be absent under an existing writable directory")
+            }
+    };
+    status
+}
+
+machine entries(
+    repo: @[u8],
+    workspace: @[u8],
+    list: @[u8],
+    start: u64
+) -> bool8
+    requires start <= list.length
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let newline: u64 = |u|::find_byte(list, start, 10);
+    let end: u64 = match newline > start && list[newline - 1] == 13 {
+        true -> newline - 1,
+        false -> newline
+    };
+    let copied: bool8 = start == list.length || (start < end && end <= list.length && blocks? install_file(repo, workspace, @list[start..end]));
+    transition {
+        !copied -> false,
+        newline < list.length -> blocks? entries(repo, workspace, list, newline + 1),
+        _ -> true
+    }
+}
+
+machine install_file(
+    repo: @[u8],
+    workspace: @[u8],
+    relative: @[u8]
+) -> bool8
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable source: |u|::PathBuf;
+    mutable target: |u|::PathBuf;
+    let ok: bool8 = |u|::p_join(repo, relative, @mutable source) && destination(workspace, relative, @mutable target);
+    let result: bool8 = match ok && target.len <= |u|::PATH_CAP {
+        true -> {
+            let directory: u64 = parent(@target.bytes[0..target.len], target.len);
+            directory > 0 && directory <= target.len && blocks? |u|::ensure_dir(@target.bytes[0..directory]) && blocks? |u|::copy_file(
+                |u|::pslice(@source),
+                |u|::pslice(@target)
+            )
+        },
+        false -> false
+    };
+    result
+
+    machine parent(
+        path: @[u8],
+        end: u64
+    ) -> u64
+        requires end <= path.length
+        reaches none
+        terminates by end
+    {
+        transition {
+            end == 0 -> 0,
+            path[end - 1] == 47 || path[end - 1] == 92 -> end - 1,
+            _ -> parent(path, end - 1)
+        }
+    }
+}
+
+machine destination(
+    workspace: @[u8],
+    relative: @[u8],
+    target: @mutable |u|::PathBuf
+) -> bool8
+    reaches none
+{
+    let example: @[u8] = "tools/packaging/examples/signal/";
+    let allowed: bool8 = |bundle|::component_path(relative, 0, 0) && |bytes|::no_nul(relative);
+    let mapped: bool8 = allowed && match {
+        |u|::starts_with(relative, example) && relative.length > example.length ->
+            |u|::p_join3(workspace, "source/signal", @relative[example.length..relative.length], target),
+        |u|::starts_with(relative, "source/platform/contracts/reference/") || |u|::starts_with(relative, "source/platform/libraries/user-runtime/") || |u|::starts_with(relative, "source/distribution/applications/colors/app/") || |u|::starts_with(relative, "source/distribution/applications/colors/process/") ->
+            |u|::p_join(workspace, relative, target),
+        _ -> false
+    };
+    mapped
+}
+
+public machine self_test(
+) -> bool8
+    reaches none
+{
+    mutable path: |u|::PathBuf;
+    destination("/app", "tools/packaging/examples/signal/main.omg", @mutable path) && |u|::bytes_eq(|u|::pslice(@path), "/app/source/signal/main.omg")
+        && destination("/app", "source/platform/libraries/user-runtime/kernel.omg", @mutable path) && !destination(
+        "/app",
+        "tools/packaging/examples/signal/../private",
+        @mutable path
+    ) && !destination("/app", "source/kernel/build.omg", @mutable path) && !destination("/app", "/outside", @mutable path)
+}
