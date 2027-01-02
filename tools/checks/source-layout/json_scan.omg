@@ -33,11 +33,9 @@ public data ProfileSummary [copy] {
     name: Span;
     target: Span;
     boot_entry: Span;
-    boot_package: Span;
 }
 
 public data UserEntrySpan [copy] {
-    pkg: Span;
     entry: Span;
     target: Span;
 }
@@ -538,8 +536,7 @@ public machine parse_profile_summary(
                 ok: false,
                 name: Span { present: false, start: 0, len: 0 },
                 target: Span { present: false, start: 0, len: 0 },
-                boot_entry: Span { present: false, start: 0, len: 0 },
-                boot_package: Span { present: false, start: 0, len: 0 }
+                boot_entry: Span { present: false, start: 0, len: 0 }
             })
     }
 
@@ -554,8 +551,7 @@ public machine parse_profile_summary(
             ok: true,
             name: read_string_field(data, p, "name"),
             target: read_string_field(data, p, "target"),
-            boot_entry: read_string_field(data, p, "boot_entry"),
-            boot_package: read_string_field(data, p, "boot_package")
+            boot_entry: read_string_field(data, p, "boot_entry")
         }
     }
 }
@@ -563,47 +559,44 @@ public machine parse_profile_summary(
 machine push_user_object(
     data: @[u8],
     obj_pos: u64,
-    require_package: bool8,
+    allow_non_program: bool8,
     out: @mutable UserEntryList
 ) -> bool8
     reaches none
     requires data.length <= MAX_JSON_BYTES && obj_pos <= data.length
     terminates?
 {
-    let pkg: Span = read_string_field(data, obj_pos, "package");
-    transition require_package && !pkg.present {
+    let entry: Span = read_string_field(data, obj_pos, "entry");
+    let target: Span = read_string_field(data, obj_pos, "target");
+    let package_name: Span = read_string_field(data, obj_pos, "package");
+    let skip: bool8 = allow_non_program && !entry.present && !target.present && !package_name.present;
+    let idx: u64 = out.count;
+    transition skip {
         true -> true,
-        _ -> emit(data, obj_pos, pkg, out)
+        false -> emit(idx, entry, target, out)
     }
 
     machine emit(
-        data: @[u8],
-        obj_pos: u64,
-        pkg: Span,
+        idx: u64,
+        entry: Span,
+        target: Span,
         out: @mutable UserEntryList
-    ) -> bool8
-        requires data.length <= MAX_JSON_BYTES && obj_pos <= data.length
-        terminates?
-    {
-        let entry: Span = read_string_field(data, obj_pos, "entry");
-        let target: Span = read_string_field(data, obj_pos, "target");
-        let idx: u64 = out.count;
+    ) -> bool8 {
         transition idx < MAX_USER_ENTRIES {
-            true -> store(idx, pkg, entry, target, out),
+            true -> store(idx, entry, target, out),
             _ -> overflow(out)
         }
     }
 
     machine store(
         idx: u64,
-        pkg: Span,
         entry: Span,
         target: Span,
         out: @mutable UserEntryList
     ) -> bool8
         requires idx < MAX_USER_ENTRIES
     {
-        out.items[idx] = UserEntrySpan { pkg: pkg, entry: entry, target: target };
+        out.items[idx] = UserEntrySpan { entry: entry, target: target };
         out.count = idx + 1;
         true
     }
@@ -728,7 +721,7 @@ machine collect_object_values(
 machine collect_array_objects(
     data: @[u8],
     arr_pos: u64,
-    require_package: bool8,
+    allow_non_program: bool8,
     out: @mutable UserEntryList
 ) -> bool8
     reaches none
@@ -737,14 +730,14 @@ machine collect_array_objects(
 {
     let p: u64 = skip_ws(data, arr_pos);
     transition p < data.length && data[p] == 91 {
-        true -> next_elem(data, p + 1, require_package, out),
+        true -> next_elem(data, p + 1, allow_non_program, out),
         _ -> false
     }
 
     machine next_elem(
         data: @[u8],
         pos: u64,
-        require_package: bool8,
+        allow_non_program: bool8,
         out: @mutable UserEntryList
     ) -> bool8
         requires data.length <= MAX_JSON_BYTES && pos <= data.length
@@ -752,7 +745,7 @@ machine collect_array_objects(
     {
         let p: u64 = skip_ws(data, pos);
         transition p < data.length {
-            true -> check_close(data, p, require_package, out),
+            true -> check_close(data, p, allow_non_program, out),
             _ -> false
         }
     }
@@ -760,7 +753,7 @@ machine collect_array_objects(
     machine check_close(
         data: @[u8],
         p: u64,
-        require_package: bool8,
+        allow_non_program: bool8,
         out: @mutable UserEntryList
     ) -> bool8
         requires data.length <= MAX_JSON_BYTES && p < data.length
@@ -768,23 +761,23 @@ machine collect_array_objects(
     {
         transition data[p] == 93 {
             true -> true,
-            _ -> handle_elem(data, p, require_package, out)
+            _ -> handle_elem(data, p, allow_non_program, out)
         }
     }
 
     machine handle_elem(
         data: @[u8],
         p: u64,
-        require_package: bool8,
+        allow_non_program: bool8,
         out: @mutable UserEntryList
     ) -> bool8
         requires data.length <= MAX_JSON_BYTES && p < data.length
         terminates?
     {
-        let ok_push: bool8 = push_user_object(data, p, require_package, out);
+        let ok_push: bool8 = push_user_object(data, p, allow_non_program, out);
         let sk: SkipResult = skip_value(data, p);
         let outcome: bool8 = match ok_push && sk.ok {
-            true -> after(data, skip_ws(data, sk.next), require_package, out),
+            true -> after(data, skip_ws(data, sk.next), allow_non_program, out),
             _ -> false
         };
         outcome
@@ -793,14 +786,14 @@ machine collect_array_objects(
     machine after(
         data: @[u8],
         p: u64,
-        require_package: bool8,
+        allow_non_program: bool8,
         out: @mutable UserEntryList
     ) -> bool8
         requires data.length <= MAX_JSON_BYTES && p <= data.length
         terminates?
     {
         transition p < data.length {
-            true -> check_sep(data, p, require_package, out),
+            true -> check_sep(data, p, allow_non_program, out),
             _ -> false
         }
     }
@@ -808,14 +801,14 @@ machine collect_array_objects(
     machine check_sep(
         data: @[u8],
         p: u64,
-        require_package: bool8,
+        allow_non_program: bool8,
         out: @mutable UserEntryList
     ) -> bool8
         requires data.length <= MAX_JSON_BYTES && p < data.length
         terminates?
     {
         let outcome: bool8 = match {
-            data[p] == 44 -> next_elem(data, p + 1, require_package, out),
+            data[p] == 44 -> next_elem(data, p + 1, allow_non_program, out),
             data[p] == 93 -> true,
             _ -> false
         };
@@ -823,9 +816,8 @@ machine collect_array_objects(
     }
 }
 
-// Extract every user-program entry checked by `check_rust` from either
-// `source-rs/distribution/profile.json` (`is_main_profile = true`) or a lab
-// profile in `tools/boot/profiles/*.json` (`is_main_profile = false`).
+// Startup arrays may mix executable entries and folders, copies or configuration.
+// An entry must be checked even if its package label is absent.
 public machine extract_profile_users(
     data: @[u8],
     is_main_profile: bool8,
@@ -843,7 +835,7 @@ public machine extract_profile_users(
     };
     let sf: FieldResult = find_field(data, 0, "startup");
     transition ok_up && sf.found {
-        true -> collect_startup(data, sf.val_pos, is_main_profile, out),
+        true -> collect_startup(data, sf.val_pos, out),
         _ -> false
     }
 
@@ -864,7 +856,6 @@ public machine extract_profile_users(
     machine collect_startup(
         data: @[u8],
         startup_pos: u64,
-        is_main_profile: bool8,
         out: @mutable UserEntryList
     ) -> bool8
         requires data.length <= MAX_JSON_BYTES && startup_pos <= data.length
@@ -883,7 +874,7 @@ public machine extract_profile_users(
             true -> collect_opt_array(data, startup_pos, "executables", false, out),
             _ -> false
         };
-        let ok_realm: bool8 = match ok_execs && is_main_profile {
+        let ok_realm: bool8 = match ok_execs {
             true -> collect_opt_array(data, startup_pos, "realm_programs", true, out),
             _ -> ok_execs
         };
@@ -927,7 +918,7 @@ public machine extract_profile_users(
         data: @[u8],
         startup_pos: u64,
         key: @[u8],
-        require_package: bool8,
+        allow_non_program: bool8,
         out: @mutable UserEntryList
     ) -> bool8
         requires data.length <= MAX_JSON_BYTES && startup_pos <= data.length
@@ -935,7 +926,7 @@ public machine extract_profile_users(
     {
         let f: FieldResult = find_field(data, startup_pos, key);
         transition f.found {
-            true -> collect_array_objects(data, f.val_pos, require_package, out),
+            true -> collect_array_objects(data, f.val_pos, allow_non_program, out),
             _ -> true
         }
     }

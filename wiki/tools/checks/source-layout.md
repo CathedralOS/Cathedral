@@ -16,9 +16,12 @@ omega run --psi-work-budget 100000000 tools/checks/source-layout/build.omg -- --
 omega run --psi-work-budget 100000000 tools/checks/source-layout/build.omg -- --check-edge platform/contracts kernel/contracts
 ```
 
-It resolves Omega `build.omg` package paths, checks distribution and lab profiles, and
-rejects forbidden implementation dependencies. It does not compile staged Omega
-ports or claim runtime isolation.
+The checker reads the Omega package graph under `source/`, the distribution
+profile and the profiles under `tools/boot/profiles/`. It checks executable
+entries even without a package label. Each must point to a `main.omg` with
+a sibling `build.omg` in the distribution, a platform service or a platform
+driver. Folder, copy and configuration records may omit executable fields.
+The checker verifies the source layout. Guest tests cover runtime isolation.
 
 You can also build and invoke the pure-Omega binary natively:
 

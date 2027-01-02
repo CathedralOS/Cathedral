@@ -6,6 +6,20 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Remove the retired Cargo graph from the layout checker
+
+The source-layout tool now reads the distribution profile once and checks
+Omega program entries across distribution and lab profiles, including
+programs and realm_programs with no package label. The retired source-rs
+tree, package table and TOML parser are gone. The checker no longer
+validates historical Rust workspaces.
+
+On Linux with e2847167 the tool self-tests, harness layout check (959 edges)
+and ABI boundary passed. Disposable copies rejected unlabelled executable
+entries pointing to a missing file, a kernel path or a Rust entry, and a
+comment-separated dependency on a kernel implementation. Checked-in folders,
+copies and Matrix configuration continued to pass.
+
 ### Shared local dependency discovery
 
 The component packager and layout checker now use one Omega scanner for
