@@ -1,0 +1,94 @@
+// QEMU test bus over console streams. The only reader on this bus is
+// this fixture. Require one complete reply before issuing another command.
+use {system}/console/console.omg;
+
+public const INVALID: u64 = 0xffffffffffffffff;
+
+public machine put(
+    command: @[u8],
+    target: u64,
+    value: u64
+) -> bool8
+    blocks?
+    terminates?
+{
+    |console|::Console::write(command);
+    hex(target);
+    |console|::Console::write(" ");
+    hex(value);
+    |console|::Console::write_line("");
+    mutable line: [u8; 32];
+    let ok: bool8 = match blocks? |console|::Console::read_line(@mutable line[..]) {
+        |console|::LineReadResult::LineComplete { count } -> count == 3 && line[0] == 79 && line[1] == 75 && line[2] == 10,
+        _ -> false
+    };
+    ok
+}
+
+public machine get(
+    command: @[u8],
+    target: u64
+) -> u64
+    blocks?
+    terminates?
+{
+    |console|::Console::write(command);
+    hex(target);
+    |console|::Console::write_line("");
+    mutable line: [u8; 32];
+    let value: u64 = match blocks? |console|::Console::read_line(@mutable line[..]) {
+        |console|::LineReadResult::LineComplete { count } ->
+            match count >= 7 && count <= 22 && line[0] == 79 && line[1] == 75 && line[2] == 32 && line[3] == 48 && line[4] == 120 && line[count - 1] == 10 {
+                true -> digits(@line[5..count - 1], 0),
+                false -> INVALID
+            },
+        _ -> INVALID
+    };
+    value
+}
+
+machine hex(
+    value: u64
+) {
+    mutable word: [u8; 18];
+    word[0] = 48;
+    word[1] = 120;
+    write(@mutable word, value, 17);
+    |console|::Console::write(@word[..]);
+
+    machine write(
+        word: @mutable [u8; 18],
+        remaining: u64,
+        index: u64
+    )
+        requires index >= 2 && index < 18
+        terminates by index
+    {
+        let table: @[u8] = "0123456789abcdef";
+        let digit: u64 = remaining % 16;
+        word[index] = table[digit];
+        transition index > 2 {
+            true -> write(word, remaining >> 4, index - 1),
+            false -> {}
+        }
+    }
+}
+
+machine digits(
+    bytes: @[u8],
+    value: u64
+) -> u64
+    terminates by bytes.length
+{
+    let digit: u64 = match bytes.length != 0 {
+        true -> bytes[0] as u64,
+        false -> 0
+    };
+    transition {
+        bytes.length == 0 -> (value),
+        value > 0x0fffffffffffffff -> (INVALID),
+        digit >= 48 && digit <= 57 -> digits(@bytes[1..bytes.length], (value << 4) | (digit - 48)),
+        digit >= 97 && digit <= 102 -> digits(@bytes[1..bytes.length], (value << 4) | (digit - 87)),
+        _ -> (INVALID)
+    }
+}

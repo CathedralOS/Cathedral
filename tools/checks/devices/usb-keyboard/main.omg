@@ -1,13 +1,46 @@
 use {omega}/language/core/process/process_exit.omg as process;
 // Replay QEMU's little-endian LINKTYPE_USB_LINUX_MMAPPED capture.
-// No live device, filesystem, input route or storage authority.
+// Optional qtest mode uses an isolated controller over console streams.
 use {omega}/language/core/authority/process_authority.omg as auth;
 use {system}/filesystem/filesystem.omg as fs;
 use {system}/console/console.omg;
 use replay.omg;
+use controller.omg as live;
+use idle.omg;
+use {system}/arguments/arguments.omg as args;
+use {system}/console/stderr.omg;
 
 machine entry()
-    reaches |auth|::StandardInput + |auth|::StandardOutput + |process|::ProcessExit
+    reaches |auth|::StandardInput + |auth|::StandardOutput + |auth|::StandardError + |auth|::ProcessArguments + |process|::ProcessExit
+    blocks?
+    terminates?
+{
+    mutable mode: [u8; 4];
+    let valid: bool8 = match |args|::ProcessArgumentReader::read_argument(1, @mutable mode[..]) {
+        |args|::ArgumentRead::End -> blocks? captured(),
+        |args|::ArgumentRead::Ok { length } ->
+            match {
+                length == 2 && mode[0] == 45 && mode[1] == 114 -> |idle|::emit(),
+                length == 2 && mode[0] == 45 && mode[1] == 113 -> {
+                    let complete: bool8 = blocks? |live|::run();
+                    match complete {
+                        true -> |stderr|::ErrorConsole::write_line("PASS QEMU xHCI to Notes: he, four edits, ring wrapped, controller halted"),
+                        false -> |stderr|::ErrorConsole::write_line("Failed xHCI keyboard check")
+                    };
+                    complete
+                },
+                _ -> false
+            },
+        _ -> false
+    };
+    transition valid {
+        true -> |process|::ProcessExit::exit_process(0i32),
+        false -> |process|::ProcessExit::exit_process(1i32)
+    }
+}
+
+machine captured(
+) -> bool8
     blocks?
     terminates?
 {
@@ -19,10 +52,7 @@ machine entry()
             |console|::Console::write_line("Failed USB keyboard replay");
         }
     };
-    transition valid {
-        true -> |process|::ProcessExit::exit_process(0i32),
-        false -> |process|::ProcessExit::exit_process(1i32)
-    }
+    valid
 }
 
 machine read(

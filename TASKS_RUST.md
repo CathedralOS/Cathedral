@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Drive a QEMU xHCI keyboard through a private test controller
+
+- Added an event cursor and a console-only qtest adapter to the USB keyboard check. The test owns an isolated, halted-CPU VM. Publish the segment table after enabling DMA, validate a single high-speed boot keyboard, set boot protocol, submit individual interrupt transfers and verify halt and bus master disable. Kernel admission and desktop seat routing are separate work.
+- QEMU 10 delivered ten keyboard reports with the cycle flag changing across event 15 to 0. Notes ended at he with four edits and no save. A mouse failed configuration admission and a wrong key failed the editor check. The PCAP and four truncation cases still pass. Psi and native agreed on event correlation and wrap tests. Layout and ABI checks passed.
+
 ### Reduce Notes drawing work without changing the bitmap
 
 - Dispatch the existing typeface by ASCII block. Fill a complete aligned row of eight background pixels at once in an empty editor cell. Keep scalar drawing at edges, the caret, text and dialogs.

@@ -49,7 +49,11 @@ no repeats. A malformed report or rollover cancels held keys and requires a
 fresh all-up report. A controller owner must reset this state on loss and
 disconnect. The decoder has no device or seat capabilities. The
 [QEMU replay](../../tools/checks/devices/usb-keyboard.md) covers a captured
-keyboard through Notes. Live controller and trusted-seat integration remain open.
+keyboard through Notes. The [controller check](../../tools/checks/devices/usb-keyboard.md#drive-the-controller-directly)
+also runs a live QEMU device under a dedicated test owner. It uses the
+[transfer encoder](../../../source/platform/drivers/xhci/trb.omg) and
+[event cursor](../../../source/platform/drivers/xhci/events.omg). Kernel
+controller admission and trusted-seat routing remain open.
 
 ## UART access boundaries and behavior reconciliation
 

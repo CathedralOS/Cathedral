@@ -1,0 +1,330 @@
+// QEMU q35 single-slot keyboard fixture. The halted CPU and zeroed 64 MiB
+// memory are private to this run. Only 0x100000..0x109000 backs the device.
+use {controller}/events.omg;
+use {controller}/trb.omg;
+use {hid}/configuration.omg;
+use {system}/console/stderr.omg;
+use qtest.omg as bus;
+use replay.omg;
+
+const REGISTERS: u64 = 0xf0000040;
+const INTERRUPTER: u64 = 0xf0001020;
+const DOORBELL: u64 = 0xf0002000;
+const CONTEXTS: u64 = 0x100000;
+const SLOT: u64 = 0x101000;
+const INPUT: u64 = 0x102000;
+const COMMANDS: u64 = 0x103000;
+const SEGMENT: u64 = 0x104000;
+const EVENTS: u64 = 0x105000;
+const CONTROL: u64 = 0x106000;
+const KEYS: u64 = 0x107000;
+const DATA: u64 = 0x108000;
+
+public machine run(
+) -> bool8
+    blocks?
+    terminates?
+{
+    let selected: bool8 = blocks? |bus|::put("outl ", 0xcf8, 0x80002000) && blocks? |bus|::get("inl ", 0xcfc) == 0x000d1b36;
+    let ok: bool8 = match selected {
+        true -> blocks? own(),
+        false -> false
+    };
+    ok
+}
+
+machine own(
+) -> bool8
+    blocks?
+    terminates?
+{
+    // Verify the QEMU register layout before enabling DMA.
+    let mapped: bool8 = blocks? pci(0x04, 0) && blocks? pci(0x10, 0xf0000000) && blocks? pci(0x14, 0) && blocks? pci(0x04, 2) && blocks? read(0xf0000000) == 0x01000040
+        && blocks? read(0xf0000004) == 0x08001040 && blocks? read(0xf0000008) == 15 && blocks? read(0xf0000010) == 0x87001 && blocks? read(0xf0000014) == 0x2000
+        && blocks? read(0xf0000018) == 0x1000;
+    mutable cursor: |events|::Cursor = |events|::initial();
+    let ready: bool8 = mapped && blocks? write(REGISTERS, 2) && blocks? read(REGISTERS + 4) == 1 && blocks? prepare() && blocks? write(REGISTERS, 1)
+        && blocks? read(REGISTERS + 4) == 0;
+    let active: bool8 = ready && blocks? address_keyboard(@mutable cursor) && blocks? configure(@mutable cursor);
+    let complete: bool8 = active && blocks? reports(@mutable cursor);
+    let halted: bool8 = !mapped || (blocks? write(REGISTERS, 0) && stopped(blocks? read(REGISTERS + 4)));
+    let disabled: bool8 = blocks? pci(0x04, 0) && (blocks? |bus|::get("inl ", 0xcfc) & 6) == 0;
+    complete && halted && disabled
+}
+
+machine pci(
+    offset: u64,
+    value: u64
+) -> bool8
+    blocks?
+    terminates?
+{
+    let operation: @[u8] = match offset == 4 {
+        true -> "outw ",
+        false -> "outl "
+    };
+    blocks? |bus|::put("outl ", 0xcf8, 0x80002000 | offset) && blocks? |bus|::put(operation, 0xcfc, value)
+}
+
+machine write(
+    target: u64,
+    value: u64
+) -> bool8
+    blocks?
+    terminates?
+{
+    blocks? |bus|::put("writel ", target, value)
+}
+
+machine pair(
+    target: u64,
+    value: u64
+) -> bool8
+    blocks?
+    terminates?
+{
+    blocks? |bus|::put("writeq ", target, value)
+}
+
+machine read(
+    target: u64
+) -> u64
+    blocks?
+    terminates?
+{
+    blocks? |bus|::get("readl ", target)
+}
+
+// Publishing ERSTBA makes the controller fetch the segment table even
+// while halted. Enable bus mastering only after the backing is installed.
+machine prepare(
+) -> bool8
+    blocks?
+    terminates?
+{
+    blocks? pair(CONTEXTS + 8, SLOT) && blocks? pair(SEGMENT, EVENTS) && blocks? write(SEGMENT + 8, 16) && blocks? pair(REGISTERS + 0x30, CONTEXTS)
+        && blocks? pair(REGISTERS + 0x18, COMMANDS + 1) && blocks? write(REGISTERS + 0x38, 1) && blocks? write(INTERRUPTER + 8, 1) && blocks? pair(
+        INTERRUPTER + 24,
+        EVENTS
+    ) && blocks? pci(0x04, 6) && blocks? pair(INTERRUPTER + 16, SEGMENT)
+}
+
+machine address_keyboard(
+    cursor: @mutable |events|::Cursor
+) -> bool8
+    blocks?
+    terminates?
+{
+    // Direct high-speed port 5. Slot 1 and endpoint zero have 32-byte contexts.
+    let port: u64 = REGISTERS + 0x440;
+    let enabled: bool8 = (blocks? read(port) & 0x3c01) == 0xc01 && blocks? write(port, 0x210) && (blocks? read(port) & 0x3c13) == 0xc03 && blocks? await_event(
+        cursor,
+        |events|::Expected::Port { number: 5 }
+    ) && blocks? command(cursor, COMMANDS, 0, 0x2401);
+    enabled && blocks? write(INPUT + 4, 3) && blocks? write(INPUT + 32, 0x08300000) && blocks? write(INPUT + 36, 0x50000) && blocks? write(
+        INPUT + 68,
+        0x00400026
+    ) && blocks? pair(INPUT + 72, CONTROL + 1) && blocks? write(INPUT + 80, 8) && blocks? command(cursor, COMMANDS + 16, INPUT, 0x01002c01)
+}
+
+machine command(
+    cursor: @mutable |events|::Cursor,
+    location: u64,
+    parameter: u64,
+    flags: u64
+) -> bool8
+    blocks?
+    terminates?
+{
+    blocks? pair(location, parameter) && blocks? write(location +| 12, flags) && blocks? write(DOORBELL, 0) && blocks? await_event(
+        cursor,
+        |events|::Expected::Command { pointer: location, slot: 1 }
+    )
+}
+
+machine configure(
+    cursor: @mutable |events|::Cursor
+) -> bool8
+    blocks?
+    terminates?
+{
+    // GET_DESCRIPTOR(Configuration), SET_CONFIGURATION(1), SET_PROTOCOL(Boot).
+    mutable descriptor: [u8; 34];
+    let received: bool8 = blocks? setup(CONTROL, 0x0022000002000680, 0x30841) && blocks? pair(CONTROL + 16, DATA) && blocks? write(CONTROL + 24, 34)
+        && blocks? write(CONTROL + 28, 0x10c01) && blocks? status(cursor, CONTROL + 32, 0x1021) && blocks? copy_bytes(DATA, @mutable descriptor[..], 0);
+    let keyboard: bool8 = match |configuration|::inspect(@descriptor[..]) {
+        |configuration|::Interface::Keyboard { configuration, number, endpoint, interval } ->
+            configuration == 1 && number == 0 && endpoint == 129 && interval == 7,
+        _ -> false
+    };
+    received && keyboard && blocks? setup(CONTROL + 48, 0x10900, 0x841) && blocks? status(cursor, CONTROL + 64, 0x11021) && blocks? setup(
+        CONTROL + 80,
+        0x0b21,
+        0x841
+    ) && blocks? status(cursor, CONTROL + 96, 0x11021)
+        // Configure endpoint 1 IN (DCI 3), interval 2^6 microframes.
+        && blocks? write(INPUT + 4, 9) && blocks? write(INPUT + 32, 0x18300000) && blocks? write(INPUT + 128, 0x60000) && blocks? write(INPUT + 132, 0x8003e)
+        && blocks? pair(INPUT + 136, KEYS + 1) && blocks? write(INPUT + 144, 0x80008) && blocks? command(cursor, COMMANDS + 32, INPUT, 0x01003001)
+}
+
+machine setup(
+    location: u64,
+    packet: u64,
+    flags: u64
+) -> bool8
+    blocks?
+    terminates?
+{
+    blocks? pair(location, packet) && blocks? write(location +| 8, 8) && blocks? write(location +| 12, flags)
+}
+
+machine status(
+    cursor: @mutable |events|::Cursor,
+    location: u64,
+    flags: u64
+) -> bool8
+    blocks?
+    terminates?
+{
+    blocks? write(location +| 12, flags) && blocks? write(DOORBELL + 4, 1) && blocks? await_event(
+        cursor,
+        |events|::Expected::Transfer { pointer: location, slot: 1, endpoint: 1 }
+    )
+}
+
+machine copy_bytes(
+    base: u64,
+    buffer: @mutable [u8],
+    position: u64
+) -> bool8
+    requires position <= buffer.length
+    blocks?
+    terminates?
+{
+    let valid: bool8 = match position < buffer.length {
+        true -> {
+            let byte: u64 = blocks? |bus|::get("readb ", base +| position);
+            buffer[position] = (byte & 255) as u8;
+            byte <= 255
+        },
+        false -> true
+    };
+    transition valid && position < buffer.length {
+        true -> blocks? copy_bytes(base, buffer, position + 1),
+        false -> (valid)
+    }
+}
+
+machine await_event(
+    cursor: @mutable |events|::Cursor,
+    expected: |events|::Expected
+) -> bool8
+    blocks?
+    terminates?
+{
+    transition {
+        _ -> blocks? poll(cursor, expected, 500000)
+    }
+
+    machine poll(
+        cursor: @mutable |events|::Cursor,
+        expected: |events|::Expected,
+        left: u64
+    ) -> bool8
+        blocks?
+        terminates?
+    {
+        let location: u64 = EVENTS +| cursor.index *| 16;
+        let flags: u64 = blocks? read(location +| 12);
+        let ready: bool8 = flags <= 0xffffffff && ((flags & 1) != 0) == cursor.cycle;
+        transition {
+            flags > 0xffffffff -> (false),
+            ready -> blocks? accept(cursor, expected, location, flags as u32),
+            left > 0 -> blocks? poll(cursor, expected, left - 1),
+            _ -> (false)
+        }
+    }
+
+    machine accept(
+        cursor: @mutable |events|::Cursor,
+        expected: |events|::Expected,
+        location: u64,
+        flags: u32
+    ) -> bool8
+        blocks?
+        terminates?
+    {
+        let parameter: u64 = blocks? |bus|::get("readq ", location);
+        let status_word: u64 = blocks? read(location +| 8);
+        let accepted: bool8 = status_word <= 0xffffffff && |events|::consume(cursor, 16, expected, parameter, status_word as u32, flags) in |events|::Completion::Accepted;
+        accepted && blocks? pair(INTERRUPTER + 24, EVENTS +| cursor.index *| 16 +| 8)
+    }
+}
+
+machine reports(
+    cursor: @mutable |events|::Cursor
+) -> bool8
+    blocks?
+    terminates?
+{
+    mutable session: |replay|::Session;
+    session.editor.loaded = true;
+    session.editor.more = true;
+    |stderr|::ErrorConsole::write_line("Ready for space, H, I, Backspace and E");
+    let ok: bool8 = blocks? next(cursor, @mutable session, 0);
+    ok && cursor.index == 1 && !cursor.cycle && |replay|::complete(@session)
+
+    machine next(
+        cursor: @mutable |events|::Cursor,
+        session: @mutable |replay|::Session,
+        index: u64
+    ) -> bool8
+        requires index <= 10
+        blocks?
+        terminates?
+    {
+        let location: u64 = KEYS + index * 16;
+        let buffer: u64 = DATA + 128 + index * 16;
+        mutable report: [u8; 8];
+        let ok: bool8 = blocks? publish_report(location, buffer) && blocks? write(DOORBELL + 4, 3) && blocks? await_event(
+            cursor,
+            |events|::Expected::Transfer { pointer: location, slot: 1, endpoint: 3 }
+        ) && blocks? copy_bytes(buffer, @mutable report[..], 0) && |replay|::report(session, @report[..]);
+        transition ok && index < 9 {
+            true -> blocks? next(cursor, session, index + 1),
+            false -> (ok)
+        }
+    }
+}
+
+// Submit one report buffer. Publish the cycle bit in the last dword
+// only after the controller can read all the parameters.
+machine publish_report(
+    location: u64,
+    buffer: u64
+) -> bool8
+    blocks?
+    terminates?
+{
+    let transfer: |trb|::Transfer = |trb|::Transfer {
+        buffer: buffer,
+        length: 8,
+        td_size_or_tbc: 0,
+        interrupter: 0,
+        flags: |trb|::CYCLE | |trb|::INTERRUPT_ON_COMPLETION,
+        mode: |trb|::Mode::Normal
+    };
+    let posted: bool8 = match |trb|::encode(transfer) {
+        |trb|::Encoded::Words { raw } ->
+            blocks? write(location, raw[0] as u64) && blocks? write(location +| 4, raw[1] as u64) && blocks? write(location +| 8, raw[2] as u64)
+                && blocks? write(location +| 12, raw[3] as u64),
+        _ -> false
+    };
+    posted
+}
+
+machine stopped(
+    status: u64
+) -> bool8 {
+    status <= 0xffffffff && (status & 0x1005) == 1
+}

@@ -1,0 +1,39 @@
+// Test machine reset ROM. Keep the emulated CPU halted so firmware never
+// races the qtest owner for PCI configuration or the guest DMA pages.
+use {system}/console/console.omg;
+use {system}/filesystem/filesystem.omg as fs;
+
+public machine emit(
+) -> bool8 {
+    mutable page: [u8; 4096];
+    let blank: bool8 = padding(@page, 15);
+    // Reset vector at 0xfff0. CLI, HLT, jump back to HLT.
+    page[4080] = 0xfa;
+    page[4081] = 0xf4;
+    page[4082] = 0xeb;
+    page[4083] = 0xfd;
+    blank && write(@page)
+
+    machine padding(
+        page: @[u8; 4096],
+        remaining: u64
+    ) -> bool8
+        terminates by remaining
+    {
+        let ok: bool8 = remaining == 0 || write(page);
+        transition remaining > 0 && ok {
+            true -> padding(page, remaining - 1),
+            false -> (ok)
+        }
+    }
+
+    machine write(
+        page: @[u8; 4096]
+    ) -> bool8 {
+        let ok: bool8 = match |console|::Console::write_stdout_bytes(@page[..]) {
+            |fs|::IoResult::Ok { count } -> count == 4096,
+            _ -> false
+        };
+        ok
+    }
+}

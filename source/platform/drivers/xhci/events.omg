@@ -1,0 +1,64 @@
+// Single-segment xHCI event consumer. Read the cycle flag before using
+// any other field. The adapter supplies DMA visibility and publishes ERDP.
+public data Cursor [copy] {
+    index: u64;
+    cycle: bool8;
+}
+
+public data Expected [copy] {
+    case Port(number: u8);
+    case Command(pointer: u64, slot: u8);
+    case Transfer(pointer: u64, slot: u8, endpoint: u8);
+}
+
+public data Completion [copy] {
+    case Pending;
+    case Accepted;
+    case Invalid;
+}
+
+public machine initial(
+) -> Cursor {
+    Cursor { index: 0, cycle: true }
+}
+
+// This consumer requires success, no event data, zero residual length,
+// no VF and an exact match with the one outstanding request.
+public machine consume(
+    cursor: @mutable Cursor,
+    entries: u64,
+    expected: Expected,
+    parameter: u64,
+    status: u32,
+    control: u32
+) -> Completion {
+    let position: u64 = cursor.index;
+    let result_code: Completion = match {
+        entries < 16 || entries > 4096 || position >= entries -> Completion::Invalid,
+        ((control & 1) != 0) != cursor.cycle -> Completion::Pending,
+        status != 0x01000000 || !matches(expected, parameter, control & 0xfffffffe) -> Completion::Invalid,
+        position + 1 == entries -> {
+            cursor.index = 0;
+            cursor.cycle = !cursor.cycle;
+            Completion::Accepted
+        },
+        _ -> {
+            cursor.index = position + 1;
+            Completion::Accepted
+        }
+    };
+    result_code
+}
+
+machine matches(
+    expected: Expected,
+    parameter: u64,
+    flags: u32
+) -> bool8 {
+    transition expected {
+        Expected::Port { number } -> (number > 0 && flags == 0x8800 && parameter == (number as u64) << 24),
+        Expected::Command { pointer, slot } -> (parameter == pointer && pointer != 0 && pointer % 16 == 0 && flags == (0x8400 | ((slot as u32) << 24))),
+        Expected::Transfer { pointer, slot, endpoint } ->
+            (parameter == pointer && pointer != 0 && pointer % 16 == 0 && slot != 0 && endpoint > 0 && endpoint <= 31 && flags == (0x8000 | ((slot as u32) << 24) | ((endpoint as u32) << 16)))
+    }
+}
