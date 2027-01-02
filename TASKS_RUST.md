@@ -6,6 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Endpoint-bound DNS over VirtIO-net
+
+The [network-dns lab](wiki/tools/network/lab.md#resolve-the-approved-peer-in-qemu)
+requires the broker to accept a send before the provider resolves chat.test.
+The synthetic peer serves only that question. A direct answer must agree
+with the authorized address. No recursive lookup or change to grants.
+QEMU network-dns logged a match before the Chat exchange and passed route
+loss and simulation, as did network-pair without the lookup. Rust-built
+Omega e2847167 passed both lookup tests on Psi and native, including
+mismatched responses, cancellation, expiry and duplicate delivery. The
+nine network checks passed on Linux and the Windows build under Wine.
+
 ### Linux and Windows network peer
 
 The [paired network lab](wiki/tools/network/lab.md#paired-guest-and-loopback-peer)

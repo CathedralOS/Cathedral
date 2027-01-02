@@ -1,0 +1,84 @@
+// One outstanding DNS query on a provider-owned UDP endpoint. The
+// provider supplies the approved name, endpoints, transaction ID and time.
+// A reply carries address data only. It cannot mint a route or grant.
+use ethernet.omg;
+use udp.omg;
+use dns.omg;
+
+public data Pending {
+    active: bool8;
+    local: |udp|::Endpoint;
+    resolver: |udp|::Endpoint;
+    expires: u64;
+    question: |ethernet|::Frame;
+}
+
+public machine begin(
+    request: @mutable Pending,
+    packet: @mutable |ethernet|::Frame,
+    local: |udp|::Endpoint,
+    resolver: |udp|::Endpoint,
+    name: @[u8],
+    id: u16,
+    ipv6: bool8,
+    now: u64,
+    expires: u64
+) -> bool8 {
+    packet.size = 0;
+    match request.active && now >= request.expires {
+        true -> cancel(request),
+        false -> {}
+    };
+    let started: bool8 = match {
+        request.active -> false,
+        expires <= now || local.port == 0 || resolver.port == 0 -> false,
+        !|dns|::query(@mutable request.question, name, id, ipv6) -> false,
+        _ -> {
+            let size: u64 = request.question.size;
+            let ready: bool8 = match size > 0 && size <= 512 {
+                true -> |udp|::encode(packet, local, resolver, @request.question.bytes[0..size]),
+                false -> false
+            };
+            request.active = ready;
+            request.local = local;
+            request.resolver = resolver;
+            request.expires = expires;
+            ready
+        }
+    };
+    started
+}
+
+public machine cancel(
+    request: @mutable Pending
+) {
+    request.active = false;
+    request.question.size = 0;
+}
+
+public machine accept(
+    request: @mutable Pending,
+    packet: @|ethernet|::Frame,
+    now: u64,
+    answer: @mutable |dns|::Answer
+) -> bool8 {
+    let empty: |dns|::Answer;
+    $answer = empty;
+    let accepted: bool8 = match {
+        !request.active -> false,
+        now >= request.expires -> {
+            cancel(request);
+            false
+        },
+        _ -> {
+            mutable payload: |ethernet|::Frame;
+            let valid: bool8 = |udp|::payload(packet, request.resolver, request.local, @mutable payload) && |dns|::answer(@request.question, @payload, answer);
+            match valid {
+                true -> cancel(request),
+                false -> {}
+            };
+            valid
+        }
+    };
+    accepted
+}

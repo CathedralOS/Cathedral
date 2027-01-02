@@ -1,0 +1,48 @@
+// Authoritative only for the synthetic A question chat.test on this
+// loopback link. Never forward a guest name to a host resolver.
+use {wire}/dns.omg;
+use {wire}/ethernet.omg;
+use {wire}/udp.omg;
+use {chat}/link.omg;
+
+public machine reply(
+    request: @|ethernet|::Frame,
+    response: @mutable |ethernet|::Frame
+) -> bool8 {
+    let client: |udp|::Endpoint = |udp|::Endpoint { mac: |link|::GUEST.mac, ip: |link|::GUEST.ip, port: 49154 };
+    let server: |udp|::Endpoint = |udp|::Endpoint { mac: |link|::HOST.mac, ip: |link|::HOST.ip, port: 53 };
+    mutable query: |ethernet|::Frame;
+    mutable body: |ethernet|::Frame;
+    response.size = 0;
+    let result: bool8 = match {
+        !|udp|::payload(request, client, server, @mutable query) || query.size != 27 -> false,
+        !|dns|::query(@mutable body, "chat.test", |ethernet|::word(@query, 0), false) || !same(@query, @body, 0) -> false,
+        _ -> {
+            |ethernet|::put(@mutable body, 2, 0x8180);
+            |ethernet|::put(@mutable body, 6, 1);
+            |ethernet|::put(@mutable body, 27, 0xc00c);
+            |ethernet|::put(@mutable body, 29, 1);
+            |ethernet|::put(@mutable body, 31, 1);
+            |ethernet|::set_ipv4(@mutable body, 33, 60);
+            |ethernet|::put(@mutable body, 37, 4);
+            |ethernet|::set_ipv4(@mutable body, 39, |link|::HOST.ip);
+            |udp|::encode(response, server, client, @body.bytes[0..43])
+        }
+    };
+    result
+}
+
+machine same(
+    query: @|ethernet|::Frame,
+    expected: @|ethernet|::Frame,
+    index: u64
+) -> bool8
+    requires index <= 27
+    terminates by 27u64 - index
+{
+    transition {
+        index >= 27 -> (true),
+        query.bytes[index] != expected.bytes[index] -> (false),
+        _ -> same(query, expected, index + 1)
+    }
+}

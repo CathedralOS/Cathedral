@@ -35,6 +35,29 @@ omega build --target windows_x86_64 --build-dir build/host/network-harness tools
 .\build\host\network-harness\cathedral_harness.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-pair 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
 ```
 
+### Resolve the approved peer in QEMU
+
+Run the paired command above with `network-dns` in place of `network-pair`.
+The [guest provider](../../../source/distribution/lab/network/native/resolve.omg)
+sends a UDP question on VirtIO-net after the broker accepts the send.
+The [loopback peer](../../../tools/network/resolver.omg) replies only to the
+fixture's exact A question for `chat.test`. It never forwards names. Both
+sides require the lookup before Chat can succeed. Look for
+`DNS chat.test matched approved endpoint` in
+`build/boot-harness-rs/network-dns/serial.log` before the host exchange.
+
+The [lookup](../../../source/platform/libraries/network/lookup.omg) owns one
+pending question per endpoint. It checks both endpoints, the transaction ID,
+the echoed question, the direct A or AAAA answer and the deadline. Success,
+cancellation and expiry retire the question. The provider supplies the ID
+and enforces address policy. This isolated test uses a tick-derived ID and
+a pinned address. It provides no authentication, recursive resolver, cache
+or new network authority.
+
+```bash
+omega build --compare-tests --build-dir build/checks/lookup source/platform/libraries/network/build.omg
+```
+
 ## Run the Windows checks without QEMU
 
 Build from the repository root with the same compiler and Omega library as F5.

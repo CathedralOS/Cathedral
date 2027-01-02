@@ -1,3 +1,4 @@
+use resolver.omg;
 use {omega}/language/core/authority/network_authority.omg as auth;
 use {omega}/language/core/authority/process_authority.omg as proc;
 use {system}/network/network.omg as sockets;
@@ -10,7 +11,8 @@ use readiness.omg;
 
 // QEMU socket backend carries complete Ethernet frames inside loopback UDP.
 public machine run(
-    paired: bool8
+    paired: bool8,
+    needs_lookup: bool8
 ) -> bool8
     blocks?
     reaches |auth|::Network + |proc|::StandardOutput + |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
@@ -24,7 +26,7 @@ public machine run(
                 true -> |console|::Console::write("R"),
                 false -> {}
             };
-            let replied: bool8 = configured && (blocks? wait(@socket, 8, paired));
+            let replied: bool8 = configured && (blocks? wait(@socket, 8, paired, needs_lookup));
             _ = blocks? |sockets|::NetworkService::close_datagram(socket);
             replied
         },
@@ -36,7 +38,8 @@ public machine run(
 machine wait(
     socket: @|sockets|::DatagramSocket,
     fuel: u64,
-    paired: bool8
+    paired: bool8,
+    needs_lookup: bool8
 ) -> bool8
     terminates by fuel
     blocks?
@@ -71,7 +74,18 @@ machine wait(
                             };
                             false
                         },
-                        !|link|::extract(@f, @mutable msg, false) -> blocks? wait(socket, fuel - 1, paired),
+                        needs_lookup -> {
+                            mutable response: |ethernet|::Frame;
+                            match |resolver|::reply(@f, @mutable response) {
+                                true ->
+                                    match blocks? send(socket, @response) {
+                                        true -> blocks? wait(socket, fuel - 1, paired, false),
+                                        false -> false
+                                    },
+                                false -> blocks? wait(socket, fuel - 1, paired, true)
+                            }
+                        },
+                        !|link|::extract(@f, @mutable msg, false) -> blocks? wait(socket, fuel - 1, paired, false),
                         !|cine|::respond(@mutable msg) || !|link|::frame(@mutable f, @msg, false) -> {
                             match !paired {
                                 true -> |console|::Console::write_line("Unexpected chat body"),

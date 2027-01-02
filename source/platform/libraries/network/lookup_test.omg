@@ -1,0 +1,85 @@
+use lookup.omg;
+use udp.omg;
+use dns.omg;
+use ethernet.omg;
+
+public trait LookupTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine require(
+    condition: bool8
+)
+    crashes? Trap
+{
+    transition condition {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+const CLIENT: |udp|::Endpoint = |udp|::Endpoint { mac: 1, ip: 0xc0000201, port: 45601 };
+const SERVER: |udp|::Endpoint = |udp|::Endpoint { mac: 2, ip: 0xc0000202, port: 53 };
+
+machine reply(
+    frame: @mutable |ethernet|::Frame,
+    source: |udp|::Endpoint,
+    id: u16
+) -> bool8 {
+    mutable body: |ethernet|::Frame;
+    let ready: bool8 = |dns|::query(@mutable body, "chat.test", id, false);
+    |ethernet|::put(@mutable body, 2, 0x8180);
+    |ethernet|::put(@mutable body, 6, 1);
+    |ethernet|::put(@mutable body, 27, 0xc00c);
+    |ethernet|::put(@mutable body, 29, 1);
+    |ethernet|::put(@mutable body, 31, 1);
+    |ethernet|::set_ipv4(@mutable body, 33, 60);
+    |ethernet|::put(@mutable body, 37, 4);
+    |ethernet|::set_ipv4(@mutable body, 39, 0xc0000202);
+    ready && |udp|::encode(frame, source, CLIENT, @body.bytes[0..43])
+}
+
+machine pinned_tuple_and_replay()
+    satisfies LookupTests::run
+{
+    mutable state: |lookup|::Pending;
+    mutable frame: |ethernet|::Frame;
+    mutable answer: |dns|::Answer;
+    let other: |udp|::Endpoint = |udp|::Endpoint { mac: 2, ip: 0xc0000202, port: 54 };
+    require(|lookup|::begin(@mutable state, @mutable frame, CLIENT, SERVER, "chat.test", 42, false, 1, 9));
+    require(|udp|::decode(@frame, CLIENT, SERVER));
+    require(!|lookup|::begin(@mutable state, @mutable frame, CLIENT, other, "other.test", 43, false, 2, 10));
+    require(reply(@mutable frame, other, 42));
+    require(!|lookup|::accept(@mutable state, @frame, 3, @mutable answer));
+    require(reply(@mutable frame, SERVER, 43));
+    require(!|lookup|::accept(@mutable state, @frame, 4, @mutable answer));
+    require(reply(@mutable frame, SERVER, 42));
+    require(|lookup|::accept(@mutable state, @frame, 8, @mutable answer));
+    require(answer.length == 4 && answer.address[3] == 2 && answer.ttl == 60);
+    require(!|lookup|::accept(@mutable state, @frame, 8, @mutable answer));
+    require(answer.length == 0 && answer.ttl == 0 && answer.address[3] == 0);
+}
+
+machine expiry_and_cancel()
+    satisfies LookupTests::run
+{
+    mutable state: |lookup|::Pending;
+    mutable frame: |ethernet|::Frame;
+    mutable answer: |dns|::Answer;
+    require(!|lookup|::begin(@mutable state, @mutable frame, CLIENT, SERVER, "chat.test", 7, false, 3, 3));
+    require(|lookup|::begin(@mutable state, @mutable frame, CLIENT, SERVER, "chat.test", 7, false, 3, 4));
+    require(reply(@mutable frame, SERVER, 7));
+    require(!|lookup|::accept(@mutable state, @frame, 4, @mutable answer));
+    require(!state.active && answer.length == 0);
+    require(|lookup|::begin(@mutable state, @mutable frame, CLIENT, SERVER, "chat.test", 8, false, 5, 7));
+    |lookup|::cancel(@mutable state);
+    require(reply(@mutable frame, SERVER, 8));
+    require(!|lookup|::accept(@mutable state, @frame, 6, @mutable answer));
+}

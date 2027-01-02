@@ -1,0 +1,61 @@
+// Resolution is a provider-side precondition on an already approved send.
+// Neither the sender nor the DNS reply can select another route.
+use {runtime}/kernel.omg;
+use {nic}/driver.omg;
+use {wire}/ethernet.omg;
+use {wire}/udp.omg;
+use {wire}/dns.omg;
+use {wire}/lookup.omg;
+use {chat}/link.omg;
+use {ipc_lab}/common.omg as log;
+
+public machine approved_host(
+    gate: @|kernel|::Gate,
+    device: u64,
+    deadline: u64
+) -> bool8
+    blocks?
+{
+    let local: |udp|::Endpoint = |udp|::Endpoint { mac: |link|::GUEST.mac, ip: |link|::GUEST.ip, port: 49154 };
+    let server: |udp|::Endpoint = |udp|::Endpoint { mac: |link|::HOST.mac, ip: |link|::HOST.ip, port: 53 };
+    mutable request: |lookup|::Pending;
+    mutable packet: |ethernet|::Frame;
+    let now: u64 = |log|::now_ticks(gate);
+    let started: bool8 = |lookup|::begin(@mutable request, @mutable packet, local, server, "chat.test", (now & 0xffff) as u16, false, now, deadline);
+    let outcome: bool8 = match started && (blocks? |driver|::send(gate, device, @packet)) {
+        true -> blocks? wait_for_answer(gate, device, @mutable request, @mutable packet, 50000),
+        false -> false
+    };
+    outcome
+}
+
+machine wait_for_answer(
+    gate: @|kernel|::Gate,
+    device: u64,
+    request: @mutable |lookup|::Pending,
+    packet: @mutable |ethernet|::Frame,
+    remaining: u64
+) -> bool8
+    blocks?
+    terminates by remaining
+{
+    mutable answer: |dns|::Answer;
+    let result: bool8 = match {
+        remaining == 0 || |log|::now_ticks(gate) >= request.expires -> {
+            |lookup|::cancel(request);
+            false
+        },
+        (blocks? |driver|::poll(gate, device, packet)) && |lookup|::accept(request, packet, |log|::now_ticks(gate), @mutable answer) -> {
+            let address: u32 = ((answer.address[0] as u32) << 24) | ((answer.address[1] as u32) << 16) | ((answer.address[2] as u32) << 8) | (answer.address[3] as u32);
+            match answer.length == 4 && address == |link|::HOST.ip {
+                true -> {
+                    _ = |log|::write_line(gate, "DNS chat.test matched approved endpoint\n");
+                    true
+                },
+                false -> false
+            }
+        },
+        _ -> blocks? wait_for_answer(gate, device, request, packet, remaining - 1)
+    };
+    result
+}
