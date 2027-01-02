@@ -17,7 +17,7 @@ public const PHASE_CAP: u64 = 32;
 public const MAX_HEAPS: u64 = 256;
 public const MAX_ACCOUNTS: u64 = 256;
 public const MAX_SHELL: u64 = 512;
-public const HEAP_HEADROOM: u64 = 32768;
+public const PROVIDER_HEADROOM_BYTES: u64 = 32768;
 const CHUNK_CAP: u64 = 8192;
 const LINE_CAP: u64 = 1024;
 
@@ -26,10 +26,11 @@ public data CycleSummary [copy] {
     heap_live_end: u64;
     heap_peak: u64;
     heap_capacity: u64;
+    provider_reserve_pages_low: u64;
     provider_pages_low: u64;
     provider_frames_low: u64;
     heap_alloc_ok: bool8;
-    heap_headroom_ok: bool8;
+    provider_headroom_ok: bool8;
     has_shell: bool8;
     shell_low_priv: u64;
     shell_low_reader: u64;
@@ -44,6 +45,7 @@ public data HeapSample {
     peak: u64;
     failures: u64;
     capacity: u64;
+    reserve_pages: u64;
     pages: u64;
     frames: u64;
 }
@@ -73,7 +75,7 @@ public data AnalyzeState {
     windows: u64;
     provider_requests: u64;
     collection_passes: u64;
-    fail_counts: [u64; 6];
+    fail_counts: [u64; 7];
     overflow: bool8;
 }
 
@@ -443,6 +445,7 @@ machine reset_state(
     st.fail_counts[3] = 0;
     st.fail_counts[4] = 0;
     st.fail_counts[5] = 0;
+    st.fail_counts[6] = 0;
     st.overflow = false;
 }
 
@@ -454,14 +457,15 @@ machine push_heap(
     failures: u64,
     capacity: u64,
     pages: u64,
-    frames: u64
+    frames: u64,
+    reserve_pages: u64
 )
     reaches none
     terminates?
 {
     let idx: u64 = st.heap_count;
     transition idx < MAX_HEAPS && phase.length <= PHASE_CAP {
-        true -> store(st, idx, phase, live, peak, failures, capacity, pages, frames),
+        true -> store(st, idx, phase, live, peak, failures, capacity, pages, frames, reserve_pages),
         false -> mark_ov(st)
     }
 
@@ -474,7 +478,8 @@ machine push_heap(
         failures: u64,
         capacity: u64,
         pages: u64,
-        frames: u64
+        frames: u64,
+        reserve_pages: u64
     )
         requires idx < MAX_HEAPS && phase.length <= PHASE_CAP
         terminates?
@@ -487,6 +492,7 @@ machine push_heap(
         st.heaps[idx].capacity = capacity;
         st.heaps[idx].pages = pages;
         st.heaps[idx].frames = frames;
+        st.heaps[idx].reserve_pages = reserve_pages;
         st.heap_count = idx + 1;
     }
 
@@ -756,8 +762,14 @@ machine scan_heaps_line(
         let n6: NumRes = parse_u64_at(s, l6.next);
         let l7: LitRes = consume_lit(s, n6.next, " frames=");
         let n7: NumRes = parse_u64_at(s, l7.next);
+        let reserve_label: LitRes = consume_lit(s, n7.next, " reserve_pages=");
+        let reserve: NumRes = parse_u64_at(s, reserve_label.next);
+        let reserve_pages: u64 = match reserve_label.ok && reserve.ok {
+            true -> reserve.value,
+            false -> 0
+        };
         transition l4.ok && n4.ok && l5.ok && n5.ok && l6.ok && n6.ok && l7.ok && n7.ok {
-            true -> commit(s, n7.next, ps, pe, live, peak, n4.value, n5.value, n6.value, n7.value, st),
+            true -> commit(s, n7.next, ps, pe, live, peak, n4.value, n5.value, n6.value, n7.value, reserve_pages, st),
             false -> scan(s, pos + 1, st)
         }
     }
@@ -773,12 +785,13 @@ machine scan_heaps_line(
         cap: u64,
         pages: u64,
         frames: u64,
+        reserve_pages: u64,
         st: @mutable AnalyzeState
     )
         requires next_pos <= s.length && ps <= pe && pe <= s.length
         terminates?
     {
-        push_heap(st, @s[ps..pe], live, peak, fails, cap, pages, frames);
+        push_heap(st, @s[ps..pe], live, peak, fails, cap, pages, frames, reserve_pages);
         scan(s, next_pos, st);
     }
 
@@ -1111,6 +1124,7 @@ public machine feed_line(
     st.fail_counts[3] = sat_add_u64(st.fail_counts[3], count_non_overlapping(line, "matrix-service-exit"));
     st.fail_counts[4] = sat_add_u64(st.fail_counts[4], count_non_overlapping(line, "STORAGE_TRACE collect-workspace-exhausted"));
     st.fail_counts[5] = sat_add_u64(st.fail_counts[5], count_non_overlapping(line, "STORAGE_TRACE bulk-reply-refused"));
+    st.fail_counts[6] = sat_add_u64(st.fail_counts[6], count_non_overlapping(line, "STORAGE_TRACE shell-account-failed"));
 }
 
 // ---------- Streaming file reader with byte-offset skipping ----------
@@ -1449,7 +1463,7 @@ public machine compute_summary(
 {
     mutable sum: CycleSummary;
     sum.heap_alloc_ok = true;
-    sum.heap_headroom_ok = true;
+    sum.provider_headroom_ok = st.heap_count > 0;
     let hcnt: u64 = clamp_u64(st.heap_count, MAX_HEAPS);
     scan_heaps(st, hcnt, @mutable sum);
     let scnt: u64 = clamp_u64(st.shell_count, MAX_SHELL);
@@ -1502,6 +1516,7 @@ public machine compute_summary(
         out.heap_live_end = st.heaps[cnt - 1].live;
         out.heap_capacity = st.heaps[cnt - 1].capacity;
         out.heap_peak = st.heaps[0].peak;
+        out.provider_reserve_pages_low = st.heaps[0].reserve_pages;
         out.provider_pages_low = st.heaps[0].pages;
         out.provider_frames_low = st.heaps[0].frames;
         walk_heaps(st, cnt, 0, out);
@@ -1537,7 +1552,14 @@ public machine compute_summary(
         out.provider_pages_low = min_u64(out.provider_pages_low, st.heaps[i].pages);
         out.provider_frames_low = min_u64(out.provider_frames_low, st.heaps[i].frames);
         if_bad_alloc(st.heaps[i].failures > 0, out);
-        if_bad_headroom(!(cap >= pk && cap - pk >= HEAP_HEADROOM), out);
+        let sample: @HeapSample = @st.heaps[i];
+        out.provider_reserve_pages_low = min_u64(out.provider_reserve_pages_low, sample.reserve_pages);
+        // A heap-free store reports its remaining private page and frame budget.
+        let enough: bool8 = match cap == 0 {
+            true -> sample.live == 0 && pk == 0 && sample.reserve_pages >= PROVIDER_HEADROOM_BYTES / 4096,
+            false -> cap >= pk && cap - pk >= PROVIDER_HEADROOM_BYTES
+        };
+        if_bad_headroom(!enough, out);
         walk_heaps(st, cnt, i + 1, out);
     }
 
@@ -1570,7 +1592,7 @@ public machine compute_summary(
     machine set_bad_headroom(
         out: @mutable CycleSummary
     ) {
-        out.heap_headroom_ok = false;
+        out.provider_headroom_ok = false;
     }
 
     machine scan_shell(
@@ -1671,8 +1693,10 @@ public machine emit_analyze_json(
     emit_opt_u64(sum.has_heaps, sum.provider_frames_low);
     |console|::Console::write(",\"heap_alloc_ok\":");
     emit_bool(sum.heap_alloc_ok);
-    |console|::Console::write(",\"heap_headroom_ok\":");
-    emit_bool(sum.heap_headroom_ok);
+    |console|::Console::write(",\"provider_headroom_ok\":");
+    emit_bool(sum.provider_headroom_ok);
+    |console|::Console::write(",\"provider_reserve_pages_low\":");
+    emit_opt_u64(sum.has_heaps && sum.heap_capacity == 0, sum.provider_reserve_pages_low);
     |console|::Console::write(",\"shell_low\":");
     emit_shell_low(sum);
     |console|::Console::write(",\"account\":");
@@ -1851,6 +1875,8 @@ public machine emit_analyze_json(
         write_u64_stdout(st.heaps[i].pages);
         |console|::Console::write(",\"frames\":");
         write_u64_stdout(st.heaps[i].frames);
+        |console|::Console::write(",\"reserve_pages\":");
+        write_u64_stdout(st.heaps[i].reserve_pages);
         |console|::Console::write("}");
         emit_heaps(st, cnt, i + 1);
     }
@@ -2006,7 +2032,8 @@ public machine emit_analyze_json(
         let f2: bool8 = maybe_fail(st.fail_counts[2], "stalled storage cancelled", f1);
         let f3: bool8 = maybe_fail(st.fail_counts[3], "matrix-service-exit", f2);
         let f4: bool8 = maybe_fail(st.fail_counts[4], "STORAGE_TRACE collect-workspace-exhausted", f3);
-        _ = maybe_fail(st.fail_counts[5], "STORAGE_TRACE bulk-reply-refused", f4);
+        let f5: bool8 = maybe_fail(st.fail_counts[5], "STORAGE_TRACE bulk-reply-refused", f4);
+        _ = maybe_fail(st.fail_counts[6], "STORAGE_TRACE shell-account-failed", f5);
     }
 
     machine maybe_fail(
@@ -2103,13 +2130,14 @@ public machine run_analyze_self_tests(
     reset_state(@mutable st);
     feed_line("Cathedral Rust lab: STORAGE_TRACE shell-account 12 40 300 26", @mutable st);
     feed_line("STORAGE_TRACE shell-account 12 41 301 25", @mutable st);
+    feed_line("STORAGE_TRACE shell-account-failed 9", @mutable st);
     feed_line("STORAGE_TRACE provider-begin 1 STORAGE_TRACE provider-begin 2", @mutable st);
     feed_line("STORAGE_TRACE collect-pass 1 2 3 4 7 9", @mutable st);
     feed_line("STORAGE_TRACE collect-pass 1 2 3 4 3 9", @mutable st);
     feed_line("warn: storage offline then storage offline", @mutable st);
     let t3: bool8 = st.shell_count == 2 && st.shell[0].private_pages == 12 && st.shell[0].reader_pages == 40 && st.shell[0].frames == 300 && st.shell[0].free_slots == 26
         && st.shell[1].private_pages == 12 && st.shell[1].reader_pages == 41 && st.shell[1].frames == 301 && st.shell[1].free_slots == 25 && st.provider_requests == 2
-        && st.collection_passes == 2 && st.windows == 7 && st.fail_counts[1] == 2 && st.fail_counts[0] == 0;
+        && st.collection_passes == 2 && st.windows == 7 && st.fail_counts[1] == 2 && st.fail_counts[0] == 0 && st.fail_counts[6] == 1;
 
     // 4. Summary & headroom/alloc invariants
     let s3: CycleSummary = compute_summary(@st);
@@ -2122,11 +2150,19 @@ public machine run_analyze_self_tests(
     feed_line("Cathedral objects heap: good live=42000 peak=120000 largest=9000 failures=0 capacity=200000 pages=245 frames=495", @mutable st);
     let s_good: CycleSummary = compute_summary(@st);
     let t4: bool8 = s3.has_shell && !s3.has_heaps && s3.shell_low_priv == 12 && s3.shell_low_reader == 40 && s3.shell_low_frames == 300 && s3.shell_max_free == 26
-        && s_tight.has_heaps && s_tight.heap_alloc_ok && !s_tight.heap_headroom_ok && s_tight.provider_pages_low == 240 && s_tight.provider_frames_low == 490
-        && s_good.has_heaps && s_good.heap_alloc_ok && s_good.heap_headroom_ok && s_good.heap_live_end == 42000 && s_good.heap_peak == 120000
+        && s_tight.has_heaps && s_tight.heap_alloc_ok && !s_tight.provider_headroom_ok && s_tight.provider_pages_low == 240 && s_tight.provider_frames_low == 490
+        && s_good.has_heaps && s_good.heap_alloc_ok && s_good.provider_headroom_ok && s_good.heap_live_end == 42000 && s_good.heap_peak == 120000
         && s_good.heap_capacity == 200000;
 
-    t1 && t2 && t3 && t4
+    reset_state(@mutable st);
+    feed_line("Cathedral objects heap: committed live=0 peak=0 largest=0 failures=0 capacity=0 pages=2 frames=393 reserve_pages=8", @mutable st);
+    let exact: CycleSummary = compute_summary(@st);
+    feed_line("Cathedral objects heap: prepared live=0 peak=0 largest=0 failures=0 capacity=0 pages=3 frames=394 reserve_pages=7", @mutable st);
+    let low: CycleSummary = compute_summary(@st);
+    reset_state(@mutable st);
+    feed_line("Cathedral objects heap: prepared live=0 peak=0 largest=0 failures=0 capacity=0 pages=2 frames=393", @mutable st);
+    let missing: CycleSummary = compute_summary(@st);
+    t1 && t2 && t3 && t4 && exact.provider_headroom_ok && exact.provider_reserve_pages_low == 8 && !low.provider_headroom_ok && !missing.provider_headroom_ok
 
     machine heap_phase_eq(
         h: @HeapSample,

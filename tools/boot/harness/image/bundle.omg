@@ -229,7 +229,7 @@ machine parse_u64_strict(
 }
 
 // Apply mode-specific probe/trace entry overrides (matching retired `run.py` / `test_guest.py`).
-// override_kind: 0 = none, 1 = matrix-desktop-test probes, 2 = desktop-omega-ui trace, 3 = desktop-storage-latency.
+// override_kind: 0 = none, 1 = matrix-desktop-test probes, 2 = desktop-omega-ui trace, 3 = desktop-storage-latency, 4 = desktop-soak.
 machine set_dir_with_overrides(
     dst: @mutable DirStr,
     raw: @[u8],
@@ -254,6 +254,11 @@ machine set_dir_with_overrides(
         2 ->
             match |u|::bytes_eq(raw, "distribution/applications/omega-ui/native") {
                 true -> set_dir(dst, "distribution/applications/omega-ui/native-trace"),
+                false -> set_dir(dst, raw)
+            },
+        4 ->
+            match |u|::bytes_eq(raw, "distribution/matrix/boot/native") {
+                true -> set_dir(dst, "distribution/matrix/boot/probes/soak"),
                 false -> set_dir(dst, raw)
             },
         3 ->
@@ -1960,9 +1965,10 @@ public machine stage_profile(
                         match |u|::bytes_eq(mode, "desktop-omega-ui") {
                             true -> 2,
                             false ->
-                                match |u|::bytes_eq(mode, "desktop-storage-latency") {
-                                    true -> 3,
-                                    false -> 0
+                                match {
+                                    |u|::bytes_eq(mode, "desktop-storage-latency") -> 3,
+                                    |u|::bytes_eq(mode, "desktop-soak") -> 4,
+                                    _ -> 0
                                 }
                         }
                 };
@@ -2332,6 +2338,12 @@ public machine self_test(
         dslice(@plan.realms[0].val),
         "distribution/matrix/probes/trace-storage"
     );
+    let stock: @[u8] = "init\tdistribution/matrix/boot/native\nlaunch\t0\tplatform/services/storage/native\nmeta\t0\t0\n";
+    let ok_soak: bool8 = parse_entries_tsv(stock, 4, @mutable plan) && |u|::bytes_eq(dslice(@plan.init_dir), "distribution/matrix/boot/probes/soak")
+        && |u|::bytes_eq(dslice(@plan.launch_dirs[0]), "platform/services/storage/native") && parse_entries_tsv(stock, 0, @mutable plan) && |u|::bytes_eq(
+        dslice(@plan.init_dir),
+        "distribution/matrix/boot/native"
+    );
     // Negative twin: unknown record tag must fail.
     let ok2: bool8 = !parse_entries_tsv("bogus\tx\n", 0, @mutable plan);
     // CTHIMP03 service-import patching positive/negative tests.
@@ -2380,5 +2392,5 @@ public machine self_test(
         56,
         true
     ) && !fits_install(6, 57, true) && fits_install(6, 57, false) && fits_install(16, 51, false) && !fits_install(16, 52, false) && !fits_install(16, 51, true)
-        && ok1 && ok_preview && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw && |stock|::self_test() && |stock_receipt|::self_test()
+        && ok1 && ok_preview && ok_ui && ok_storage && ok_soak && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw && |stock|::self_test() && |stock_receipt|::self_test()
 }

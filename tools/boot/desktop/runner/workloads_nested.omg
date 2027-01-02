@@ -409,6 +409,68 @@ public machine nested_enter(
 
 // --- 1. `split` / `split-deep` ---
 
+data SubtreeClose [copy] {
+    case Split;
+    case Dock;
+}
+
+machine close_subtree(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    control: SubtreeClose,
+    margin: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool8
+    requires margin <= 24
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
+    // The surface can disappear before Matrix finishes reclaiming slot 1.
+    // Only a retirement recorded after this close can end the current cycle.
+    let before_close: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    let closed: bool8 = match control {
+        SubtreeClose::Split ->
+            blocks? |ses|::click(flow, qb, st, 1010 - margin, margin + 10) && |ppm|::q_add_px(@mutable q, margin + 5, margin + 10, 16, 24, 39),
+        SubtreeClose::Dock ->
+            blocks? nested_task_close(flow, qb, st, 0) && |ppm|::q_add_px(@mutable q, 13, 18, 16, 24, 39) && |ppm|::q_add_px(
+                @mutable q,
+                247,
+                714,
+                145,
+                228,
+                255
+            )
+    };
+    closed && blocks? |ses|::scan_q(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        @q,
+        |ses|::SER_CONTAINS,
+        "Cathedral matrix: reclaimed 1 ",
+        before_close,
+        0,
+        "Matrix subtree retired",
+        sbuf
+    )
+}
+
 public machine run_split(
     flow: @|net|::ConnectedFlow,
     qb: @mutable |ses|::QmpConnBuf,
@@ -546,49 +608,6 @@ public machine run_split(
             0,
             0,
             "Split child note",
-            sbuf
-        )
-    }
-
-    machine close_split(
-        flow: @|net|::ConnectedFlow,
-        qb: @mutable |ses|::QmpConnBuf,
-        font: @|ppm|::FontTable,
-        st: @mutable |ses|::DesktopState,
-        serial_s: @[u8],
-        ppm_s: @[u8],
-        png_s: @[u8],
-        out_dir: @[u8],
-        allowed_panic: @[u8],
-        m: u64,
-        sbuf: @mutable |qmp|::SerialBuf
-    ) -> bool8
-        requires m <= 24
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-    {
-        // The surface can disappear before Matrix finishes reclaiming slot 1.
-        // Only a retirement recorded after this close can authorize a relaunch.
-        let before_close: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
-        mutable q: |ppm|::QueryList;
-        |ppm|::q_init(@mutable q);
-        blocks? |ses|::click(flow, qb, st, 1010 - m, m + 10) && |ppm|::q_add_px(@mutable q, m + 5, m + 10, 16, 24, 39) && blocks? |ses|::scan_q(
-            flow,
-            qb,
-            font,
-            st,
-            serial_s,
-            ppm_s,
-            png_s,
-            out_dir,
-            allowed_panic,
-            @q,
-            |ses|::SER_CONTAINS,
-            "Cathedral matrix: reclaimed 1 ",
-            before_close,
-            0,
-            "Split subtree retired",
             sbuf
         )
     }
@@ -777,7 +796,7 @@ public machine run_split(
             sbuf
         ) && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, e1, false, sbuf);
         let outcome: bool8 = match ok0 && rnd == 0 && !resumed {
-            false -> ok0 && blocks? close_split(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, sbuf),
+            false -> ok0 && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split, 8, sbuf),
             true -> blocks? split_round0_body(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
         };
         outcome
@@ -1065,8 +1084,13 @@ public machine run_split(
             allowed_panic,
             1,
             sbuf
-        ) && blocks? close_split(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 24, sbuf) && blocks? |ses|::click(flow, qb, st, 176, 704)
-            && blocks? |ses|::key(flow, qb, "f2") && blocks? |ses|::click(flow, qb, st, 472, 724) && blocks? |ses|::click(flow, qb, st, 648, 724)
+        ) && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split, 24, sbuf) && blocks? |ses|::click(
+            flow,
+            qb,
+            st,
+            176,
+            704
+        ) && blocks? |ses|::key(flow, qb, "f2") && blocks? |ses|::click(flow, qb, st, 472, 724) && blocks? |ses|::click(flow, qb, st, 648, 724)
             && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 260, 690, "BAR HEIGHT", sbuf) && blocks? |ses|::click(
             flow,
             qb,
@@ -1290,7 +1314,7 @@ public machine run_split(
                 ) && blocks? |ppm|::copy_file_stream(png_s, @dp.bytes[0..|qmp|::clamp_u64(dp.len, 1024)])
             }
         };
-        ok2 && blocks? close_split(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, sbuf)
+        ok2 && blocks? close_subtree(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, SubtreeClose::Split, 8, sbuf)
     }
 }
 
@@ -2645,8 +2669,20 @@ public machine run_soak(
             qb,
             st,
             max_d
-        ) && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, sbuf) && blocks? nested_task_close(flow, qb, st, 0)
-            && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, sbuf);
+        ) && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, sbuf) && blocks? close_subtree(
+            flow,
+            qb,
+            font,
+            st,
+            serial_s,
+            ppm_s,
+            png_s,
+            out_dir,
+            allowed_panic,
+            SubtreeClose::Dock,
+            0,
+            sbuf
+        );
         saved.len = 0;
         _ = |qmp|::buf_append(saved, tok_s);
         let outcome: bool8 = match ok_ui {
@@ -2722,7 +2758,7 @@ public machine run_soak(
         let sl_s: @[u8] = @sl_b.bytes[0..|qmp|::clamp_u64(sl_b.len, 1024)];
         let no_fail: bool8 = |qmp|::contains (js, "\"failures\":{}");
         let has_shell: bool8 = !|qmp|::contains (js, "\"shell\":[]");
-        let heap_ok: bool8 = |qmp|::contains (js, "\"heap_alloc_ok\":true") && |qmp|::contains (js, "\"heap_headroom_ok\":true");
+        let heap_ok: bool8 = |qmp|::contains (js, "\"heap_alloc_ok\":true") && |qmp|::contains (js, "\"provider_headroom_ok\":true");
         let win_n: u64 = |qmp|::parse_u64(@win_b.bytes[0..|qmp|::clamp_u64(win_b.len, 1024)]);
         let cp_n: u64 = |qmp|::parse_u64(@cp_b.bytes[0..|qmp|::clamp_u64(cp_b.len, 1024)]);
         let press_ok: bool8 = !coll_pressure || (cp_n != |qmp|::NOT_FOUND && cp_n > 0 && win_n != |qmp|::NOT_FOUND && win_n > 4);

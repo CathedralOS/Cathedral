@@ -6,6 +6,22 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Four soak cycles on Omega 8706322e
+
+The [soak profile](wiki/tools/boot/harness.md) now records the boot
+supervisor's budget and checks the fixed-workspace provider's spare
+private pages and physical frames against the 32 KiB threshold. Missing
+reserve, failed sampling and below-threshold reserve fail validation.
+The runner waits for Matrix to reclaim the closed subtree before it
+ends each cycle. The original cross-cycle equality checks remain in force.
+
+Two depth-three cycles and two more after a cold boot completed with
+intact disk guards. All four cycles ended at 9 private pages, 54 reader
+pages, 432 frames and 18 free slots for the root. All seven analyzer
+self-tests passed. This completes the 33 desktop modes across the first
+run and focused reruns on the #30190 merge. A fresh sweep on the newer
+main snapshot is pending.
+
 ### Lifecycle and management probes on Omega 8706322e
 
 The Notes management and admitted-fault probes now request the same 16

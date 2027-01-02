@@ -10,6 +10,7 @@ use {runtime}/time.omg;
 use audio.omg;
 use control.omg;
 use diagnostic.omg;
+use funding.omg;
 use storage/persistence.omg;
 use probes.omg;
 use protocol.omg;
@@ -362,6 +363,13 @@ public machine run_with_probe(
         let tick: |time|::Tick = |time|::read(gate, clock);
         let outcome: u64 = match tick {
             |time|::Tick::Read { value } -> {
+                match session.probe.sample_accounts && |time|::reached(value, session.probe_state.next_account_tick) {
+                    true -> {
+                        session.probe_state.next_account_tick = |time|::after(value, 100u64);
+                        sample_account(gate);
+                    },
+                    false -> {}
+                };
                 let ok: bool8 = blocks? |audio|::observe(gate, @mutable session.playback, value);
                 match !ok {
                     true -> |diagnostic|::write_line(gate, "Cathedral desktop: audio stopped\n"),
@@ -390,4 +398,18 @@ public machine run_with_probe(
             _ -> session_lost(session)
         }
     }
+}
+
+// The soak checks the boot owner's floor separately from reclaimed Matrix children.
+machine sample_account(
+    gate: @|kernel|::Gate
+)
+    reaches none
+{
+    let budget: |funding|::SnapshotResult = |funding|::snapshot(gate);
+    match budget {
+        |funding|::SnapshotResult::Ok { snapshot } ->
+            |diagnostic|::sample_4(gate, "shell-account", snapshot.values[7], snapshot.values[8], snapshot.values[2], snapshot.values[0]),
+        |funding|::SnapshotResult::Failed { code } -> |diagnostic|::sample_1(gate, "shell-account-failed", code)
+    };
 }
