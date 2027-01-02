@@ -7,7 +7,7 @@ use {broker}/grants.omg;
 use {broker}/service.omg;
 use {net}/channel.omg;
 use {chat}/chat.omg;
-use udp.omg;
+use readiness.omg;
 
 public machine check(
     v6: bool8
@@ -51,11 +51,13 @@ machine dial(
     listener: @|sockets|::ListenerSocket
 ) -> bool8
     blocks?
-    reaches |auth|::NetworkServe + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+    reaches |auth|::Network + |auth|::NetworkServe + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
 {
     let outcome: bool8 = match blocks? |sockets|::NetworkService::connect_flow(listener.local) {
-        |sockets|::FlowOutcome::Ok { flow } -> {
-            let ok: bool8 = blocks? accept(b, h, root, matrix, listener, @flow);
+        |sockets|::FlowOutcome::Ok { flow as opened } -> {
+            mutable flow: |sockets|::ConnectedFlow = opened;
+            let configured: bool8 = |readiness|::prepare(@mutable flow.socket);
+            let ok: bool8 = configured && (blocks? accept(b, h, root, matrix, listener, @flow));
             _ = blocks? |sockets|::NetworkService::close_flow(flow);
             ok
         },
@@ -73,21 +75,24 @@ machine accept(
     client: @|sockets|::ConnectedFlow
 ) -> bool8
     blocks?
-    reaches |auth|::NetworkServe + |auth|::NetworkSend + |auth|::NetworkReceive
+    reaches |auth|::Network + |auth|::NetworkServe + |auth|::NetworkSend + |auth|::NetworkReceive
 {
     let outcome: bool8 = match blocks? |sockets|::NetworkService::accept_flow(listener) {
-        |sockets|::FlowOutcome::Ok { flow } -> {
+        |sockets|::FlowOutcome::Ok { flow as opened } -> {
+            mutable flow: |sockets|::ConnectedFlow = opened;
+            let configured: bool8 = |readiness|::prepare(@mutable flow.socket);
             mutable m: |channel|::Message;
             |chat|::hello(@mutable m);
-            let ok: bool8 = (blocks? |udp|::bound(client.socket.handle)) && (blocks? |udp|::bound(flow.socket.handle)) && outbound(b, h, @mutable m)
-                && (blocks? relay(client, @flow, @mutable m)) && |chat|::respond(@mutable m) && (blocks? relay(@flow, client, @mutable m)) && inbound(
-                b,
-                h,
-                @mutable m
-            ) && |chat|::replied(@m) && |service|::revoke(b, 1, root, matrix) && !outbound(b, h, @mutable m);
+            let ok: bool8 = configured && outbound(b, h, @mutable m) && (blocks? relay(client, @flow, @mutable m)) && |chat|::respond(@mutable m)
+                && (blocks? relay(@flow, client, @mutable m)) && inbound(b, h, @mutable m) && |chat|::replied(@m) && |service|::revoke(b, 1, root, matrix)
+                && !outbound(b, h, @mutable m);
             let closed: bool8 = (blocks? |sockets|::NetworkService::close_flow(flow)) in |sockets|::NetworkUnitOutcome::Ok;
             mutable buf: [u8; 1];
-            ok && closed && match blocks? |sockets|::NetworkService::receive_flow(client, @mutable buf[..], 1) {
+            ok && closed && (blocks? |readiness|::readable(@client.socket, 2000)) && match blocks? |sockets|::NetworkService::receive_flow(
+                    client,
+                    @mutable buf[..],
+                    1
+                ) {
                 |sockets|::TransferOutcome::Ok { count } -> count == 0,
                 _ -> false
             }
@@ -135,8 +140,8 @@ machine relay(
     msg: @mutable |channel|::Message
 ) -> bool8
     blocks?
-    reaches |auth|::NetworkSend + |auth|::NetworkReceive
+    reaches |auth|::Network + |auth|::NetworkSend + |auth|::NetworkReceive
 {
     let n: u64 = msg.size;
-    (blocks? |transfer|::write_message(src, msg)) && (blocks? |transfer|::read_exact(dst, msg, n))
+    (blocks? |transfer|::write_message(src, msg)) && (blocks? |readiness|::readable(@dst.socket, 2000)) && (blocks? |transfer|::read_exact(dst, msg, n))
 }

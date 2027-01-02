@@ -7,6 +7,25 @@ see [Hosted Chat across processes and machines](nodes.md).
 For native Cathedral tasks, try [sibling Matrices](#sibling-matrices-in-one-cathedral-guest)
 or [two Cathedral guests](#chat-between-two-cathedral-guests).
 
+## Paired guest and loopback peer
+
+On Linux x86-64 with QEMU and OVMF, set the compiler, library and LLVM paths
+as in the [boot harness](../boot/harness.md). Run the broker checks and
+the paired guest from the repository root.
+
+```bash
+omega build --target linux_x86_64 --build-dir build/checks/net tools/network/build.omg
+build/checks/net/cathedral_network_lab
+omega build --target linux_x86_64 --build-dir build/host/network-harness tools/boot/harness/build.omg
+build/host/network-harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 network-pair 60000 256 "$QEMU" "$OVMF" "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+```
+
+The peer binds only IPv4 loopback. The [socket waits](../../../tools/network/readiness.omg)
+use Omega's network provider on both targets. Sockets are nonblocking and
+reads follow a readiness event. Host-only tests wait two seconds, a paired
+peer waits 60 seconds and a standalone peer waits five minutes per receive.
+The fixed Chat greeting includes the word Windows on both hosts.
+
 On Windows x64, select **Network test · QEMU ↔ Windows (headless, no install)** in VS Code and press F5. The terminal reports the result. This builds the harness, guest and CINE peer, starts QEMU after the peer binds and checks both exits. There is no desktop window or disk install. The normal QEMU and Windows launchers are unchanged.
 
 For the same test from a terminal with the F5 tools on PATH, use the following commands. The harness stages a disposable ESP. See `build/boot-harness-rs/network-pair/serial.log` for the guest transcript.
@@ -25,7 +44,7 @@ omega build --target windows_x86_64 --build-dir build/host/network-lab tools/net
 .\build\host\network-lab\cathedral_network_lab.exe
 ```
 
-The Windows lab binds two ephemeral loopback datagram sockets. A short receive timeout makes missing replies fail the check. The guest desktop and Store receive no network authority.
+The host lab binds two ephemeral loopback datagram sockets. A bounded readiness wait makes missing replies fail the check. The guest desktop and Store receive no network authority.
 
 ## A scoped client on Linux x86-64
 

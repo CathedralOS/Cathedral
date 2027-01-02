@@ -1,0 +1,36 @@
+// Poll one loopback endpoint before receiving. Keep it nonblocking even
+// after a wake, so an event racing close cannot turn into an unbounded read.
+use {omega}/language/core/authority/network_authority.omg as auth;
+use {system}/network/network.omg as sockets;
+use {system}/network/readiness.omg as poll;
+
+public machine prepare(
+    socket: @mutable |sockets|::SocketHandle
+) -> bool8
+    reaches |auth|::Network
+{
+    |poll|::Readiness::set_nonblocking(socket, true)
+}
+
+public machine readable(
+    socket: @|sockets|::SocketHandle,
+    timeout_ms: u32
+) -> bool8
+    blocks?
+    reaches |auth|::Network
+{
+    mutable slots: [|poll|::Slot; 1];
+    let watched: bool8 = |poll|::Readiness::watch(@mutable slots[..], 0, socket, true, false);
+    let ready: bool8 = match watched {
+        false -> false,
+        true ->
+            match blocks? |poll|::Readiness::wait(@mutable slots[..], timeout_ms) {
+                |sockets|::TransferOutcome::Ok { count } -> {
+                    let events: |poll|::Events = |poll|::Readiness::events(@slots[..], 0);
+                    count == 1 && !events.failed && (events.readable || events.closed)
+                },
+                _ -> false
+            }
+    };
+    ready
+}

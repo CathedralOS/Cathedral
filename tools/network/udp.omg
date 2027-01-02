@@ -3,26 +3,7 @@ use {system}/network/network.omg as sockets;
 use {net}/channel.omg;
 use {broker}/service.omg;
 
-public boundary trait Options {
-    machine timeout(
-        socket: u64,
-        level: i32,
-        option: i32,
-        milliseconds: @[u8; 4],
-        length: i32
-    ) -> i32
-        blocks?
-        reaches none;
-}
-
-public machine bound(
-    socket: u64
-) -> bool8
-    blocks?
-{
-    let ms: [u8; 4] = [208, 7, 0, 0];
-    (blocks? Options::timeout(socket, 65535, 4102, @ms, 4)) == 0
-}
+use readiness.omg;
 
 public machine check(
     b: @mutable |service|::Broker,
@@ -33,8 +14,10 @@ public machine check(
 {
     let local: |sockets|::EndpointAddress = |sockets|::ipv4_endpoint(127, 0, 0, 1, 0);
     let outcome: bool8 = match blocks? |sockets|::NetworkService::bind_datagram(local) {
-        |sockets|::DatagramSocketOutcome::Ok { socket } -> {
-            let ok: bool8 = blocks? peer(b, h, @socket, local);
+        |sockets|::DatagramSocketOutcome::Ok { socket as opened } -> {
+            mutable socket: |sockets|::DatagramSocket = opened;
+            let configured: bool8 = |readiness|::prepare(@mutable socket.socket);
+            let ok: bool8 = configured && (blocks? peer(b, h, @socket, local));
             _ = blocks? |sockets|::NetworkService::close_datagram(socket);
             ok
         },
@@ -53,8 +36,10 @@ machine peer(
     reaches |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
 {
     let outcome: bool8 = match blocks? |sockets|::NetworkService::bind_datagram(local) {
-        |sockets|::DatagramSocketOutcome::Ok { socket } -> {
-            let pass: bool8 = blocks? exchange(b, h, sender, @socket);
+        |sockets|::DatagramSocketOutcome::Ok { socket as opened } -> {
+            mutable socket: |sockets|::DatagramSocket = opened;
+            let configured: bool8 = |readiness|::prepare(@mutable socket.socket);
+            let pass: bool8 = configured && (blocks? exchange(b, h, sender, @socket));
             _ = blocks? |sockets|::NetworkService::close_datagram(socket);
             pass
         },
@@ -70,11 +55,10 @@ machine exchange(
     remote: @|sockets|::DatagramSocket
 ) -> bool8
     blocks?
-    reaches |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+    reaches |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
 {
     mutable msg: |channel|::Message;
     let outcome: bool8 = match {
-        !(blocks? bound(local.socket.handle)) || !(blocks? bound(remote.socket.handle)) -> false,
         |service|::receive(b, 3, h, @mutable msg) != 1 -> false,
         !(blocks? transfer(local, remote, @mutable msg)) || msg.bytes[0] != 42 -> false,
         _ -> {
@@ -91,7 +75,7 @@ machine transfer(
     msg: @mutable |channel|::Message
 ) -> bool8
     blocks?
-    reaches |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+    reaches |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
 {
     let n: u64 = msg.size;
     let outcome: bool8 = match {
@@ -115,12 +99,16 @@ machine receive(
     n: u64
 ) -> bool8
     blocks?
-    reaches |auth|::NetworkReceive
+    reaches |auth|::Network + |auth|::NetworkReceive
 {
-    let outcome: bool8 = match blocks? |sockets|::NetworkService::receive_datagram(dst, @mutable msg.bytes[..], 1200) {
-        |sockets|::DatagramReceiveOutcome::Ok { count, peer } ->
-            count == n && peer.port == port && peer.octets[0] == 127 && peer.octets[1] == 0 && peer.octets[2] == 0 && peer.octets[3] == 1,
-        _ -> false
+    let outcome: bool8 = match blocks? |readiness|::readable(@dst.socket, 2000) {
+        false -> false,
+        true ->
+            match blocks? |sockets|::NetworkService::receive_datagram(dst, @mutable msg.bytes[..], 1200) {
+                |sockets|::DatagramReceiveOutcome::Ok { count, peer } ->
+                    count == n && peer.port == port && peer.octets[0] == 127 && peer.octets[1] == 0 && peer.octets[2] == 0 && peer.octets[3] == 1,
+                _ -> false
+            }
     };
     outcome
 }

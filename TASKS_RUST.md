@@ -6,6 +6,17 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Linux and Windows network peer
+
+The [paired network lab](wiki/tools/network/lab.md#paired-guest-and-loopback-peer)
+uses Omega network readiness and nonblocking sockets instead of a Windows
+setsockopt import. It accepts Linux x86-64 and Windows x86-64 peers. The
+fixed Chat greeting is unchanged. Rust-built Omega e2847167 produced both
+binaries. The nine local checks passed natively on Linux and the Windows
+build passed under Wine. QEMU network-pair passed twice on Linux, including
+nested Chat, loss of the host route and continued simulated conversation.
+The Windows guest/host integration has not been rerun on native Windows.
+
 ### Modern VirtIO block and three-boot recovery
 
 Added a [single-sector block lease](wiki/architecture/platform/drivers.md#modern-virtio-block)

@@ -6,28 +6,25 @@ use {wire}/ethernet.omg;
 use {net}/channel.omg;
 use cine.omg;
 use {chat}/link.omg;
-use udp.omg;
+use readiness.omg;
 
 // QEMU socket backend carries complete Ethernet frames inside loopback UDP.
 public machine run(
     paired: bool8
 ) -> bool8
     blocks?
-    reaches |proc|::StandardOutput + |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+    reaches |auth|::Network + |proc|::StandardOutput + |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
 {
     let local: |sockets|::EndpointAddress = |sockets|::ipv4_endpoint(127, 0, 0, 1, 41670);
     let outcome: bool8 = match blocks? |sockets|::NetworkService::bind_datagram(local) {
-        |sockets|::DatagramSocketOutcome::Ok { socket } -> {
-            let ms: [u8; 4] = match paired {
-                true -> [96, 234, 0, 0],
-                false -> [224, 147, 4, 0]
-            };
-            let ok: bool8 = (blocks? |udp|::Options::timeout(socket.socket.handle, 65535, 4102, @ms, 4)) == 0;
-            match paired && ok {
+        |sockets|::DatagramSocketOutcome::Ok { socket as opened } -> {
+            mutable socket: |sockets|::DatagramSocket = opened;
+            let configured: bool8 = |readiness|::prepare(@mutable socket.socket);
+            match paired && configured {
                 true -> |console|::Console::write("R"),
                 false -> {}
             };
-            let replied: bool8 = ok && (blocks? wait(@socket, 8, paired));
+            let replied: bool8 = configured && (blocks? wait(@socket, 8, paired));
             _ = blocks? |sockets|::NetworkService::close_datagram(socket);
             replied
         },
@@ -43,48 +40,56 @@ machine wait(
 ) -> bool8
     terminates by fuel
     blocks?
-    reaches |proc|::StandardOutput + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+    reaches |proc|::StandardOutput + |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
 {
+    let timeout_ms: u32 = match paired {
+        true -> 60000,
+        false -> 300000
+    };
     mutable f: |ethernet|::Frame;
     mutable msg: |channel|::Message;
     match !paired {
         true -> |console|::Console::write_line("Waiting for QEMU on loopback"),
         false -> {}
     };
-    let outcome: bool8 = match blocks? |sockets|::NetworkService::receive_datagram(socket, @mutable f.bytes[..], 1514) {
-        |sockets|::DatagramReceiveOutcome::Ok { count, peer } -> {
-            match !paired {
-                true -> |console|::Console::write_line("Received Ethernet frame"),
-                false -> {}
-            };
-            f.size = count;
-            match {
-                fuel == 0 -> false,
-                peer.port != 41671 || peer.octets[0] != 127 || peer.octets[1] != 0 || peer.octets[2] != 0 || peer.octets[3] != 1 -> {
+    let outcome: bool8 = match blocks? |readiness|::readable(@socket.socket, timeout_ms) {
+        false -> false,
+        true ->
+            match blocks? |sockets|::NetworkService::receive_datagram(socket, @mutable f.bytes[..], 1514) {
+                |sockets|::DatagramReceiveOutcome::Ok { count, peer } -> {
                     match !paired {
-                        true -> |console|::Console::write_line("Unexpected tunnel endpoint"),
+                        true -> |console|::Console::write_line("Received Ethernet frame"),
                         false -> {}
                     };
-                    false
+                    f.size = count;
+                    match {
+                        fuel == 0 -> false,
+                        peer.port != 41671 || peer.octets[0] != 127 || peer.octets[1] != 0 || peer.octets[2] != 0 || peer.octets[3] != 1 -> {
+                            match !paired {
+                                true -> |console|::Console::write_line("Unexpected tunnel endpoint"),
+                                false -> {}
+                            };
+                            false
+                        },
+                        !|link|::extract(@f, @mutable msg, false) -> blocks? wait(socket, fuel - 1, paired),
+                        !|cine|::respond(@mutable msg) || !|link|::frame(@mutable f, @msg, false) -> {
+                            match !paired {
+                                true -> |console|::Console::write_line("Unexpected chat body"),
+                                false -> {}
+                            };
+                            false
+                        },
+                        _ -> {
+                            match !paired {
+                                true -> |console|::Console::write_line("Hello from Cathedral"),
+                                false -> {}
+                            };
+                            blocks? send(socket, @f)
+                        }
+                    }
                 },
-                !|link|::extract(@f, @mutable msg, false) -> blocks? wait(socket, fuel - 1, paired),
-                !|cine|::respond(@mutable msg) || !|link|::frame(@mutable f, @msg, false) -> {
-                    match !paired {
-                        true -> |console|::Console::write_line("Unexpected chat body"),
-                        false -> {}
-                    };
-                    false
-                },
-                _ -> {
-                    match !paired {
-                        true -> |console|::Console::write_line("Hello from Cathedral"),
-                        false -> {}
-                    };
-                    blocks? send(socket, @f)
-                }
+                _ -> false
             }
-        },
-        _ -> false
     };
     outcome
 }
