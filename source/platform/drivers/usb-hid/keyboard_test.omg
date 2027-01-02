@@ -1,0 +1,106 @@
+use configuration.omg;
+use {input}/input.omg;
+use keyboard.omg;
+use usages.omg;
+
+public trait KeyboardTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine require(
+    condition: bool8
+)
+    crashes? Trap
+{
+    transition condition {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+const EMPTY: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+const HELD: [u8; 8] = [8, 0, 4, 5, 0, 0, 0, 0];
+
+machine chord_changes()
+    satisfies KeyboardTests::run
+{
+    mutable decoder: |keyboard|::Decoder;
+    let early: |keyboard|::Batch = |keyboard|::feed(@mutable decoder, @HELD[..]);
+    require(early.count == 0 && !decoder.synchronized);
+    _ = |keyboard|::feed(@mutable decoder, @EMPTY[..]);
+    let pressed: |keyboard|::Batch = |keyboard|::feed(@mutable decoder, @HELD[..]);
+    require(pressed.count == 3 && pressed.events[0].key == |input|::OS_LEFT && pressed.events[1].key == |input|::A && pressed.events[2].state == |input|::PRESS);
+    let shuffled: [u8; 8] = [8, 0, 5, 0, 0, 0, 4, 0];
+    let stable: |keyboard|::Batch = |keyboard|::feed(@mutable decoder, @shuffled[..]);
+    require(stable.count == 0);
+    let changed: [u8; 8] = [128, 0, 5, 65, 0, 0, 0, 0];
+    let next: |keyboard|::Batch = |keyboard|::feed(@mutable decoder, @changed[..]);
+    require(next.count == 4 && next.events[0].key == |input|::A && next.events[0].state == |input|::RELEASE && next.events[1].key == |input|::OS_LEFT);
+    require(next.events[2].key == |input|::OS_RIGHT && next.events[3].key == |input|::F8 && next.events[3].state == |input|::PRESS);
+    let released: |keyboard|::Batch = |keyboard|::feed(@mutable decoder, @EMPTY[..]);
+    require(released.count == 3 && released.events[2].key == |input|::OS_RIGHT && released.events[2].state == |input|::RELEASE);
+}
+
+machine loss_and_rollover()
+    satisfies KeyboardTests::run
+{
+    let rollover: [u8; 8] = [0, 0, 1, 1, 1, 1, 1, 1];
+    let duplicate: [u8; 8] = [0, 0, 4, 0, 0, 4, 0, 0];
+    let reserved: [u8; 8] = [0, 1, 0, 0, 0, 0, 0, 0];
+    let misplaced: [u8; 8] = [0, 0, 224, 0, 0, 0, 0, 0];
+    require(cancelled(@rollover[..]) && cancelled(@duplicate[..]) && cancelled(@reserved[..]) && cancelled(@misplaced[..]));
+    require(cancelled(@EMPTY[0..7]) && cancelled(@EMPTY[0..0]));
+
+    machine cancelled(
+        report: @[u8]
+    ) -> bool8 {
+        mutable decoder: |keyboard|::Decoder;
+        _ = |keyboard|::feed(@mutable decoder, @EMPTY[..]);
+        _ = |keyboard|::feed(@mutable decoder, @HELD[..]);
+        let lost: |keyboard|::Batch = |keyboard|::feed(@mutable decoder, report);
+        let held: |keyboard|::Batch = |keyboard|::feed(@mutable decoder, @HELD[..]);
+        lost.count == 1 && lost.events[0].key == |input|::RESET && lost.events[0].state == |input|::RELEASE && held.count == 0 && !decoder.synchronized
+    }
+}
+
+machine key_boundaries()
+    satisfies KeyboardTests::run
+{
+    require(|usages|::physical(29) == |input|::Z && |usages|::physical(30) == 42 && |usages|::physical(39) == |input|::DIGIT_0);
+    require(|usages|::physical(59) == |input|::F2 && |usages|::physical(60) == |input|::F3 && |usages|::physical(66) == 0);
+    require(|usages|::physical(42) == |input|::BACKSPACE && |usages|::physical(82) == |input|::UP && |usages|::physical(255) == 0);
+}
+
+machine boot_configuration()
+    satisfies KeyboardTests::run
+{
+    // QEMU usb-kbd on a high-speed xHCI port, configuration descriptor.
+    mutable bytes: [u8; 34] = [
+        9, 2, 34, 0, 1, 1, 8, 160, 50, 9, 4, 0, 0, 1, 3, 1, 1, 0, 9, 33, 17, 1, 0, 1, 34, 63, 0, 7, 5, 129, 3, 8, 0, 7
+    ];
+    let accepted: bool8 = match |configuration|::inspect(@bytes[..]) {
+        |configuration|::Interface::Keyboard { configuration, number, endpoint, interval } ->
+            configuration == 1 && number == 0 && endpoint == 129 && interval == 7,
+        _ -> false
+    };
+    require(accepted);
+    require(|configuration|::inspect(@bytes[0..33]) in |configuration|::Interface::Unsupported);
+    bytes[16] = 2;
+    require(|configuration|::inspect(@bytes[..]) in |configuration|::Interface::Unsupported);
+    bytes[16] = 1;
+    bytes[29] = 1;
+    require(|configuration|::inspect(@bytes[..]) in |configuration|::Interface::Unsupported);
+    bytes[29] = 129;
+    bytes[31] = 64;
+    require(|configuration|::inspect(@bytes[..]) in |configuration|::Interface::Unsupported);
+    bytes[31] = 8;
+    bytes[30] = 2;
+    require(|configuration|::inspect(@bytes[..]) in |configuration|::Interface::Unsupported);
+}

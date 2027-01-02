@@ -1,0 +1,108 @@
+use {omega}/language/core/process/process_exit.omg as process;
+// Replay QEMU's little-endian LINKTYPE_USB_LINUX_MMAPPED capture.
+// No live device, filesystem, input route or storage authority.
+use {omega}/language/core/authority/process_authority.omg as auth;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/console/console.omg;
+use replay.omg;
+
+machine entry()
+    reaches |auth|::StandardInput + |auth|::StandardOutput + |process|::ProcessExit
+    blocks?
+    terminates?
+{
+    mutable capture: [u8; 65537];
+    let valid: bool8 = blocks? read(@mutable capture, 0);
+    match valid {
+        true -> |console|::Console::write_line("PASS QEMU USB keyboard to Notes: hi, backspace, e produced he"),
+        false -> {
+            |console|::Console::write_line("Failed USB keyboard replay");
+        }
+    };
+    transition valid {
+        true -> |process|::ProcessExit::exit_process(0i32),
+        false -> |process|::ProcessExit::exit_process(1i32)
+    }
+}
+
+machine read(
+    capture: @mutable [u8; 65537],
+    position: u64
+) -> bool8
+    requires position <= 65537
+    blocks?
+    reaches |auth|::StandardInput
+    terminates?
+{
+    let ok: bool8 = match position < 65537 {
+        true ->
+            match blocks? |console|::Console::read_stdin_bytes(@mutable capture[position..65537]) {
+                |fs|::IoResult::Ok { count } ->
+                    match {
+                        count == 0 -> check(@capture[0..position]),
+                        count <= 65537 - position -> blocks? read(capture, position + count),
+                        _ -> false
+                    },
+                _ -> false
+            },
+        false -> false
+    };
+    ok
+}
+
+machine check(
+    bytes: @[u8]
+) -> bool8
+    terminates?
+{
+    mutable replay: |replay|::Session;
+    bytes.length >= 24 && word(bytes, 0) == 0xa1b2c3d4 && word(bytes, 4) == 0x40002 && word(bytes, 20) == 220 && records(
+        @mutable replay,
+        @bytes[24..bytes.length]
+    )
+}
+
+machine records(
+    session: @mutable |replay|::Session,
+    bytes: @[u8]
+) -> bool8
+    terminates?
+{
+    let size: u64 = match bytes.length >= 16 {
+        true -> word(bytes, 8) as u64,
+        false -> 0
+    };
+    transition {
+        bytes.length == 0 -> |replay|::complete(session),
+        bytes.length < 16 || size < 64 || size > bytes.length - 16 -> (false),
+        _ -> record(session, bytes, size)
+    }
+
+    machine record(
+        session: @mutable |replay|::Session,
+        bytes: @[u8],
+        size: u64
+    ) -> bool8
+        requires bytes.length >= 16 && size >= 64 && size <= bytes.length - 16
+        terminates?
+    {
+        let valid: bool8 = (word(bytes, 12) as u64) == size && (word(bytes, 48) as u64) == size - 64 && |replay|::observe(
+            session,
+            @bytes[16..80],
+            @bytes[80..(16 + size)]
+        );
+        transition valid {
+            true -> records(session, @bytes[(16 + size)..bytes.length]),
+            false -> (false)
+        }
+    }
+}
+
+machine word(
+    bytes: @[u8],
+    offset: u64
+) -> u32
+    requires bytes.length >= 4 && offset <= bytes.length - 4
+{
+    (bytes[offset] as u32) | ((bytes[offset + 1] as u32) << 8) | ((bytes[offset + 2] as u32) << 16) | ((bytes[offset + 3] as u32) << 24)
+}

@@ -6,6 +6,17 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### USB keyboard reports through Notes
+
+The [USB replay](wiki/tools/checks/devices/usb-keyboard.md) checked a
+QEMU 10.0.13 xHCI usb-kbd capture under OVMF. The Omega driver accepted
+its boot keyboard configuration and decoded physical keys. Notes produced
+`he` at caret 2 after four edits. Four truncated captures returned status 1.
+All four decoder tests passed Psi and native with Rust-built Omega
+e2847167. Layout (966 edges), ABI and 26 host tests passed. Firmware owns
+the controller during capture. Live xHCI queues, hotplug admission and
+seat grants remain open. No change to the desktop keyboard provider.
+
 ### Offline manifest and compaction checks
 
 The offline packer now checks both key and value writes before advancing

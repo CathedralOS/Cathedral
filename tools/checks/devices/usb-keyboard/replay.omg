@@ -1,0 +1,86 @@
+use {hid}/configuration.omg;
+use {hid}/keyboard.omg;
+use {physical}/input.omg as physical;
+use {notes}/operations.omg;
+use {notes}/state.omg as local_state;
+use {notes}/session/input.omg;
+
+public data Session {
+    address: u8;
+    endpoint: u8;
+    keyboard: |keyboard|::Decoder;
+    editor: |local_state|::State;
+    started: bool8;
+    steps: u64;
+}
+
+// QEMU records transfer submissions and completions separately. Accept the
+// full configuration only once. Bind interrupt completions to that device.
+public machine observe(
+    session: @mutable Session,
+    header: @[u8],
+    payload: @[u8]
+) -> bool8
+    requires header.length == 64
+{
+    let ok: bool8 = match {
+        header[8] == 83 -> true,
+        header[8] != 67 || header[28] != 0 || header[29] != 0 || header[30] != 0 || header[31] != 0 -> false,
+        header[9] == 2 && header[10] == 128 && payload.length == 34 && payload[1] == 2 -> {
+            match |configuration|::inspect(payload) {
+                |configuration|::Interface::Keyboard { configuration, number, endpoint, interval } -> {
+                    let fresh: bool8 = session.endpoint == 0 && header[11] > 0;
+                    session.address = header[11];
+                    session.endpoint = endpoint;
+                    session.editor.loaded = true;
+                    session.editor.more = true;
+                    fresh
+                },
+                _ -> false
+            }
+        },
+        header[9] == 2 -> true,
+        header[9] != 1 || session.endpoint == 0 || header[10] != session.endpoint || header[11] != session.address -> false,
+        _ -> report(session, payload)
+    };
+    ok
+}
+
+machine report(
+    session: @mutable Session,
+    payload: @[u8]
+) -> bool8 {
+    let batch: |keyboard|::Batch = |keyboard|::feed(@mutable session.keyboard, payload);
+    let event: |physical|::Event = batch.events[0];
+    let result: bool8 = match {
+        batch.count == 0 -> true,
+        batch.count != 1 || event.key == |physical|::RESET -> false,
+        !session.started && event.key == |physical|::SPACE -> true,
+        session.steps >= 8 -> false,
+        _ -> {
+            let expected: [u8; 4] = [22, 23, |physical|::BACKSPACE, 19];
+            let action: u8 = match session.steps % 2 == 0 {
+                true -> |physical|::PRESS,
+                false -> |physical|::RELEASE
+            };
+            let matches: bool8 = event.key == expected[session.steps / 2] && event.state == action;
+            session.started = true;
+            session.steps = session.steps + 1;
+            session.editor.input = |operations|::Input::Key {
+                channel: 1,
+                group: 1,
+                code: event.key as u64,
+                action: event.state as u64
+            };
+            matches && |input|::input(@mutable session.editor) in |operations|::Command::Poll
+        }
+    };
+    result
+}
+
+public machine complete(
+    session: @Session
+) -> bool8 {
+    session.steps == 8 && session.editor.cursor == 2 && session.editor.length == 2 && session.editor.draft[0] == 104 && session.editor.draft[1] == 101
+        && session.editor.history.undo_count == 4 && session.editor.saved_length == 0
+}

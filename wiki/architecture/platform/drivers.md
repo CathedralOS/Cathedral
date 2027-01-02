@@ -40,6 +40,17 @@ encodings used by the production timer path.
 These files grant no hardware authority and are not driver programs or
 interrupt providers.
 
+## USB boot keyboard
+
+The [configuration check](../../../source/platform/drivers/usb-hid/configuration.omg)
+selects a single boot keyboard interface. The [decoder](../../../source/platform/drivers/usb-hid/keyboard.omg)
+compares eight-byte reports by key membership. A shuffled report generates
+no repeats. A malformed report or rollover cancels held keys and requires a
+fresh all-up report. A controller owner must reset this state on loss and
+disconnect. The decoder has no device or seat capabilities. The
+[QEMU replay](../../tools/checks/devices/usb-keyboard.md) covers a captured
+keyboard through Notes. Live controller and trusted-seat integration remain open.
+
 ## UART access boundaries and behavior reconciliation
 
 [Source](../../../source/platform/drivers/uart_16550/)
