@@ -66,6 +66,17 @@ build/host/harness/cathedral_harness --build-app "$PWD" "$OMEGA_BIN" linux_x86_6
   "$project" signal "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
 ```
 
+### Build identity and release files
+
+Keep the exact tested CXE and its receipt for installation and rollback.
+Omega's external local package identity includes the canonical package
+path. Copies of the same source in different checkout directories can
+therefore have different package owners and machine order in
+`build/omega-component/signal/native/omega-symbols.tsv`. The build receipt
+also records absolute input paths. For byte comparisons, use the same
+workspace path, compiler, library tree, build inputs and target. The
+installer selects the content of the release actually deployed.
+
 Use plain, relative, forward-slash paths in local `Source::Path` literals.
 The [manifest scanner](../../../tools/packaging/manifest-paths/scan.omg)
 follows up to 128 path entries per `build.omg`. Use a literal in each

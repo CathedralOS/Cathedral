@@ -6,6 +6,10 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Omega contract and runtime navigation
+
+Removed references to retired Rust tree paths in the common contracts and libraries, preserving upstream attributions. Compared all 41 touched files against the formatted HEAD sources with comments and blank lines removed. No other differences. Format, layout, ABI, fresh external CXE build and smoke passed. Two clean directories with identical Signal source each reproduced its own CXE. All 154 machine labels, declarations with owner IDs removed and byte counts matched, with different owner IDs and ordering between directories. See [build identity](wiki/tools/packaging/programs.md#build-identity-and-release-files).
+
 ### Exclusive staging files and checked disk maintenance recovery
 
 - [Volume maintenance](wiki/tools/storage/volume.md#volume-maintenance) and installation use exclusive staging creation, clean up only owned files, check publication recovery and reject an exhausted header generation. The low-level CLI still requires exclusive operator access.
