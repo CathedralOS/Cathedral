@@ -69,6 +69,10 @@ checks task rights. [Hardware I/O](../../../source/kernel/boot/uefi/runtime/devi
   prepared after reset reads back zero, with bus mastering disabled until activation.
   Run `omega build --compare-tests --build-dir build/checks/virtio source/kernel/arch/build.omg`
   for command and aperture tests, then boot `desktop` for absolute pointer input.
+- [Block lease](../../../source/kernel/boot/uefi/runtime/devices/block/aperture.omg)
+  checks ranges and dispatches the single-sector protocol. [Endpoint setup](../../../source/kernel/boot/uefi/runtime/devices/block/endpoint.omg)
+  checks the PCI identity, capacity and features. [Queue publication](../../../source/kernel/boot/uefi/runtime/devices/block/ring.omg)
+  owns descriptors, ordering and completion checks. See the [platform driver](../platform/drivers.md#modern-virtio-block).
 - [VirtIO input](../../../source/kernel/boot/uefi/runtime/devices/virtio_input.omg), [queue pairs](../../../source/kernel/boot/uefi/runtime/devices/queue_pair.omg) and
   [AC'97](../../../source/kernel/boot/uefi/runtime/devices/ac97_hw.omg) own device-specific state.
   [Playback ownership](../../../source/kernel/boot/uefi/runtime/devices/ac97_playback.omg)

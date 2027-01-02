@@ -1,3 +1,5 @@
+use devices/block/aperture.omg as block_io;
+use {facts}/pc/virtio_block.omg as block;
 // Session startup composition, deferred task admission (`Work::Admission`),
 // and dead-task reclamation (`Work::Cancel`, `Work::Retire`, `Work::Collect`,
 // `Work::Return`) over `ram_pool` and `source/kernel/core/session/`.
@@ -107,6 +109,7 @@ public machine session_init_from_bundle(
     fb: |kfb|::Framebuffer,
     has_ac97_hw: bool8,
     has_pair: bool8,
+    has_block: bool8,
     snapshot_size: u64,
     bundle: @|bv2|::ParsedBundle,
     task_exec: @mutable [|rstate|::TaskExecState; 31],
@@ -134,6 +137,7 @@ public machine session_init_from_bundle(
                 fb,
                 has_ac97_hw,
                 has_pair,
+                has_block,
                 snapshot_size,
                 bundle,
                 task_exec,
@@ -181,6 +185,7 @@ public machine session_init_from_bundle(
         fb: |kfb|::Framebuffer,
         has_ac97_hw: bool8,
         has_pair: bool8,
+        has_block: bool8,
         snapshot_size: u64,
         bundle: @|bv2|::ParsedBundle,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
@@ -229,6 +234,7 @@ public machine session_init_from_bundle(
             fb_ok,
             has_ac97_hw,
             has_pair,
+            has_block,
             snapshot_size,
             @mutable sups,
             @mutable chan_lims,
@@ -319,6 +325,7 @@ public machine session_init_from_bundle(
         fb_ok: bool8,
         has_ac97_hw: bool8,
         has_pair: bool8,
+        has_block: bool8,
         snapshot_size: u64,
         sups: @mutable [|comp|::SupervisionSpec; 30],
         chan_lims: @mutable [u64; 31],
@@ -335,7 +342,8 @@ public machine session_init_from_bundle(
         terminates by i -> |nat|::Nat::IncreasingTo(n)
     {
         transition i < n {
-            true -> step_l(bundle, fb_ok, has_ac97_hw, has_pair, snapshot_size, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i, n),
+            true ->
+                step_l(bundle, fb_ok, has_ac97_hw, has_pair, has_block, snapshot_size, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i, n),
             _ -> done()
         }
 
@@ -344,6 +352,7 @@ public machine session_init_from_bundle(
             fb_ok: bool8,
             has_ac97_hw: bool8,
             has_pair: bool8,
+            has_block: bool8,
             snapshot_size: u64,
             sups: @mutable [|comp|::SupervisionSpec; 30],
             chan_lims: @mutable [u64; 31],
@@ -362,13 +371,14 @@ public machine session_init_from_bundle(
             let sp: |bv2|::TaskSpec = bundle.launches[i];
             let slot: u64 = i + 1u64;
             let reg_bytes: u64 = match {
+                sp.device_id == |block|::DEVICE -> |block|::REGISTERS,
                 sp.device_id == |pair|::DEVICE -> |pair|::REGISTERS,
                 sp.device_id == |edu_discovery|::DEVICE_ID_EDU -> snapshot_size,
                 sp.device_id == |ac97|::DEVICE_ID_AC97 -> (|ac97|::AC97_REGISTER_BYTES),
                 _ -> (8u64)
             };
-            let dev_avail: bool8 = (sp.device_id == |pair|::DEVICE && has_pair) || sp.device_id == |hw|::DEVICE_ID_COM2 || (sp.device_id == |ac97|::DEVICE_ID_AC97
-                && has_ac97_hw) || (sp.device_id == |edu_discovery|::DEVICE_ID_EDU && snapshot_size > 0);
+            let dev_avail: bool8 = (sp.device_id == |block|::DEVICE && has_block) || (sp.device_id == |pair|::DEVICE && has_pair) || sp.device_id == |hw|::DEVICE_ID_COM2
+                || (sp.device_id == |ac97|::DEVICE_ID_AC97 && has_ac97_hw) || (sp.device_id == |edu_discovery|::DEVICE_ID_EDU && snapshot_size > 0);
             sups[i] = |comp|::SupervisionSpec {
                 owner: sp.owner,
                 peer: sp.peer,
@@ -394,7 +404,23 @@ public machine session_init_from_bundle(
             if_cpu(any_cpu, sp.cpu_budget_us != 0u64);
             let cur_clk: u64 = clamp_31($clk_n);
             $clk_n = maybe_add_clk(clk_readers, cur_clk, slot, sp.clock);
-            fill_launches(bundle, fb_ok, has_ac97_hw, has_pair, snapshot_size, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i + 1u64, n)
+            fill_launches(
+                bundle,
+                fb_ok,
+                has_ac97_hw,
+                has_pair,
+                has_block,
+                snapshot_size,
+                sups,
+                chan_lims,
+                cpu_lims,
+                mem_grants,
+                clk_readers,
+                clk_n,
+                any_cpu,
+                i + 1u64,
+                n
+            )
         }
 
         machine if_cpu(
@@ -822,7 +848,7 @@ public machine session_reap_step(
     {
         let retired: |sess|::RetiredDevice = s.tasks[slot].retired_device;
         s.tasks[slot].retired_device = |sess|::RetiredDevice::None;
-        reset_retired_uart(retired, com2_irq_armed);
+        reset_retired_device(retired, com2_irq_armed, pool, region_table_frame + |rstate|::REGION_TABLE_FRAMES + |rstate|::ELF_STAGE_FRAMES);
         maybe_stop_ac97(ac97_drv, s, pool, slot);
         _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, now_us);
         mutable cursor: |ret|::ClosingCursor = s.tasks[slot].closing;
@@ -841,15 +867,21 @@ public machine session_reap_step(
         }
     }
 
-    machine reset_retired_uart(
+    machine reset_retired_device(
         retired: |sess|::RetiredDevice,
-        com2_irq_armed: @mutable bool8
+        com2_irq_armed: @mutable bool8,
+        pool: @mutable [u8],
+        first_queue: u64
     )
+        requires pool.length == |aspace|::RAM_POOL_BYTES
         reaches |assembly|::PortIo
     {
         match retired {
             |sess|::RetiredDevice::Reset { device_id } ->
                 match {
+                    device_id == |block|::DEVICE -> {
+                        _ = |block_io|::close(pool, first_queue);
+                    },
                     device_id == |pair|::DEVICE -> |pair|::reset(),
                     device_id == |hw|::DEVICE_ID_COM2 -> {
                         |hw|::com2_reset();

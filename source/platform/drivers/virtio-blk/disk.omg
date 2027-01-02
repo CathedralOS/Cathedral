@@ -1,0 +1,251 @@
+// A single process owns a block lease and serializes staged commands.
+use {runtime}/kernel.omg;
+use {facts}/pc/virtio_block.omg as block;
+
+const HANDLE: u64 = 0;
+const READ8: u64 = 1;
+const WRITE8: u64 = 2;
+const RELEASE: u64 = 5;
+
+public data Disk [copy] {
+    handle: u64;
+    sectors: u64;
+}
+
+public data Open [copy] {
+    case Ready(disk: Disk);
+    case Failed(code: u64);
+}
+
+public machine open(
+    gate: @|kernel|::Gate
+) -> Open
+    reaches none
+    blocks?
+{
+    let handle: u64 = blocks? |kernel|::Kernel::device_op(gate, HANDLE, 0, 0, 0);
+    let outcome: Open = match handle < |kernel|::ERROR_BASE {
+        false -> Open::Failed { code: handle },
+        true -> {
+            let result: u64 = blocks? issue(gate, handle, |block|::OPEN);
+            let sectors: u64 = match result == 0 {
+                true -> blocks? capacity(gate, handle, 0, 0),
+                false -> 0
+            };
+            match sectors > 0 {
+                true -> Open::Ready { disk: Disk { handle: handle, sectors: sectors } },
+                false -> {
+                    _ = blocks? |kernel|::Kernel::device_op(gate, RELEASE, handle, 0, 0);
+                    Open::Failed { code: |kernel|::IO_ERROR }
+                }
+            }
+        }
+    };
+    outcome
+
+    machine capacity(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        index: u64,
+        value: u64
+    ) -> u64
+        requires index <= 8
+        reaches none
+        blocks?
+        terminates by 8u64 - index
+    {
+        let result: u64 = match index < 8 {
+            false -> value,
+            true -> {
+                let next: u64 = blocks? |kernel|::Kernel::device_op(gate, READ8, handle, |block|::SECTOR + index, 0);
+                match next <= 255 {
+                    true -> blocks? capacity(gate, handle, index + 1, value | (next << (index * 8))),
+                    false -> 0
+                }
+            }
+        };
+        result
+    }
+}
+
+public machine close(
+    gate: @|kernel|::Gate,
+    disk: @Disk
+) -> u64
+    reaches none
+    blocks?
+{
+    blocks? |kernel|::Kernel::device_op(gate, RELEASE, disk.handle, 0, 0)
+}
+
+machine issue(
+    gate: @|kernel|::Gate,
+    handle: u64,
+    command: u8
+) -> u64
+    reaches none
+    blocks?
+{
+    let submitted: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::COMMAND, command as u64);
+    transition submitted == 0 && command != |block|::OPEN {
+        true -> blocks? wait_ready(gate, handle, 4096),
+        false -> (submitted)
+    }
+
+    machine wait_ready(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        remaining: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by remaining
+    {
+        let status: u64 = blocks? |kernel|::Kernel::device_op(gate, READ8, handle, |block|::COMMAND, 0);
+        let result: u64 = match {
+            status != 1 -> status,
+            remaining == 0 -> |kernel|::IO_ERROR,
+            _ -> {
+                _ = blocks? |kernel|::Kernel::yield_now(gate);
+                blocks? wait_ready(gate, handle, remaining - 1)
+            }
+        };
+        result
+    }
+}
+
+machine select_sector(
+    gate: @|kernel|::Gate,
+    disk: @Disk,
+    sector: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    transition sector < disk.sectors {
+        true -> blocks? stage(gate, disk.handle, sector, 0),
+        false -> (|kernel|::INVALID_ARGUMENT)
+    }
+
+    machine stage(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        sector: u64,
+        index: u64
+    ) -> u64
+        requires index <= 8
+        reaches none
+        blocks?
+        terminates by 8u64 - index
+    {
+        let result: u64 = match index < 8 {
+            false -> 0,
+            true -> {
+                let next: u64 = (sector >>(index * 8)) & 255;
+                let code: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::SECTOR + index, next);
+                match code == 0 {
+                    true -> blocks? stage(gate, handle, sector, index + 1),
+                    false -> code
+                }
+            }
+        };
+        result
+    }
+}
+
+public machine read(
+    gate: @|kernel|::Gate,
+    disk: @Disk,
+    sector: u64,
+    out: @mutable [u8; 512]
+) -> u64
+    reaches none
+    blocks?
+{
+    let selected: u64 = blocks? select_sector(gate, disk, sector);
+    let code: u64 = match selected == 0 {
+        true -> blocks? issue(gate, disk.handle, |block|::READ),
+        false -> selected
+    };
+    transition code == 0 {
+        true -> blocks? receive(gate, disk.handle, out, 0),
+        false -> (code)
+    }
+
+    machine receive(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        out: @mutable [u8; 512],
+        index: u64
+    ) -> u64
+        requires index <= 512
+        reaches none
+        blocks?
+        terminates by 512u64 - index
+    {
+        let result: u64 = match index < 512 {
+            false -> 0,
+            true -> {
+                let byte: u64 = blocks? |kernel|::Kernel::device_op(gate, READ8, handle, |block|::DATA + index, 0);
+                match byte <= 255 {
+                    true -> {
+                        out[index] = byte as u8;
+                        blocks? receive(gate, handle, out, index + 1)
+                    },
+                    false -> byte
+                }
+            }
+        };
+        result
+    }
+}
+
+public machine write(
+    gate: @|kernel|::Gate,
+    disk: @Disk,
+    sector: u64,
+    src: @[u8; 512]
+) -> u64
+    reaches none
+    blocks?
+{
+    let selected: u64 = blocks? select_sector(gate, disk, sector);
+    transition selected == 0 {
+        true -> blocks? send(gate, disk.handle, src, 0),
+        false -> (selected)
+    }
+
+    machine send(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        src: @[u8; 512],
+        index: u64
+    ) -> u64
+        requires index <= 512
+        reaches none
+        blocks?
+        terminates by 512u64 - index
+    {
+        let result: u64 = match index < 512 {
+            false -> blocks? issue(gate, handle, |block|::WRITE),
+            true -> {
+                let code: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::DATA + index, src[index] as u64);
+                match code == 0 {
+                    true -> blocks? send(gate, handle, src, index + 1),
+                    false -> code
+                }
+            }
+        };
+        result
+    }
+}
+
+public machine flush(
+    gate: @|kernel|::Gate,
+    disk: @Disk
+) -> u64
+    reaches none
+    blocks?
+{
+    blocks? issue(gate, disk.handle, |block|::FLUSH)
+}

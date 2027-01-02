@@ -1,0 +1,29 @@
+// Exercise the kernel boundary independently of the driver's own range
+// checks. This test only issues reads on the disposable volume.
+use {runtime}/kernel.omg;
+use {facts}/pc/virtio_block.omg as block;
+
+const READ8: u64 = 1;
+const WRITE8: u64 = 2;
+
+public machine check(
+    gate: @|kernel|::Gate,
+    handle: u64
+) -> bool8
+    reaches none
+    blocks?
+{
+    // A fresh OPEN zeros the staged LBA. Its top bit exceeds this lab's disk.
+    let staged: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::SECTOR + 7, 128);
+    let refused: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::COMMAND, |block|::READ as u64);
+    let cleared: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::SECTOR + 7, 0);
+    let valid: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::COMMAND, |block|::READ as u64);
+    // Even an already-completed read owns the buffer until status is consumed.
+    let read: u64 = blocks? |kernel|::Kernel::device_op(gate, READ8, handle, |block|::DATA, 0);
+    let write: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::DATA, 0);
+    let second: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::COMMAND, |block|::READ as u64);
+    let reset: u64 = blocks? |kernel|::Kernel::device_op(gate, WRITE8, handle, |block|::COMMAND, |block|::OPEN as u64);
+    let empty: u64 = blocks? |kernel|::Kernel::device_op(gate, READ8, handle, |block|::DATA, 0);
+    staged == 0 && refused == |kernel|::INVALID_ARGUMENT && cleared == 0 && valid == 0 && read == |kernel|::IO_ERROR && write == |kernel|::IO_ERROR
+        && second == |kernel|::IO_ERROR && reset == 0 && empty == 0
+}

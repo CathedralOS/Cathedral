@@ -1,3 +1,4 @@
+use devices/dma.omg;
 // VirtIO 1.0 PCI modern input (tablet) polled driver leaf for the pure-Omega
 // UEFI kernel (`PortIo` via PCI Type 1 config ports 0xCF8/0xCFC + VirtIO 1.0
 // §4.1.4.7 PCI_CFG window, plus a reserved 4 KiB DMA virtqueue frame in
@@ -47,60 +48,6 @@ public machine empty_driver(
         avail_idx: 0u16,
         tablet: |vinput|::tablet_state_new(|vinput|::DEFAULT_ABS_MAX, |vinput|::DEFAULT_ABS_MAX)
     }
-}
-
-// --- Little-endian DMA ring accessors over `ram_pool` -----------------------
-
-machine read_u16_le(
-    pool: @[u8],
-    off: u64
-) -> u16
-    requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 2u64
-    reaches none
-{
-    let b0: u16 = pool[off] as u16;
-    let b1: u16 = pool[off + 1u64] as u16;
-    b0 | (b1 << 8u16)
-}
-
-machine write_u16_le(
-    pool: @mutable [u8],
-    off: u64,
-    val: u16
-)
-    requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 2u64
-    reaches none
-{
-    pool[off] = (val & 0xffu16) as u8;
-    pool[off + 1u64] = ((val >> 8u16) & 0xffu16) as u8;
-}
-
-machine read_u32_le(
-    pool: @[u8],
-    off: u64
-) -> u32
-    requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 4u64
-    reaches none
-{
-    let b0: u32 = pool[off] as u32;
-    let b1: u32 = pool[off + 1u64] as u32;
-    let b2: u32 = pool[off + 2u64] as u32;
-    let b3: u32 = pool[off + 3u64] as u32;
-    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
-}
-
-machine write_u32_le(
-    pool: @mutable [u8],
-    off: u64,
-    val: u32
-)
-    requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 4u64
-    reaches none
-{
-    pool[off] = (val & 0xffu32) as u8;
-    pool[off + 1u64] = ((val >> 8u32) & 0xffu32) as u8;
-    pool[off + 2u64] = ((val >> 16u32) & 0xffu32) as u8;
-    pool[off + 3u64] = ((val >> 24u32) & 0xffu32) as u8;
 }
 
 // --- PCI Bus 0 Discovery for VirtIO-Tablet ----------------------------------
@@ -289,7 +236,7 @@ machine kick_eventq(
     requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
     reaches |assembly|::PortIo
 {
-    memory_fence();
+    |dma|::memory_fence();
     |transport|::write16(drv.pci_bus, drv.pci_dev, drv.pci_func, drv.caps.pci_cfg_cap_offset, drv.caps.notify_bar, drv.notify_bar_off, 0u16);
 }
 
@@ -483,10 +430,10 @@ public machine open_tablet(
         let vq_off: u64 = vq_frame * |aspace|::PAGE_SIZE;
         let vq_phys: u64 = pool_base + vq_off;
         populate_descs(pool, vq_off, vq_phys, qsize as u64, 0u64);
-        write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET, |layout|::VIRTQ_AVAIL_F_NO_INTERRUPT);
-        store_fence();
-        write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 2u64, qsize);
-        memory_fence();
+        |dma|::write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET, |layout|::VIRTQ_AVAIL_F_NO_INTERRUPT);
+        |dma|::store_fence();
+        |dma|::write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 2u64, qsize);
+        |dma|::memory_fence();
 
         let cfg_off: u8 = caps.pci_cfg_cap_offset;
         let cbar: u8 = caps.common_bar;
@@ -562,10 +509,10 @@ public machine open_tablet(
         let d_off: u64 = vq_off + |vinput|::VQ_DESC_OFFSET + i * 16u64;
         let ev_phys: u64 = vq_phys + |vinput|::VQ_EVENTS_OFFSET + i * |vinput|::EVENT_BYTES;
         |aspace|::write_u64_le(pool, d_off, ev_phys);
-        write_u32_le(pool, d_off + 8u64, |vinput|::EVENT_BYTES as u32);
-        write_u16_le(pool, d_off + 12u64, |layout|::VIRTQ_DESC_F_WRITE);
-        write_u16_le(pool, d_off + 14u64, 0u16);
-        write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 4u64 + i * 2u64, i as u16);
+        |dma|::write_u32_le(pool, d_off + 8u64, |vinput|::EVENT_BYTES as u32);
+        |dma|::write_u16_le(pool, d_off + 12u64, |layout|::VIRTQ_DESC_F_WRITE);
+        |dma|::write_u16_le(pool, d_off + 14u64, 0u16);
+        |dma|::write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 4u64 + i * 2u64, i as u16);
         populate_descs(pool, vq_off, vq_phys, n, i + 1u64)
     }
 
@@ -678,8 +625,8 @@ public machine poll_tablet(
         reaches |assembly|::PortIo
         terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
     {
-        load_fence();
-        let used_idx: u16 = read_u16_le(@pool[..], vq_off + |vinput|::VQ_USED_OFFSET + 2u64);
+        |dma|::load_fence();
+        let used_idx: u16 = |dma|::read_u16_le(@pool[..], vq_off + |vinput|::VQ_USED_OFFSET + 2u64);
         transition used_idx == drv.last_used_idx {
             true -> finish_empty(drv, replenished),
             _ -> consume_one(drv, pool, vq_off, steps)
@@ -703,10 +650,10 @@ public machine poll_tablet(
         reaches |assembly|::PortIo
         terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
     {
-        load_fence();
+        |dma|::load_fence();
         let qn: u64 = drv.qsize as u64;
         let used_slot: u64 = (drv.last_used_idx as u64) % qn;
-        let desc_id: u64 = read_u32_le(@pool[..], vq_off + |vinput|::VQ_USED_OFFSET + 4u64 + used_slot * 8u64) as u64;
+        let desc_id: u64 = |dma|::read_u32_le(@pool[..], vq_off + |vinput|::VQ_USED_OFFSET + 4u64 + used_slot * 8u64) as u64;
         drv.last_used_idx = drv.last_used_idx +% 1u16;
         transition desc_id < qn {
             true -> read_event(drv, pool, vq_off, qn, desc_id, steps),
@@ -737,16 +684,16 @@ public machine poll_tablet(
         terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
     {
         let ev_off: u64 = vq_off + |vinput|::VQ_EVENTS_OFFSET + desc_id * |vinput|::EVENT_BYTES;
-        let ev_type: u16 = read_u16_le(@pool[..], ev_off);
-        let ev_code: u16 = read_u16_le(@pool[..], ev_off + 2u64);
-        let ev_value: u32 = read_u32_le(@pool[..], ev_off + 4u64);
+        let ev_type: u16 = |dma|::read_u16_le(@pool[..], ev_off);
+        let ev_code: u16 = |dma|::read_u16_le(@pool[..], ev_off + 2u64);
+        let ev_value: u32 = |dma|::read_u32_le(@pool[..], ev_off + 4u64);
 
         // Immediately return descriptor to available ring.
         let avail_slot: u64 = (drv.avail_idx as u64) % qn;
-        write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 4u64 + avail_slot * 2u64, desc_id as u16);
-        store_fence();
+        |dma|::write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 4u64 + avail_slot * 2u64, desc_id as u16);
+        |dma|::store_fence();
         drv.avail_idx = drv.avail_idx +% 1u16;
-        write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 2u64, drv.avail_idx);
+        |dma|::write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 2u64, drv.avail_idx);
 
         let outcome: VptrReply = match |vinput|::feed_event(@mutable drv.tablet, ev_type, ev_code, ev_value) {
             |vinput|::TabletEventOutcome::Sample { sample } -> finish_sample(drv, sample),
@@ -814,25 +761,4 @@ public machine dispatch_virtual_pointer(
         _ -> (VptrReply::Err { code: |uabi|::INVALID_ARGUMENT })
     };
     outcome
-}
-
-asm machine memory_fence()
-    reaches none
-{
-    mfence;
-    ret;
-}
-
-asm machine store_fence()
-    reaches none
-{
-    sfence;
-    ret;
-}
-
-asm machine load_fence()
-    reaches none
-{
-    lfence;
-    ret;
 }

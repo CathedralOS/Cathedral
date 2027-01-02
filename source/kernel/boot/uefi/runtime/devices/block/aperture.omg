@@ -1,0 +1,209 @@
+// Lease 4 admits only sector staging, fixed-size transfers and a flush.
+// ACTIVE is private metadata outside every DMA descriptor.
+use devices/block/endpoint.omg;
+use devices/block/ring.omg;
+use devices/pci/virtio.omg as transport;
+use devices/hw_io.omg as hw;
+use execution/address_space.omg as ram;
+use {arch}/board/virtio/transport.omg as layout;
+use {facts}/pc/virtio_block.omg as block;
+use {kernel_contracts}/user.omg as abi;
+use {omega}/language/core/hardware/assembly.omg;
+
+machine fail(
+) -> |hw|::RegReadResult {
+    |hw|::RegReadResult::Err { code: |abi|::IO_ERROR }
+}
+
+machine invalid(
+) -> |hw|::RegReadResult {
+    |hw|::RegReadResult::Err { code: |abi|::INVALID_ARGUMENT }
+}
+
+machine ok(
+    value: u8
+) -> |hw|::RegReadResult {
+    |hw|::RegReadResult::Ok { value: value as u64 }
+}
+
+public machine read(
+    pool: @mutable [u8],
+    first: u64,
+    offset: u64
+) -> |hw|::RegReadResult
+    requires pool.length == |ram|::RAM_POOL_BYTES
+{
+    let result: |hw|::RegReadResult = match first < |ram|::RAM_POOL_FRAMES - |ring|::FRAME {
+        true -> {
+            let base: u64 = (first + |ring|::FRAME) * |ram|::PAGE_SIZE;
+            let state: u8 = pool[base + |ring|::ACTIVE];
+            match {
+                offset == |block|::COMMAND && state > 1 ->
+                    match |ring|::inspect(pool, base, state) {
+                        |ring|::Completion::Pending -> ok(1),
+                        |ring|::Completion::Done -> {
+                            pool[base + |ring|::ACTIVE] = 1;
+                            ok(0)
+                        },
+                        |ring|::Completion::Failed -> {
+                            pool[base + |ring|::ACTIVE] = 0;
+                            fail()
+                        }
+                    },
+                state != 1 -> fail(),
+                offset == |block|::COMMAND -> ok(0),
+                offset >= |block|::SECTOR && offset < |block|::SECTOR + 8 -> ok(pool[base + |ring|::CAPACITY + offset - |block|::SECTOR]),
+                offset >= |block|::DATA && offset < |block|::REGISTERS -> ok(pool[base + |ring|::CONTENT + offset - |block|::DATA]),
+                _ -> invalid()
+            }
+        },
+        false -> fail()
+    };
+    result
+}
+
+public machine write(
+    pool: @mutable [u8],
+    pool_base: u64,
+    first: u64,
+    offset: u64,
+    value: u8
+) -> |hw|::RegReadResult
+    requires pool.length == |ram|::RAM_POOL_BYTES
+    reaches |assembly|::PortIo
+{
+    let result: |hw|::RegReadResult = match first < |ram|::RAM_POOL_FRAMES - |ring|::FRAME && pool_base <= |ram|::MAX_RAM_POOL_BASE {
+        true -> {
+            let base: u64 = (first + |ring|::FRAME) * |ram|::PAGE_SIZE;
+            match {
+                offset == |block|::COMMAND && value == |block|::OPEN -> issue(pool, base, pool_base + base, value),
+                pool[base + |ring|::ACTIVE] != 1 -> fail(),
+                offset == |block|::COMMAND -> issue(pool, base, pool_base + base, value),
+                offset >= |block|::SECTOR && offset < |block|::SECTOR + 8 -> {
+                    pool[base + |ring|::SECTOR + offset - |block|::SECTOR] = value;
+                    ok(0)
+                },
+                offset >= |block|::DATA && offset < |block|::REGISTERS -> {
+                    pool[base + |ring|::CONTENT + offset - |block|::DATA] = value;
+                    ok(0)
+                },
+                _ -> invalid()
+            }
+        },
+        false -> fail()
+    };
+    result
+}
+
+public machine close(
+    pool: @mutable [u8],
+    first: u64
+) -> |hw|::RegReadResult
+    requires pool.length == |ram|::RAM_POOL_BYTES
+    reaches |assembly|::PortIo
+{
+    let result: |hw|::RegReadResult = match first < |ram|::RAM_POOL_FRAMES - |ring|::FRAME {
+        true -> {
+            let base: u64 = (first + |ring|::FRAME) * |ram|::PAGE_SIZE;
+            pool[base + |ring|::ACTIVE] = 0;
+            match |endpoint|::discover() {
+                |endpoint|::Endpoint::Found { device, function, caps } ->
+                    match device < 32 && function < 8 && caps.pci_cfg_cap_offset <= 0xec {
+                        true ->
+                            match |transport|::reset(0, device, function, @caps) {
+                                true -> ok(0),
+                                false -> fail()
+                            },
+                        false -> fail()
+                    },
+                _ -> fail()
+            }
+        },
+        false -> fail()
+    };
+    result
+}
+
+machine issue(
+    pool: @mutable [u8],
+    base: u64,
+    physical: u64,
+    command: u8
+) -> |hw|::RegReadResult
+    requires pool.length == |ram|::RAM_POOL_BYTES && base <= |ring|::LAST && physical <= |ram|::MAX_RAM_POOL_BASE + |ring|::LAST
+    reaches |assembly|::PortIo
+{
+    let sector: u64 = |ram|::read_u64_le(pool, base + |ring|::SECTOR);
+    let capacity: u64 = |ram|::read_u64_le(pool, base + |ring|::CAPACITY);
+    let allowed: bool8 = command == |block|::OPEN || |block|::valid_request(command, sector, capacity);
+    let result: |hw|::RegReadResult = match allowed {
+        false -> invalid(),
+        true -> {
+            pool[base + |ring|::ACTIVE] = 0;
+            match |endpoint|::discover() {
+                |endpoint|::Endpoint::Found { device, function, caps } ->
+                    match device < 32 && function < 8 && caps.pci_cfg_cap_offset <= 0xec && caps.common_offset <= 0xffffffc0 && caps.device_offset <= 0xfffffff8 {
+                        true -> execute(pool, base, physical, command, sector, device, function, @caps),
+                        false -> fail()
+                    },
+                _ -> fail()
+            }
+        }
+    };
+    result
+}
+
+machine execute(
+    pool: @mutable [u8],
+    base: u64,
+    physical: u64,
+    command: u8,
+    sector: u64,
+    device: u8,
+    function: u8,
+    caps: @|layout|::VirtioPciCaps
+) -> |hw|::RegReadResult
+    requires pool.length == |ram|::RAM_POOL_BYTES
+        && base <= |ring|::LAST
+        && physical <= |ram|::MAX_RAM_POOL_BASE + |ring|::LAST
+        && device < 32
+        && function < 8
+        && caps.pci_cfg_cap_offset <= 0xec
+        && caps.common_offset <= 0xffffffc0
+        && caps.device_offset <= 0xfffffff8
+    reaches |assembly|::PortIo
+{
+    let success: bool8 = match command == |block|::OPEN {
+        true -> |endpoint|::start(pool, base, physical, device, function, caps),
+        false -> {
+            let queue: u16 = |transport|::read16(
+                0,
+                device,
+                function,
+                caps.pci_cfg_cap_offset,
+                caps.common_bar,
+                caps.common_offset + |layout|::COMMON_QUEUE_NOTIFY_OFF
+            );
+            match |layout|::notify_bar_offset(caps, queue) {
+                |layout|::NotifyOffsetOutcome::Ok { offset } -> {
+                    _ = |ring|::publish(pool, base, physical, command, sector);
+                    |transport|::write16(0, device, function, caps.pci_cfg_cap_offset, caps.notify_bar, offset, 0);
+                    true
+                },
+                _ -> false
+            }
+        }
+    };
+    let result: |hw|::RegReadResult = match success {
+        true -> {
+            // OPEN (1) is idle. Other commands lock staging until completion.
+            pool[base + |ring|::ACTIVE] = command;
+            ok(0)
+        },
+        false -> {
+            _ = |transport|::reset(0, device, function, caps);
+            fail()
+        }
+    };
+    result
+}

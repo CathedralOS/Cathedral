@@ -6,6 +6,30 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Modern VirtIO block and three-boot recovery
+
+Added a [single-sector block lease](wiki/architecture/platform/drivers.md#modern-virtio-block)
+and userspace driver. A private kernel page owns the fixed split queue and
+bounce storage. Only one request can own staging. The first version
+occasionally timed out in a kernel spin. The shipped driver polls one
+completion per syscall, yields between polls and treats a depleted wait
+budget as failure. Outstanding work retains the buffer until completion or
+confirmed device reset. The device is trusted to obey its descriptors.
+
+[virtio-volume-test](wiki/tools/boot/harness.md) passed three consecutive
+three-boot runs with QEMU TCG. The child gets no ATA grant. It checked
+oversized LBA denial, busy staging, reset and stale handle refusal, then
+the same byte operations, flush, corrupted-header recovery and double
+corruption refusal as volume-test. All nine disk comparisons and guards
+passed. Legacy volume-test passed all three phases. The modern path is
+a reference implementation for this fixture. Desktop still uses ATA and
+the byte staging interface needs batching before throughput work.
+
+Rust-built Omega e2847167 passed three BlockTests on Psi and native.
+The harness passed all 26 host checks, layout (965 edges) and ABI checks.
+The final kernel passed smoke, OsEmu 27/27, both desktop boots with
+disk verification, and network-test (DHCP, ARP and ICMP).
+
 ### Shared modern VirtIO PCI transport
 
 Extracted capability policy and PCI_CFG transport from the input driver.

@@ -1,3 +1,5 @@
+use devices/block/aperture.omg as block_io;
+use {facts}/pc/virtio_block.omg as block;
 use devices/firmware_snapshot.omg;
 use devices/queue_pair.omg as pair;
 use devices/edu/edu_discovery.omg;
@@ -48,17 +50,19 @@ public machine handle(
     let dispatch_result: |result_ops|::SyscallDispatchResult = match res.action {
         |mdev|::DeviceAction::None -> |result_ops|::from_outcome(res.outcome, copyout_va),
         |mdev|::DeviceAction::ReadReg { device_id, offset } ->
-            match device_id == |pair|::DEVICE {
-                true -> from_reg_result(|pair|::read(pool, virtio_vq_frame, offset)),
-                false -> exec_dev_read(device_id, offset, snapshot, ac97_drv)
+            match {
+                device_id == |block|::DEVICE -> from_reg_result(|block_io|::read(pool, virtio_vq_frame, offset)),
+                device_id == |pair|::DEVICE -> from_reg_result(|pair|::read(pool, virtio_vq_frame, offset)),
+                _ -> exec_dev_read(device_id, offset, snapshot, ac97_drv)
             },
         |mdev|::DeviceAction::WriteReg { device_id, offset, value } ->
-            match device_id == |pair|::DEVICE {
-                true -> from_reg_result(|pair|::write(pool, pool_base, virtio_vq_frame, offset, value)),
-                false -> exec_dev_write(device_id, offset, value, ac97_drv, s, pool, pool_base, region_table_frame, slot)
+            match {
+                device_id == |block|::DEVICE -> from_reg_result(|block_io|::write(pool, pool_base, virtio_vq_frame, offset, value)),
+                device_id == |pair|::DEVICE -> from_reg_result(|pair|::write(pool, pool_base, virtio_vq_frame, offset, value)),
+                _ -> exec_dev_write(device_id, offset, value, ac97_drv, s, pool, pool_base, region_table_frame, slot)
             },
         |mdev|::DeviceAction::ArmIrq { device_id } -> exec_dev_arm(device_id, com2_irq_armed),
-        |mdev|::DeviceAction::ResetDevice { device_id } -> exec_dev_reset(device_id, com2_irq_armed, ac97_drv, s, pool),
+        |mdev|::DeviceAction::ResetDevice { device_id } -> exec_dev_reset(device_id, com2_irq_armed, ac97_drv, s, pool, virtio_vq_frame),
         |mdev|::DeviceAction::DiskReadReg { offset } -> exec_disk_read(offset),
         |mdev|::DeviceAction::DiskWriteReg { offset, value } -> exec_disk_write(offset, value),
         |mdev|::DeviceAction::DiskTransfer { is_write } -> exec_disk_xfer(pool, pool_base, pml4, a0, is_write),
@@ -214,12 +218,14 @@ public machine handle(
         armed: @mutable bool8,
         ac97_drv: @mutable |playback|::Ac97Driver,
         s: @mutable |sess|::Session,
-        pool: @mutable [u8]
+        pool: @mutable [u8],
+        first_queue: u64
     ) -> |result_ops|::SyscallDispatchResult
         requires pool.length == |aspace|::RAM_POOL_BYTES
         reaches |assembly|::PortIo
     {
         let outcome: |result_ops|::SyscallDispatchResult = match {
+            dev_id == |block|::DEVICE -> from_reg_result(|block_io|::close(pool, first_queue)),
             dev_id == |pair|::DEVICE -> {
                 |pair|::reset();
                 |result_ops|::dispatch_ok(0u64)

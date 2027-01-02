@@ -1,0 +1,149 @@
+// Resolve only the modern, unique root-bus disk. PCI discovery never
+// opens a queue. The selected lease must explicitly issue OPEN.
+use devices/pci/root_bus.omg;
+use devices/pci/pci_config.omg as config;
+use devices/pci/virtio.omg as transport;
+use devices/block/ring.omg;
+use devices/dma.omg;
+use execution/address_space.omg as ram;
+use {arch}/board/pci/pci.omg;
+use {arch}/board/virtio/transport.omg as layout;
+use {facts}/pc/virtio_block.omg as block;
+use {omega}/language/core/hardware/assembly.omg;
+
+public data Endpoint [copy] {
+    case None;
+    case Found(device: u8, function: u8, caps: |layout|::VirtioPciCaps);
+}
+
+public machine discover(
+) -> Endpoint
+    reaches |assembly|::PortIo
+{
+    let outcome: Endpoint = match |root_bus|::unique(|pci|::VIRTIO_VENDOR_ID, |block|::PRODUCT) {
+        |root_bus|::Location::One { device, function } ->
+            match device < 32 && function < 8 {
+                true -> inspect(device, function),
+                false -> Endpoint::None
+            },
+        _ -> Endpoint::None
+    };
+    outcome
+
+    machine inspect(
+        device: u8,
+        function: u8
+    ) -> Endpoint
+        requires device < 32 && function < 8
+        reaches |assembly|::PortIo
+    {
+        let status: u32 = |config|::read32(0, device, function, |pci|::REG_COMMAND_STATUS);
+        let kind: u8 = |config|::read8(0, device, function, |pci|::REG_HEADER_TYPE + 2);
+        let first: u8 = |pci|::first_cap_offset(|config|::read32(0, device, function, |pci|::REG_CAP_PTR));
+        let caps: |layout|::VirtioPciCaps = |transport|::scan_pci_caps(0, device, function, first);
+        let valid: bool8 = |pci|::has_capabilities(status) && (kind & 0x7f) == 0 && |layout|::caps_complete(@caps, 8);
+        transition valid {
+            true -> (Endpoint::Found { device: device, function: function, caps: caps }),
+            false -> (Endpoint::None)
+        }
+    }
+}
+
+public machine present(
+) -> bool8
+    reaches |assembly|::PortIo
+{
+    discover() in Endpoint::Found
+}
+
+public machine start(
+    pool: @mutable [u8],
+    base: u64,
+    physical: u64,
+    device: u8,
+    function: u8,
+    caps: @|layout|::VirtioPciCaps
+) -> bool8
+    requires pool.length == |ram|::RAM_POOL_BYTES
+        && base <= |ring|::LAST
+        && physical <= |ram|::MAX_RAM_POOL_BASE + |ring|::LAST
+        && device < 32
+        && function < 8
+        && caps.pci_cfg_cap_offset <= 0xec
+        && caps.common_offset <= 0xffffffc0
+        && caps.device_offset <= 0xfffffff8
+    reaches |assembly|::PortIo
+{
+    let features: |transport|::Features = |transport|::negotiate(0, device, function, caps, |block|::FEATURES);
+    let result: bool8 = match features {
+        |transport|::Features::Accepted { low } ->
+            match |block|::supports_writes(low) {
+                true -> configure(pool, base, physical, device, function, caps),
+                false -> false
+            },
+        _ -> false
+    };
+    result
+
+    machine configure(
+        pool: @mutable [u8],
+        base: u64,
+        physical: u64,
+        device: u8,
+        function: u8,
+        caps: @|layout|::VirtioPciCaps
+    ) -> bool8
+        requires pool.length == |ram|::RAM_POOL_BYTES
+            && base <= |ring|::LAST
+            && physical <= |ram|::MAX_RAM_POOL_BASE + |ring|::LAST
+            && device < 32
+            && function < 8
+            && caps.pci_cfg_cap_offset <= 0xec
+            && caps.common_offset <= 0xffffffc0
+            && caps.device_offset <= 0xfffffff8
+        reaches |assembly|::PortIo
+    {
+        let selector: u8 = caps.pci_cfg_cap_offset;
+        let bar: u8 = caps.common_bar;
+        let common: u32 = caps.common_offset;
+        let generation: u8 = |transport|::read8(0, device, function, selector, bar, common + 21);
+        let low: u32 = |transport|::read32(0, device, function, selector, caps.device_bar, caps.device_offset);
+        let high: u32 = |transport|::read32(0, device, function, selector, caps.device_bar, caps.device_offset + 4);
+        let capacity: u64 = (low as u64) | ((high as u64) << 32);
+        let stable: bool8 = |transport|::read8(0, device, function, selector, bar, common + 21) == generation;
+        |transport|::write16(0, device, function, selector, bar, common + |layout|::COMMON_QUEUE_SELECT, 0);
+        let limit: u16 = |transport|::read16(0, device, function, selector, bar, common + |layout|::COMMON_QUEUE_SIZE);
+        let enabled: u16 = |transport|::read16(0, device, function, selector, bar, common + |layout|::COMMON_QUEUE_ENABLE);
+        let result: bool8 = match stable && capacity != 0 && limit >= |ring|::SIZE && enabled == 0 {
+            true -> {
+                |ram|::zero_frame(pool, base / |ram|::PAGE_SIZE);
+                |ram|::write_u64_le(pool, base + |ring|::CAPACITY, capacity);
+                |dma|::write_u16_le(pool, base + |ring|::AVAILABLE, |layout|::VIRTQ_AVAIL_F_NO_INTERRUPT);
+                |dma|::memory_fence();
+                |transport|::write16(0, device, function, selector, bar, common + |layout|::COMMON_QUEUE_SIZE, |ring|::SIZE);
+                address_pair(device, function, selector, bar, common + |layout|::COMMON_QUEUE_DESC_LO, physical);
+                address_pair(device, function, selector, bar, common + |layout|::COMMON_QUEUE_DRIVER_LO, physical + |ring|::AVAILABLE);
+                address_pair(device, function, selector, bar, common + |layout|::COMMON_QUEUE_DEVICE_LO, physical + |ring|::USED);
+                |transport|::write16(0, device, function, selector, bar, common + |layout|::COMMON_QUEUE_ENABLE, 1);
+                |transport|::activate(0, device, function, caps)
+            },
+            false -> false
+        };
+        result
+    }
+
+    machine address_pair(
+        device: u8,
+        function: u8,
+        selector: u8,
+        bar: u8,
+        offset: u32,
+        address: u64
+    )
+        requires device < 32 && function < 8 && selector <= 0xec && offset <= 0xfffffffb
+        reaches |assembly|::PortIo
+    {
+        |transport|::write32(0, device, function, selector, bar, offset, (address & 0xffffffff) as u32);
+        |transport|::write32(0, device, function, selector, bar, offset + 4, (address >> 32) as u32);
+    }
+}

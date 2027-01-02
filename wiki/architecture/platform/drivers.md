@@ -153,3 +153,43 @@ The package owns neither DMA nor mappings, discovery, interrupts, queue activati
 volatile access, allocation, barriers, or concurrency. Those require separately
 named owner interfaces. There is no production import. `PORT.md` records the exact
 pinned-source coverage and distinguishes semantic tests from physical ABI evidence.
+
+
+## Modern VirtIO block
+
+[Userspace driver](../../../source/platform/drivers/virtio-blk/disk.omg) ·
+[Register contract](../../../source/platform/drivers/facts/pc/virtio_block.omg) ·
+[Kernel transport](../kernel/runtime.md) ·
+[Volume fixture](../../../tools/boot/profiles/virtio-volume.json)
+
+The fixture assigns device 4 to one child. It has no ATA grant. Its supervisor
+has neither grant. The kernel requires a unique modern `1af4:1042` endpoint on
+the root bus. The driver opens the lease, reads the capacity and requests
+single-sector transfers or flushes. The first version supports writable media
+with flush support, a stable capacity at open, queue zero and 512-byte sectors.
+The disk must remain attached and keep that geometry for the lease.
+
+| Offset | Read | Write |
+| --- | --- | --- |
+| 0 | Completion status, 1 pending or 0 ready | Open, read, write or flush |
+| 1–8 | Capacity in sectors | Little-endian sector number |
+| 16–527 | Sector bytes | Sector bytes |
+
+The kernel owns one reserved page for the split ring, header, status, bounce
+buffer and private bookkeeping. Only the header, status and sector buffer
+appear in descriptor chains. A flush omits the data descriptor. The kernel
+checks the sector independently and publishes one chain. Staging stays locked
+until a status read validates the used index, descriptor ID, length and status.
+The driver yields between polls and returns an I/O error after 4,096 yields.
+An outstanding request keeps staging locked, even when the driver times out.
+An invalid completion closes the aperture. The page remains reserved.
+Reopening requires a confirmed reset and clears the page. No application
+supplies DMA addresses. The controller must honor the VirtIO protocol.
+
+This is a polled reference path. Per-byte staging and repeated PCI discovery
+are expensive. The standard desktop still uses ATA. Run
+`omega build --compare-tests --build-dir build/checks/block source/platform/drivers/virtio-blk/build.omg`
+for the [protocol tests](../../../source/platform/drivers/virtio-blk/protocol_test.omg).
+The [boot harness](../../tools/boot/harness.md) runs the same
+[volume probe](../../../source/distribution/lab/volume/process/probe.omg)
+under `virtio-volume-test` and `volume-test`. The [lease test](../../../source/distribution/lab/volume/process/lease_test.omg) bypasses the driver’s range check to verify kernel refusal of an out-of-range sector, a second command and buffer access before consuming completion. It also exercises reset with an outstanding request.

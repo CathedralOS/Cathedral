@@ -1,0 +1,103 @@
+// Modern split queue zero. One chain in flight. The kernel constructs
+// all addresses and lengths in one dedicated page, including bounce data.
+use devices/dma.omg;
+use execution/address_space.omg as ram;
+use {facts}/pc/virtio_block.omg as block;
+
+public const FRAME: u64 = 17; // after the input page and two 8-page network queues
+public const LAST: u64 = |ram|::RAM_POOL_BYTES - |ram|::PAGE_SIZE;
+public const SIZE: u16 = 8;
+public const AVAILABLE: u64 = 128;
+public const USED: u64 = 192;
+const HEADER: u64 = 320;
+const STATUS: u64 = 336;
+public const CONTENT: u64 = 512;
+public const CAPACITY: u64 = 1024;
+public const SECTOR: u64 = 1032;
+public const ACTIVE: u64 = 1040;
+
+const NEXT: u64 = 1u64 << 32;
+const DEVICE_WRITES: u64 = 2u64 << 32;
+
+public machine publish(
+    pool: @mutable [u8],
+    base: u64,
+    physical: u64,
+    command: u8,
+    sector: u64
+) -> u16
+    requires pool.length == |ram|::RAM_POOL_BYTES && base <= LAST && physical <= |ram|::MAX_RAM_POOL_BASE + LAST
+{
+    let operation: u64 = match {
+        command == |block|::READ -> 0,
+        command == |block|::WRITE -> 1,
+        _ -> 4
+    };
+    let payload: u64 = match command == |block|::WRITE {
+        true -> 512,
+        false -> 512 | DEVICE_WRITES
+    };
+    let next: u64 = match command == |block|::FLUSH {
+        true -> 2,
+        false -> 1
+    };
+    let lba: u64 = match command == |block|::FLUSH {
+        true -> 0,
+        false -> sector
+    };
+    |ram|::write_u64_le(pool, base + HEADER, operation);
+    |ram|::write_u64_le(pool, base + HEADER + 8, lba);
+    pool[base + STATUS] = 0xff;
+    |ram|::write_u64_le(pool, base, physical + HEADER);
+    |ram|::write_u64_le(pool, base + 8, 16 | NEXT | (next << 48));
+    |ram|::write_u64_le(pool, base + 16, physical + CONTENT);
+    |ram|::write_u64_le(pool, base + 24, payload | NEXT | (2u64 << 48));
+    |ram|::write_u64_le(pool, base + 32, physical + STATUS);
+    |ram|::write_u64_le(pool, base + 40, 1 | DEVICE_WRITES);
+    let count: u16 = |dma|::read_u16_le(pool, base + AVAILABLE + 2);
+    let index: u64 = (count as u64) % 8;
+    |dma|::write_u16_le(pool, base + AVAILABLE + 4 + 2 * index, 0);
+    |dma|::store_fence();
+    |dma|::write_u16_le(pool, base + AVAILABLE + 2, count +% 1);
+    |dma|::memory_fence();
+    count
+}
+
+// Inspect once per syscall. Allow the driver to yield between samples.
+// With a single outstanding chain the next index is exactly the advertised
+// count. Repeat a split byte read before rejecting a rollover sample.
+public data Completion [copy] {
+    case Pending;
+    case Done;
+    case Failed;
+}
+
+public machine inspect(
+    pool: @[u8],
+    base: u64,
+    command: u8
+) -> Completion
+    requires pool.length == |ram|::RAM_POOL_BYTES && base <= LAST
+{
+    let expected: u16 = |dma|::read_u16_le(pool, base + AVAILABLE + 2);
+    let previous: u16 = expected -% 1;
+    |dma|::load_fence();
+    let first: u16 = |dma|::read_u16_le(pool, base + USED + 2);
+    |dma|::load_fence();
+    let observed: u16 = |dma|::read_u16_le(pool, base + USED + 2);
+    let result: Completion = match {
+        first != observed || observed == previous -> Completion::Pending,
+        observed != expected -> Completion::Failed,
+        _ -> {
+            |dma|::load_fence();
+            let slot: u64 = base + USED + 4 + 8 * ((previous as u64) % 8);
+            let head: u32 = |dma|::read_u32_le(pool, slot);
+            let written: u32 = |dma|::read_u32_le(pool, slot + 4);
+            match |block|::completed(command, head, written, pool[base + STATUS]) {
+                true -> Completion::Done,
+                false -> Completion::Failed
+            }
+        }
+    };
+    result
+}
