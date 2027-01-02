@@ -2,12 +2,13 @@
 
 [Tools](../index.md) · [Source](../../../tools/checks/source-layout/)
 
-The repository layout, package-graph, layer-boundary, and distribution-profile
-checker is implemented in pure Omega (`build.omg`, `main.omg`, `rules.omg`,
-`bytes.omg`, `omega_scan.omg`, `toml_scan.omg`, `json_scan.omg`, `cli.omg`,
-`self_test.omg`) and runs directly via `omega run`.
+The Omega checker validates the package graph, layer boundaries and
+distribution profiles. It shares [literal dependency discovery](../../../tools/packaging/manifest-paths/scan.omg)
+with the component packager, including support for whitespace and comments
+around `location` fields and `path` calls. Both tools reject unsupported
+path expressions and manifests with more than 128 local path entries.
 
-From the repository root:
+Run from the repository root.
 
 ```bash
 omega run --psi-work-budget 100000000 tools/checks/source-layout/build.omg -- --root /
@@ -15,7 +16,7 @@ omega run --psi-work-budget 100000000 tools/checks/source-layout/build.omg -- --
 omega run --psi-work-budget 100000000 tools/checks/source-layout/build.omg -- --check-edge platform/contracts kernel/contracts
 ```
 
-It resolves Omega `build.omg` package paths, checks both distribution profiles and lab profiles, and
+It resolves Omega `build.omg` package paths, checks distribution and lab profiles, and
 rejects forbidden implementation dependencies. It does not compile staged Omega
 ports or claim runtime isolation.
 

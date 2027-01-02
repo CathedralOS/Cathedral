@@ -1,11 +1,9 @@
-// Pure-Omega path normalization, `build.omg` `location: "..."` extractor,
-// JSON string escaping, and self-tests for `tools/packaging/component/packager`.
+// Pure-Omega path normalization, JSON string escaping, and self-tests for `tools/packaging/component/packager`.
 
 use sha256.omg as sha;
 
 public const PATH_CAP: u64 = 4096;
 public const TEXT_CAP: u64 = 131072; // 128 KiB receipt/inputs ceiling
-public const MAX_LOCS: u64 = 64;
 
 public data PathBuf {
     bytes: [u8; 4096];
@@ -15,12 +13,6 @@ public data PathBuf {
 public data TextBuf {
     bytes: [u8; 131072];
     len: u64;
-}
-
-public data LocList {
-    starts: [u64; 64];
-    ends: [u64; 64];
-    count: u64;
 }
 
 public machine clamp_u64(
@@ -378,109 +370,6 @@ public machine is_within_dir(
     outcome
 }
 
-// Extract all `location: "..."` string spans from a `build.omg` manifest.
-public machine extract_locations(
-    src: @[u8],
-    out: @mutable LocList
-)
-    reaches none
-{
-    out.count = 0;
-    walk(src, 0, out, src.length);
-
-    machine walk(
-        src: @[u8],
-        pos: u64,
-        out: @mutable LocList,
-        fuel: u64
-    )
-        requires pos <= src.length
-        terminates by fuel
-    {
-        match fuel > 0 {
-            true ->
-                match src.length >= 9 {
-                    true ->
-                        match pos <= src.length - 9 {
-                            true ->
-                                match bytes_eq(@src[pos..pos + 9], "location:") {
-                                    true -> {
-                                        let q0: u64 = skip_ws(src, pos + 9);
-                                        match q0 < src.length {
-                                            true ->
-                                                match src[q0] == 34 {
-                                                    true -> {
-                                                        let q1: u64 = find_quote(src, q0 + 1);
-                                                        match q1 < src.length {
-                                                            true -> {
-                                                                let c: u64 = out.count;
-                                                                match c < MAX_LOCS {
-                                                                    true -> {
-                                                                        out.starts[c] = q0 + 1;
-                                                                        out.ends[c] = q1;
-                                                                        out.count = c + 1;
-                                                                    },
-                                                                    false -> {}
-                                                                };
-                                                                walk(src, q1 + 1, out, fuel - 1)
-                                                            },
-                                                            false -> {}
-                                                        }
-                                                    },
-                                                    false -> walk(src, pos + 1, out, fuel - 1)
-                                                },
-                                            false -> {}
-                                        }
-                                    },
-                                    false -> walk(src, pos + 1, out, fuel - 1)
-                                },
-                            false -> {}
-                        },
-                    false -> {}
-                },
-            false -> {}
-        };
-    }
-
-    machine skip_ws(
-        s: @[u8],
-        i: u64
-    ) -> u64
-        requires i <= s.length
-        ensures result <= s.length && result >= i
-        terminates by s.length - i
-    {
-        let outcome: u64 = match i < s.length {
-            true ->
-                match s[i] == 32 || s[i] == 9 || s[i] == 10 || s[i] == 13 {
-                    true -> skip_ws(s, i + 1),
-                    false -> i
-                },
-            false -> i
-        };
-        outcome
-    }
-
-    machine find_quote(
-        s: @[u8],
-        i: u64
-    ) -> u64
-        requires i <= s.length
-        ensures result <= s.length && result >= i
-        terminates by s.length - i
-    {
-        let outcome: u64 = match i < s.length {
-            true ->
-                match s[i] == 34 {
-                    true -> i,
-                    false -> find_quote(s, i + 1)
-                },
-            false -> i
-        };
-        outcome
-    }
-}
-
 public machine text_append(
     t: @mutable TextBuf,
     s: @[u8]
@@ -760,17 +649,9 @@ public machine run_self_tests(
         "/repo/source"
     ) && !is_within_dir("/repo/tools/x", "/repo/source");
 
-    mutable locs: LocList;
-    let sample: @[u8] = "Source::Path { location: \"../../platform/lib\" }\nSource::Path { location:   \"../other\" }";
-    extract_locations(sample, @mutable locs);
-    let ok3: bool8 = locs.count == 2 && locs.starts[0] < locs.ends[0] && locs.ends[0] <= sample.length && bytes_eq(
-        @sample[locs.starts[0]..locs.ends[0]],
-        "../../platform/lib"
-    ) && locs.starts[1] < locs.ends[1] && locs.ends[1] <= sample.length && bytes_eq(@sample[locs.starts[1]..locs.ends[1]], "../other");
-
     mutable tb: TextBuf;
     let ok4a: bool8 = text_append_json_str(@mutable tb, "a\\b\"c");
     let ok4: bool8 = ok4a && bytes_eq(@tb.bytes[0..clamp_u64(tb.len, TEXT_CAP)], "\"a\\\\b\\\"c\"");
 
-    ok1 && ok2 && ok3 && ok4
+    ok1 && ok2 && ok4
 }

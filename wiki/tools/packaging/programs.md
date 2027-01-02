@@ -63,6 +63,13 @@ build/host/harness/cathedral_harness --build-app "$PWD" "$OMEGA_BIN" linux_x86_6
   "$project" signal "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
 ```
 
+Use plain, relative, forward-slash paths in local `Source::Path` literals.
+The [manifest scanner](../../../tools/packaging/manifest-paths/scan.omg)
+follows up to 128 path entries per `build.omg`. Use a literal in each
+`location` field. Computed paths and escapes in path strings stop input
+collection. This is a source convention for trusted projects. The tool
+does not evaluate arbitrary build code to discover dependencies.
+
 Edit `$project/source/signal` and repeat the last command. Keep
 `build/omega-cxe/signal/program.cxe` and its `receipt.cxe.json` together
 in that project. The builder also caches the component there. A failed

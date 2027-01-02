@@ -7,6 +7,7 @@
 //   packager verify-manifest <tsv> <so-name> <sym>
 
 use deps.omg as d;
+use {manifest_paths}/scan.omg;
 use sha256.omg as sha;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -726,14 +727,13 @@ machine cmd_deps(
         let outcome: i32 = match |d|::is_within_dir(pkg_dir, src_root) {
             true -> {
                 mutable roots: RootSet;
-                _ = root_add(@mutable roots, pkg_dir);
-                let ok_bfs: bool8 = blocks? bfs_roots(src_root, @mutable roots, 0);
+                let ok_bfs: bool8 = root_add(@mutable roots, pkg_dir) && blocks? bfs_roots(src_root, @mutable roots, 0);
                 match ok_bfs {
                     true -> blocks? collect_and_hash(@mutable roots, extra_start),
-                    false -> fail("package outside checked-in source or unreadable build.omg")
+                    false -> fail("deps: unreadable manifest, unsupported or excessive paths, or dependency outside source")
                 }
             },
-            false -> fail("package outside checked-in source")
+            false -> fail("deps: package outside source")
         };
         outcome
     }
@@ -789,10 +789,16 @@ machine cmd_deps(
             true -> {
                 let mlen: u64 = |d|::clamp_u64(mtext.len, |d|::TEXT_CAP);
                 let content: @[u8] = @mtext.bytes[0..mlen];
-                mutable locs: |d|::LocList;
-                |d|::extract_locations(content, @mutable locs);
-                let n: u64 = |d|::clamp_u64(locs.count, |d|::MAX_LOCS);
-                add_locs(src_root, pkg_dir, content, @locs, 0, n, roots)
+                mutable paths: |scan|::OmegaDepList;
+                |scan|::extract_omega_deps(content, @mutable paths) && paths.count <= |scan|::MAX_OMEGA_DEPS && add_locs(
+                    src_root,
+                    pkg_dir,
+                    content,
+                    @paths,
+                    0,
+                    paths.count,
+                    roots
+                )
             },
             false -> false
         };
@@ -803,23 +809,25 @@ machine cmd_deps(
         src_root: @[u8],
         pkg_dir: @[u8],
         content: @[u8],
-        locs: @|d|::LocList,
+        paths: @|scan|::OmegaDepList,
         i: u64,
         n: u64,
         roots: @mutable RootSet
     ) -> bool8
-        requires i <= n && n <= |d|::MAX_LOCS
+        requires i <= n && n <= |scan|::MAX_OMEGA_DEPS
         terminates by n - i
     {
         let outcome: bool8 = match i < n {
             true -> {
-                let st: u64 = |d|::clamp_u64(locs.starts[i], content.length);
-                let en: u64 = |d|::clamp_u64(locs.ends[i], content.length);
-                let ok_one: bool8 = match st <= en {
+                let span: |scan|::DepSpan = paths.items[i];
+                let ok_one: bool8 = match span.start <= content.length && span.len <= content.length - span.start {
                     true -> {
                         mutable joined: |d|::PathBuf;
                         mutable normed: |d|::PathBuf;
-                        let ok_n: bool8 = |d|::p_join(@mutable joined, pkg_dir, @content[st..en]) && |d|::normalize_path(pslice(@joined), @mutable normed);
+                        let ok_n: bool8 = |d|::p_join(@mutable joined, pkg_dir, @content[span.start..span.start + span.len]) && |d|::normalize_path(
+                            pslice(@joined),
+                            @mutable normed
+                        );
                         match ok_n && |d|::is_within_dir(pslice(@normed), src_root) {
                             true -> root_add(roots, pslice(@normed)),
                             false -> false
@@ -828,7 +836,7 @@ machine cmd_deps(
                     false -> false
                 };
                 match ok_one {
-                    true -> add_locs(src_root, pkg_dir, content, locs, i + 1, n, roots),
+                    true -> add_locs(src_root, pkg_dir, content, paths, i + 1, n, roots),
                     false -> false
                 }
             },
@@ -1542,7 +1550,7 @@ public machine main()
     {
         let outcome: i32 = match |d|::bytes_eq(cmd, "--self-test") {
             true ->
-                match |d|::run_self_tests() && test_wrapper_receipt() {
+                match |d|::run_self_tests() && |scan|::self_test() && test_wrapper_receipt() {
                     true -> {
                         |console|::Console::write_line("PASS: omega-component/packager self-test");
                         0

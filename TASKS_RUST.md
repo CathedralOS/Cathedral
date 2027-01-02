@@ -6,6 +6,20 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Shared local dependency discovery
+
+The component packager and layout checker now use one Omega scanner for
+literal build paths. On an external Signal project the old packager omitted
+a library after whitespace before the colon. The new packager included the
+library even with intervening comments, rebuilt on its edit and reused the
+component on the next unchanged invocation. Verified 128 paths, refusal at
+129 without partial output, computed-path rejection and parent traversal
+rejection. All 26 Linux host checks and 959 package edges passed on e2847167.
+Run independent builds sequentially when sharing the host output directory.
+One simultaneous tool rebuild and app build failed in tool preparation and
+the isolated retry passed. The scanner covers the documented literal forms
+and does not execute arbitrary build scripts.
+
 ### External executable upgrade and rollback on a populated disk
 
 [desktop-signal-update](wiki/tools/boot/harness.md#upgrade-and-roll-back-signal)

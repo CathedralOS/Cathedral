@@ -1,0 +1,202 @@
+// Literal local paths form both the source-layout graph and component inputs.
+// Fail the entire scan if any path cannot be represented faithfully.
+public const MAX_OMEGA_DEPS: u64 = 128;
+public const MAX_MANIFEST_BYTES: u64 = 262144;
+
+public data DepSpan [copy] {
+    start: u64;
+    len: u64;
+}
+
+public data OmegaDepList {
+    items: [DepSpan; 128];
+    count: u64;
+}
+
+machine identifier_byte(
+    value: u8
+) -> bool8
+    reaches none
+{
+    (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || (value >= 48 && value <= 57) || value == 95
+}
+
+machine token(
+    text: @[u8],
+    offset: u64,
+    word: @[u8]
+) -> bool8
+    requires offset <= text.length
+    reaches none
+{
+    word.length <= text.length - offset && (offset == 0 || !identifier_byte(text[offset - 1])) && equal(text, offset, word, 0)
+
+    machine equal(
+        text: @[u8],
+        offset: u64,
+        word: @[u8],
+        index: u64
+    ) -> bool8
+        requires offset <= text.length && word.length <= text.length - offset && index <= word.length
+        terminates by word.length - index
+    {
+        let same: bool8 = match index < word.length {
+            true ->
+                match text[offset + index] == word[index] {
+                    true -> equal(text, offset, word, index + 1),
+                    false -> false
+                },
+            false -> true
+        };
+        same
+    }
+}
+
+// Return the next token, or a position beyond EOF on an unfinished comment.
+machine trivia(
+    text: @[u8],
+    pos: u64,
+    depth: u64,
+    line: bool8
+) -> u64
+    requires pos <= text.length && text.length <= MAX_MANIFEST_BYTES && depth <= pos
+    reaches none
+    terminates by text.length - pos
+{
+    let next: u64 = match {
+        pos == text.length && depth > 0 -> text.length + 1,
+        pos == text.length -> pos,
+        line -> trivia(text, pos + 1, depth, text[pos] != 10),
+        pos + 1 < text.length && text[pos] == 47 && text[pos + 1] == 42 -> trivia(text, pos + 2, depth + 1, false),
+        depth > 0 && pos + 1 < text.length && text[pos] == 42 && text[pos + 1] == 47 -> trivia(text, pos + 2, depth - 1, false),
+        depth > 0 || text[pos] == 32 || text[pos] == 9 || text[pos] == 10 || text[pos] == 13 -> trivia(text, pos + 1, depth, false),
+        pos + 1 < text.length && text[pos] == 47 && text[pos + 1] == 47 -> trivia(text, pos + 2, 0, true),
+        _ -> pos
+    };
+    next
+}
+
+// Escapes are legal in unrelated strings. A path slice must already
+// contain the bytes used by the filesystem, so require plain paths.
+machine closing_quote(
+    text: @[u8],
+    pos: u64,
+    path: bool8
+) -> u64
+    requires pos <= text.length && text.length <= MAX_MANIFEST_BYTES
+    reaches none
+    terminates by text.length - pos
+{
+    let end: u64 = match {
+        pos == text.length -> text.length,
+        text[pos] == 34 -> pos,
+        text[pos] == 92 && !path && pos + 1 < text.length -> closing_quote(text, pos + 2, path),
+        text[pos] == 92 || (path && text[pos] < 32) -> text.length,
+        _ -> closing_quote(text, pos + 1, path)
+    };
+    end
+}
+
+public machine extract_omega_deps(
+    text: @[u8],
+    out: @mutable OmegaDepList
+) -> bool8
+    reaches none
+    terminates?
+{
+    out.count = 0;
+    text.length <= MAX_MANIFEST_BYTES && scan(text, 0, out)
+
+    machine scan(
+        text: @[u8],
+        cursor: u64,
+        out: @mutable OmegaDepList
+    ) -> bool8
+        requires cursor <= text.length && text.length <= MAX_MANIFEST_BYTES
+        terminates?
+    {
+        let pos: u64 = trivia(text, cursor, 0, false);
+        let valid: bool8 = match {
+            pos >= text.length -> pos == text.length,
+            text[pos] == 34 -> {
+                let end: u64 = closing_quote(text, pos + 1, false);
+                match end < text.length {
+                    true -> scan(text, end + 1, out),
+                    false -> false
+                }
+            },
+            text[pos] == 35 && pos + 1 < text.length && text[pos + 1] == 34 -> false,
+            text.length - pos >= 8 && token(text, pos, "location") -> candidate(text, pos + 8, 58, out),
+            text.length - pos >= 4 && token(text, pos, "path") -> candidate(text, pos + 4, 40, out),
+            _ -> scan(text, pos + 1, out)
+        };
+        valid
+    }
+
+    machine candidate(
+        text: @[u8],
+        after_word: u64,
+        delimiter: u8,
+        out: @mutable OmegaDepList
+    ) -> bool8
+        requires after_word <= text.length && text.length <= MAX_MANIFEST_BYTES
+        terminates?
+    {
+        let separator: u64 = trivia(text, after_word, 0, false);
+        let valid: bool8 = match {
+            separator >= text.length -> separator == text.length,
+            text[separator] != delimiter -> scan(text, separator, out),
+            _ -> {
+                let quote: u64 = trivia(text, separator + 1, 0, false);
+                match quote < text.length && text[quote] == 34 {
+                    true -> collect(text, quote + 1, out),
+                    false -> false
+                }
+            }
+        };
+        valid
+    }
+
+    machine collect(
+        text: @[u8],
+        start: u64,
+        out: @mutable OmegaDepList
+    ) -> bool8
+        requires start <= text.length && text.length <= MAX_MANIFEST_BYTES
+        terminates?
+    {
+        let end: u64 = closing_quote(text, start, true);
+        let index: u64 = out.count;
+        let valid: bool8 = match start < end && end < text.length && index < MAX_OMEGA_DEPS {
+            true -> {
+                out.items[index] = DepSpan { start: start, len: end - start };
+                out.count = index + 1;
+                scan(text, end + 1, out)
+            },
+            false -> false
+        };
+        valid
+    }
+}
+
+public machine self_test(
+) -> bool8
+    reaches none
+    terminates?
+{
+    mutable found: OmegaDepList;
+    let sample: @[u8] = "// location: \"bad\"\n/* /* path(\"bad\") */ location: ignored */ \"location: \\\"skip\\\"\" allocation: other mypath(\"ignored\") location /*comment*/ : // comment\n \"../lib\" path ( \"test\" )";
+    let ok: bool8 = extract_omega_deps(sample, @mutable found) && found.count == 2 && found.items[0].len == 6 && found.items[0].start <= sample.length
+        && token(sample, found.items[0].start, "../lib") && found.items[1].len == 4 && found.items[1].start <= sample.length && token(
+        sample,
+        found.items[1].start,
+        "test"
+    );
+    ok && !extract_omega_deps("location: computed", @mutable found) && !extract_omega_deps("path(\"../unclosed", @mutable found) && !extract_omega_deps(
+        "location: \"bad\\npath\"",
+        @mutable found
+    ) && !extract_omega_deps("location: \"\"", @mutable found) && !extract_omega_deps("/* missing end", @mutable found) && !extract_omega_deps(
+        "location: \"ok\" location: missing",
+        @mutable found
+    )
+}
