@@ -6,6 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Storage checks at the actual copy and write boundaries
+
+Removed four unreachable branches from the guest build. The disk reader
+keeps the corruption check against the remaining logical value and its
+destination capacity precondition. Batch creation checks the decoded
+payload extent before writing. Simplified log chunking and named the
+offsets in the existing block transform without changing its algorithm.
+The probe build passed with only the intentional optimizer notice. QEMU
+objects-test verified revisions 1 and 2, and objects-retention-test verified
+the pin at revision 9, collection at revision 25 and recovery on a third
+boot. All five checks covered both roots, exact live records and guards.
+
 ### Commit Notes selection only with a verified read
 
 [Notes](wiki/architecture/distribution/apps/notes.md) stages enumeration,

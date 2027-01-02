@@ -1681,7 +1681,9 @@ machine apply_one_mutation(
                     vol,
                     root,
                     obj_handle,
-                    m,
+                    m.target,
+                    m.payload_offset + 64,
+                    m.payload_len - 64,
                     charged,
                     manifest_buf,
                     manifest_scratch,
@@ -1699,7 +1701,9 @@ machine apply_one_mutation(
         vol: @mutable |volume|::DiskVolume,
         root: u8,
         obj_handle: u64,
-        m: @|batch_wire|::BatchMutation,
+        parent: u64,
+        body_offset: u64,
+        body_length: u64,
         charged: @mutable |db_ops|::Charged,
         manifest_buf: @mutable [u8; 16689],
         manifest_scratch: @mutable [u8; 16689],
@@ -1707,80 +1711,39 @@ machine apply_one_mutation(
         chunk_scratch: @mutable [u8; 4032],
         res_out: @mutable |db_rec|::BatchResultEntry
     ) -> |db_ops|::UnitOutcome
-        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len >= 64u64 && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
         reaches none
         blocks?
         terminates?
     {
-        let dec: |metadata|::MetadataOutcome = |metadata|::decode(@rbuf[0..64]);
-        transition dec {
+        let decoded: |metadata|::MetadataOutcome = |metadata|::decode(@rbuf[0..64]);
+        let result: |db_ops|::UnitOutcome = match decoded {
             |metadata|::MetadataOutcome::Invalid -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
             |metadata|::MetadataOutcome::Valid { value } ->
-                blocks? check_named_body(
-                    engine,
-                    gate,
-                    clock,
-                    vol,
-                    root,
-                    obj_handle,
-                    m,
-                    value,
-                    charged,
-                    manifest_buf,
-                    manifest_scratch,
-                    rbuf,
-                    chunk_scratch,
-                    res_out
-                )
-        }
-    }
-
-    machine check_named_body(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        obj_handle: u64,
-        m: @|batch_wire|::BatchMutation,
-        meta: |metadata|::Metadata,
-        charged: @mutable |db_ops|::Charged,
-        manifest_buf: @mutable [u8; 16689],
-        manifest_scratch: @mutable [u8; 16689],
-        rbuf: @mutable [u8; 4096],
-        chunk_scratch: @mutable [u8; 4032],
-        res_out: @mutable |db_rec|::BatchResultEntry
-    ) -> |db_ops|::UnitOutcome
-        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len >= 64u64 && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
-        reaches none
-        blocks?
-        terminates?
-    {
-        let boff: u64 = m.payload_offset + 64u64;
-        let blen: u64 = m.payload_len - 64u64;
-        transition boff <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - boff {
-            true ->
-                blocks? alloc_and_write_created(
-                    engine,
-                    gate,
-                    clock,
-                    vol,
-                    root,
-                    obj_handle,
-                    m.target,
-                    boff,
-                    blen,
-                    true,
-                    meta,
-                    charged,
-                    manifest_buf,
-                    manifest_scratch,
-                    rbuf,
-                    chunk_scratch,
-                    res_out
-                ),
-            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
-        }
+                match body_offset <= |wire|::MAX_BYTES && body_length <= |wire|::MAX_BYTES - body_offset {
+                    false -> |db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid },
+                    true ->
+                        blocks? alloc_and_write_created(
+                            engine,
+                            gate,
+                            clock,
+                            vol,
+                            root,
+                            obj_handle,
+                            parent,
+                            body_offset,
+                            body_length,
+                            true,
+                            value,
+                            charged,
+                            manifest_buf,
+                            manifest_scratch,
+                            rbuf,
+                            chunk_scratch,
+                            res_out
+                        )
+                }
+        };
+        result
     }
 
     machine alloc_and_write_created(
