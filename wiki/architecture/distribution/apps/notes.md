@@ -29,6 +29,13 @@ belongs to the current draft. Undo restores the caret and text. F1 still
 compares against the latest confirmed save. A successful reload or tab
 change clears history. Closing Notes also discards it.
 
+Press **F8** then **Q** to close. A clean draft closes immediately.
+For unsaved changes or an unresolved error, the dialog starts on Cancel.
+Use **Up** and **Down** to move the white underline and edge marker, then
+press **Enter** to confirm. Temporary drafts skip Save. If the keyboard
+loses focus or another input group presses Enter, the dialog defaults
+to Cancel. A pointer click still selects its own row.
+
 Run the draft and caret tests with `omega build --compare-tests --build-dir build/checks/history source/distribution/applications/notes/app/build.omg`.
 The [Signal clipboard run](../../../tools/boot/harness.md#copy-from-signal-to-notes)
 verifies the shortcuts and saved text across two boots.
@@ -46,7 +53,9 @@ uncertainty and optional service refusal. Then follow:
   receive input, dispatch editor work, render and answer owner control.
   Initial storage binding waits for valid placement, allowing the owner to finish
   assigning the realm; the first placed input is retained across that load.
-  [input.omg](../../../../source/distribution/applications/notes/app/session/input.omg) handles pointer edges and close choices;
+  [input.omg](../../../../source/distribution/applications/notes/app/session/input.omg) handles pointer edges.
+  [confirmation.omg](../../../../source/distribution/applications/notes/app/session/confirmation.omg)
+  shares the close dialog between pointer and keyboard input.
   [keys.omg](../../../../source/distribution/applications/notes/app/session/keys.omg) dispatches editor commands;
   [cursors.omg](../../../../source/distribution/applications/notes/app/session/cursors.omg) scopes preferences to the keyboard group.
 - [document/document.omg](../../../../source/distribution/applications/notes/app/document/document.omg): insertion, deletion,

@@ -1,0 +1,129 @@
+use operations.omg;
+use state.omg as local_state;
+use session/session.omg;
+use storage/storage.omg;
+use document/document.omg;
+use {text_input}/main.omg as text_input;
+
+// Rows follow the existing four-row close dialog. The title is never
+// actionable. A missing or invalidated keyboard choice means Cancel.
+const SAVE: u64 = 1;
+const DISCARD: u64 = 2;
+const CANCEL: u64 = 3;
+
+public machine reset(
+    editor: @mutable |local_state|::State
+) {
+    editor.dirty = editor.dirty || editor.choice_row != 0;
+    editor.choice_row = 0;
+    editor.choice_channel = 0;
+    editor.choice_group = 0;
+}
+
+public machine request(
+    editor: @mutable |local_state|::State,
+    channel: u64,
+    group: u64
+) -> |operations|::Command {
+    |text_input|::clear(@mutable editor.text_input);
+    reset(editor);
+    let clean: bool8 = editor.error == 0 && !|document|::changed(editor);
+    transition clean {
+        true -> (|operations|::Command::Exit),
+        false -> ask(editor, channel, group)
+    }
+
+    machine ask(
+        editor: @mutable |local_state|::State,
+        channel: u64,
+        group: u64
+    ) -> |operations|::Command {
+        editor.closing = true;
+        editor.dirty = true;
+        transition channel != 0 && group != 0 {
+            true -> select_row(editor, channel, group, CANCEL),
+            false -> |session|::after_input(editor)
+        }
+    }
+}
+
+public machine click(
+    editor: @mutable |local_state|::State,
+    x: u64,
+    y: u64
+) -> |operations|::Command {
+    transition editor.closing && x >= 10 && x < 190 && y >= 36 && y < 84 {
+        true -> activate(editor, (y - 20) / 16),
+        false -> |session|::after_input(editor)
+    }
+}
+
+// Only press edges reach here. Changing input stream loses any armed
+// destructive choice, even if the new stream sends Enter immediately.
+public machine press(
+    editor: @mutable |local_state|::State,
+    channel: u64,
+    group: u64,
+    code: u64
+) -> |operations|::Command {
+    let current: u64 = match channel == editor.choice_channel && group == editor.choice_group && editor.choice_row != 0 {
+        true -> editor.choice_row,
+        false -> CANCEL
+    };
+    let first: u64 = match editor.temporary {
+        true -> DISCARD,
+        false -> SAVE
+    };
+    transition {
+        channel == 0 || group == 0 -> |session|::after_input(editor),
+        code == 5 -> activate(editor, current),
+        code == 1 && current > first -> select_row(editor, channel, group, current - 1),
+        code == 2 && current < CANCEL -> select_row(editor, channel, group, current + 1),
+        _ -> select_row(editor, channel, group, current)
+    }
+}
+
+machine select_row(
+    editor: @mutable |local_state|::State,
+    channel: u64,
+    group: u64,
+    row: u64
+) -> |operations|::Command {
+    editor.dirty = editor.dirty || editor.choice_row != row;
+    editor.choice_row = row;
+    editor.choice_channel = channel;
+    editor.choice_group = group;
+    |session|::after_input(editor)
+}
+
+machine activate(
+    editor: @mutable |local_state|::State,
+    row: u64
+) -> |operations|::Command {
+    reset(editor);
+    transition {
+        row == SAVE && !editor.temporary -> commit(editor),
+        row == DISCARD -> (|operations|::Command::Exit),
+        row == CANCEL -> dismiss(editor),
+        _ -> |session|::after_input(editor)
+    }
+
+    machine commit(
+        editor: @mutable |local_state|::State
+    ) -> |operations|::Command {
+        editor.close_after = true;
+        editor.loading = |local_state|::LoadMode::Reconcile;
+        transition editor.error == 0 {
+            true -> |storage|::save(editor),
+            false -> |storage|::load(editor)
+        }
+    }
+
+    machine dismiss(
+        editor: @mutable |local_state|::State
+    ) -> |operations|::Command {
+        editor.closing = false;
+        editor.dirty = true;
+        |session|::after_input(editor)
+    }
+}

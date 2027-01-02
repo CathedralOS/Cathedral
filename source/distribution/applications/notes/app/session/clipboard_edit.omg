@@ -1,4 +1,5 @@
 use document/history.omg;
+use session/confirmation.omg;
 // A prefix is local editing state. Only the owner can authorize a transfer.
 use {text_input}/main.omg as text_input;
 use {protocol}/main.omg as protocol;
@@ -10,6 +11,7 @@ use document/document.omg;
 
 const UNDO_KEY: u64 = 40;
 const REDO_KEY: u64 = 39;
+const CLOSE_KEY: u64 = 31; // Q
 const PREFIX: u64 = 14;
 const COPY_KEY: u64 = 17;
 const PASTE_KEY: u64 = 36;
@@ -18,6 +20,8 @@ public machine cancel(
     editor: @mutable |local_state|::State
 ) {
     editor.prefix_channel = 0;
+    editor.prefix_group = 0;
+    |confirmation|::reset(editor);
     editor.shortcut_channel = 0;
     editor.shortcut_key = 0;
 }
@@ -28,7 +32,8 @@ public machine key(
     code: u64,
     action: u64
 ) -> |operations|::Command {
-    let armed: bool8 = editor.prefix_channel == channel && channel != 0;
+    let group: u64 = editor.cursor_group;
+    let armed: bool8 = editor.prefix_channel == channel && channel != 0 && editor.prefix_group == editor.cursor_group && editor.cursor_group != 0;
     let suppressed: bool8 = editor.shortcut_channel == channel && editor.shortcut_key == code;
     let result: |operations|::Command = match {
         action != |protocol|::PRESS && suppressed -> {
@@ -41,16 +46,19 @@ public machine key(
             |session|::after_input(editor)
         },
         action != |protocol|::PRESS -> |keys|::keys(editor, channel, code, action),
-        code == PREFIX && !editor.closing -> {
+        editor.closing -> |confirmation|::press(editor, channel, group, code),
+        code == PREFIX -> {
             |text_input|::clear(@mutable editor.text_input);
             editor.prefix_channel = channel;
+            editor.prefix_group = editor.cursor_group;
             |session|::after_input(editor)
         },
-        armed && (code == COPY_KEY || code == PASTE_KEY || code == UNDO_KEY || code == REDO_KEY) && !editor.closing && editor.loaded -> {
+        armed && (code == COPY_KEY || code == PASTE_KEY || code == UNDO_KEY || code == REDO_KEY || code == CLOSE_KEY) && editor.loaded -> {
             editor.prefix_channel = 0;
             editor.shortcut_channel = channel;
             editor.shortcut_key = code;
             match {
+                code == CLOSE_KEY -> |confirmation|::request(editor, channel, group),
                 code == COPY_KEY -> {
                     editor.phase = |local_state|::Phase::TextTransferred;
                     |operations|::Command::CopyText { epoch: editor.epoch }

@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Close Notes from the keyboard
+
+- F8 then Q requests close. Up, Down and Enter operate the shared pointer dialog. Mark the selection by shape and color. Default to Cancel, skip unavailable saves and invalidate selections on focus loss or a different input stream.
+- The hosted Notes checks on Rust-built Omega bfa4d2df cover cancellation, repeats, a change of focus group, save and temporary discard. Split long synthetic input streams at the editor's existing eight-input rendering boundary. On e2847167 the x64 replay cancelled by keyboard with identical draft pixels, drained 96 presses, closed by pointer, saved and reopened. Chooser and Omega UI replays also passed.
+
 ### Drive a QEMU xHCI keyboard through a private test controller
 
 - Added an event cursor and a console-only qtest adapter to the USB keyboard check. The test owns an isolated, halted-CPU VM. Publish the segment table after enabling DMA, validate a single high-speed boot keyboard, set boot protocol, submit individual interrupt transfers and verify halt and bus master disable. Kernel admission and desktop seat routing are separate work.

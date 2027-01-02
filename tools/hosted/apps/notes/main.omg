@@ -19,8 +19,9 @@ machine entry()
     crashes? Trap
     terminates?
 {
-    match run(true) && run(false) && toolbar() && pending_write() && failed_switch() && shortcuts() && scroll() && empty_cells() {
-        true -> |console|::Console::write_line("PASS: Notes save, uncertain create, failed switch and nested Matrix loss surveys"),
+    match run(true) && run(false) && toolbar() && pending_write() && failed_switch() && shortcuts() && scroll() && empty_cells() && confirm_close()
+            && cancelled_choice() && save_choice() && temporary_close() {
+        true -> |console|::Console::write_line("PASS: Notes save, uncertain create, failed switch, keyboard close and nested Matrix loss surveys"),
         false -> {
             crash Trap;
         }
@@ -177,6 +178,54 @@ machine shortcuts(
         && editor.cursor == 0;
     undone && key(@mutable editor, 14) in |op|::Command::Poll && key(@mutable editor, 39) in |op|::Command::Poll && editor.length == 2 && editor.cursor == 2
         && editor.draft[0] == 111 && editor.draft[1] == 110
+}
+
+machine prompt(
+    editor: @mutable |local_state|::State
+) -> bool8 {
+    key(editor, 14) in |op|::Command::Poll && key(editor, 31) in |op|::Command::Poll && editor.closing && editor.choice_row == 3
+}
+
+// Never carry a destructive selection through another seat's
+// Enter or a cancelled keyboard stream.
+machine confirm_close(
+) -> bool8 {
+    mutable editor: |local_state|::State;
+    let opened: bool8 = draft_prompt(@mutable editor) && |pixels|::text_pixel(@editor, 48 * 180 + 178) == 0xffffff && key(@mutable editor, 1) in |op|::Command::Poll
+        && editor.choice_row == 2 && |pixels|::text_pixel(@editor, 32 * 180 + 178) == 0xffffff;
+    opened && poll(@mutable editor, |op|::Input::Key { channel: 1, group: 1, code: 5, action: 2 }) in |op|::Command::Poll && editor.closing && poll(
+        @mutable editor,
+        |op|::Input::Key { channel: 1, group: 2, code: 5, action: 1 }
+    ) in |op|::Command::Poll && !editor.closing && editor.length == 1
+}
+
+machine draft_prompt(
+    editor: @mutable |local_state|::State
+) -> bool8 {
+    load_empty(editor) && key(editor, 15) in |op|::Command::Poll && prompt(editor)
+}
+
+machine cancelled_choice(
+) -> bool8 {
+    mutable editor: |local_state|::State;
+    draft_prompt(@mutable editor) && key(@mutable editor, 1) in |op|::Command::Poll && poll(@mutable editor, |op|::Input::KeysCancelled { channel: 1 }) in |op|::Command::Poll
+        && editor.choice_row == 0 && key(@mutable editor, 5) in |op|::Command::Poll && !editor.closing && editor.length == 1
+}
+
+machine save_choice(
+) -> bool8 {
+    mutable editor: |local_state|::State;
+    draft_prompt(@mutable editor) && key(@mutable editor, 1) in |op|::Command::Poll && key(@mutable editor, 1) in |op|::Command::Poll && editor.choice_row == 1
+        && key(@mutable editor, 5) in |op|::Command::Publish && editor.close_after
+}
+
+machine temporary_close(
+) -> bool8 {
+    mutable editor: |local_state|::State;
+    let typed: bool8 = load_empty(@mutable editor) && key(@mutable editor, 15) in |op|::Command::Poll;
+    editor.temporary = true;
+    typed && prompt(@mutable editor) && key(@mutable editor, 1) in |op|::Command::Poll && key(@mutable editor, 1) in |op|::Command::Poll && editor.choice_row == 2
+        && key(@mutable editor, 5) in |op|::Command::Exit && !editor.close_after
 }
 
 machine empty_cells(
