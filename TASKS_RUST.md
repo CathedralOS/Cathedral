@@ -6,6 +6,22 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Independent workspace builds
+
+[Build Signal](wiki/tools/packaging/programs.md#build-in-a-separate-workspace)
+with `--build-app`. A separate Linux workspace containing a space in
+its name used the pinned runtime, reference contracts, Colors logic
+and transport, with its own entry point and display logic. It produced
+a 148,624-byte CXE accepted by the native stager. A warm rebuild matched
+byte for byte. Changing the title changed the image and restoring it
+reproduced the original bytes. A separate Colors build at a different
+root produced different native code from the stock checkout. Reproducibility
+across paths still needs investigation.
+
+Harness self-test, local `--build-cxe` and the malformed package path
+controls passed. Installed Signal, state across cold boots, upgrades
+and removal still need guest verification.
+
 ### QEMU verification on Omega main e2847167
 
 Linux x86-64 used the [Rust build and matching library](wiki/tools/boot/harness.md#omega-toolchain)

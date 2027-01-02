@@ -1,0 +1,67 @@
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection;
+use {runtime}/services/main.omg as services;
+use {runtime}/server/main.omg as server;
+use {transport}/main.omg as transport;
+use {transport}/startup.omg;
+use {transport}/operations.omg as effects;
+use {driver}/application.omg as toggle;
+use {toggle}/operations.omg as operation;
+use signal.omg;
+
+// Each instance owns one service context. Shut it down on partial startup too.
+public machine omega_app_step(
+    first: u64,
+    second: u64,
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable context: |transport|::Context;
+    let status: u64 = blocks? |startup|::open(gate, @mutable context);
+    match status == 0 {
+        true -> {
+            mutable process: |toggle|::Process;
+            |toggle|::start(@mutable process);
+            blocks? run(gate, @mutable context, @mutable process);
+        },
+        false -> {}
+    };
+    _ = blocks? |connection|::close(gate, @mutable context.storage.peer);
+    blocks? |services|::close(gate, @mutable context.services);
+    blocks? |server|::close(gate, @mutable context.owner);
+    status
+}
+
+machine run(
+    gate: @|kernel|::Gate,
+    context: @mutable |transport|::Context,
+    process: @mutable |toggle|::Process
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let running: bool8 = |toggle|::running(process);
+    transition running {
+        true -> blocks? step(gate, context, process),
+        false -> {}
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        context: @mutable |transport|::Context,
+        process: @mutable |toggle|::Process
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let command: |operation|::Command = |signal|::display(process.pending, process.state.alternate != 0, process.state.error != 0);
+        let completion: |operation|::Completion = blocks? |effects|::execute(gate, context, @process.state, command);
+        |toggle|::complete(process, @completion);
+        blocks? run(gate, context, process);
+    }
+}

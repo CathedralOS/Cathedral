@@ -32,6 +32,44 @@ To preview the same app in the Windows inspector or
 [QEMU](../boot/harness.md#try-an-independently-built-app),
 copy it to `build/preview.cxe`. Keep a separate copy of any existing preview.
 
+### Build in a separate workspace
+
+`--build-app` keeps the host tools in the Cathedral checkout and reads
+the app, runtime, ABI sources and local dependencies from a separate
+workspace. Pass both roots as absolute paths. The package argument is
+relative to the workspace's `source/` directory. The existing packager
+checks local dependency paths against that root. Build only projects you
+trust on the host. Guest service imports are checked separately at launch.
+
+[Signal](../../../tools/packaging/examples/signal/main.omg) is a small
+persistent switch. It reuses the Colors state machine and transport as
+source dependencies. Its own [view](../../../tools/packaging/examples/signal/signal.omg)
+moves a marker between the left and right sides and uses amber for a
+storage error. Press Enter to change the saved position. It needs the
+interaction and storage contracts and requests no child slots.
+
+From a clean Cathedral checkout with the [toolchain](../boot/harness.md#omega-toolchain)
+and harness above, create a new project. The archive supplies a snapshot
+of the dependencies at the checked-out revision. The project needs no
+kernel source, boot profile, stock native entry point or existing disk.
+
+```sh
+project="$(mktemp -d "$PWD/../signal.XXXXXX")"
+git archive HEAD source/platform/contracts/reference source/platform/libraries/user-runtime \
+  source/distribution/applications/colors/app source/distribution/applications/colors/process \
+  | tar -xC "$project"
+cp -R tools/packaging/examples/signal "$project/source/signal"
+build/host/harness/cathedral_harness --build-app "$PWD" "$OMEGA_BIN" linux_x86_64 \
+  "$project" signal "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+```
+
+Edit `$project/source/signal` and repeat the last command. Keep
+`build/omega-cxe/signal/program.cxe` and its `receipt.cxe.json` together
+in that project. The builder also caches the component there. A failed
+command can leave the previous good image in place. Check the exit code
+before publishing. Use the [QEMU preview](../boot/harness.md#try-an-independently-built-app)
+to run the resulting executable.
+
 ### App title and icon
 
 For a labelled launcher tile, put an optional `presentation.json` beside
