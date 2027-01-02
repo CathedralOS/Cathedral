@@ -6,6 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Notes undo and redo with a real clipboard round trip
+
+[Notes](wiki/architecture/distribution/apps/notes.md) keeps 16 edits and
+their caret positions per open draft. F8 Z undoes and F8 Y redoes a whole
+paste or one key edit. Confirmations, revisions and errors stay independent.
+After the first QEMU run exposed a bare pattern binding that consumed all
+shortcuts as Copy, explicit key comparisons and a hosted shortcut regression
+fixed the dispatch. Both history comparisons and hosted Notes passed in Psi
+and native. desktop-signal-clipboard passed on retry. QEMU verified empty,
+pasted, undone, redone and saved states and reopened the external app's
+text in Notes after a cold boot. Both disk guard checks passed.
+
 ### Storage checks at the actual copy and write boundaries
 
 Removed four unreachable branches from the guest build. The disk reader

@@ -1,3 +1,4 @@
+use document/history.omg;
 // The bounded editor and NTS1 schema belong to Notes, not the storage service.
 use {omega}/language/core/math/nat.omg;
 use state.omg as local_state;
@@ -85,6 +86,18 @@ public machine accepted(
 }
 
 public machine edit(
+    s: @mutable |local_state|::State,
+    key: u64,
+    scalar: u64
+) {
+    // Every accepted character or deletion changes the length. Caret
+    // movement and refused edits leave the redo branch available.
+    let previous: |local_state|::Draft = |history|::snapshot(s);
+    apply(s, key, scalar);
+    |history|::remember(s, previous);
+}
+
+machine apply(
     s: @mutable |local_state|::State,
     key: u64,
     scalar: u64
@@ -274,5 +287,55 @@ public machine edit(
     }
 
     machine done() {
+    }
+}
+
+public machine paste(
+    editor: @mutable |local_state|::State,
+    bytes: @[u8; 40],
+    length: u64
+) {
+    match editor.cursor <= editor.length && editor.length <= 240 && length <= 240 - editor.length && length > 0 && length <= 40 && valid_text(bytes, length, 0) {
+        true -> {
+            let previous: |local_state|::Draft = |history|::snapshot(editor);
+            insert_text(editor, bytes, length, 0);
+            |history|::remember(editor, previous);
+        },
+        false -> {}
+    };
+}
+
+machine valid_text(
+    bytes: @[u8; 40],
+    length: u64,
+    index: u64
+) -> bool8
+    terminates by index -> |nat|::Nat::IncreasingTo(40u64)
+{
+    let valid: bool8 = index < 40 && accepted(bytes[index] as u64);
+    transition {
+        index >= length -> (true),
+        index < 40 && valid -> valid_text(bytes, length, index + 1),
+        _ -> (false)
+    }
+}
+
+machine insert_text(
+    editor: @mutable |local_state|::State,
+    bytes: @[u8; 40],
+    length: u64,
+    index: u64
+)
+    terminates by index -> |nat|::Nat::IncreasingTo(40u64)
+{
+    match index < length && index < 40 {
+        true -> {
+            apply(editor, 0, bytes[index] as u64);
+        },
+        false -> {}
+    };
+    transition index < length && index < 40 {
+        true -> insert_text(editor, bytes, length, index + 1),
+        false -> {}
     }
 }

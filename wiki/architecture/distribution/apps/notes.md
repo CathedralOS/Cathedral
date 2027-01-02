@@ -21,6 +21,18 @@ the draft unchanged. Review the result and use **F1** to save. See the
 [editor commands](../../../../source/distribution/applications/notes/app/session/clipboard_edit.omg)
 and [Interaction adapter](../../../../source/distribution/applications/notes/process/services/clipboard_wire.omg).
 
+Press **F8** then **Z** to undo or **F8** then **Y** to redo. Each typed
+character, backspace or complete paste takes one of 16 steps. An edit
+after undo replaces the redo branch. Moving the caret or rejecting a
+paste leaves it intact. The [history](../../../../source/distribution/applications/notes/app/document/history.omg)
+belongs to the current draft. Undo restores the caret and text. F1 still
+compares against the latest confirmed save. A successful reload or tab
+change clears history. Closing Notes also discards it.
+
+Run the draft and caret tests with `omega build --compare-tests --build-dir build/checks/history source/distribution/applications/notes/app/build.omg`.
+The [Signal clipboard run](../../../tools/boot/harness.md#copy-from-signal-to-notes)
+verifies the shortcuts and saved text across two boots.
+
 Click a line to place the caret. The top row exposes the existing F1 Save,
 F3 Copy and F4 Next commands. Save before copying or switching documents.
 The cyan underline marks the current saved document. If storage was

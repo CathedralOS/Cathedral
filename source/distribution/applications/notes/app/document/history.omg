@@ -1,0 +1,74 @@
+// Each step swaps just the draft and caret with one slot. The confirmed
+// bytes, storage revision and any outstanding failure stay with the tab.
+use state.omg as local_state;
+
+public machine snapshot(
+    editor: @|local_state|::State
+) -> |local_state|::Draft {
+    |local_state|::Draft {
+        bytes: editor.draft,
+        length: editor.length,
+        cursor: editor.cursor
+    }
+}
+
+public machine remember(
+    editor: @mutable |local_state|::State,
+    previous: |local_state|::Draft
+) {
+    let slot: u64 = editor.history.next;
+    match slot < 16 && previous.length != editor.length {
+        true -> {
+            editor.history.entries[slot] = previous;
+            editor.history.next = (slot + 1) % 16;
+            editor.history.redo_count = 0;
+            match editor.history.undo_count < 16 {
+                true -> {
+                    editor.history.undo_count = editor.history.undo_count + 1;
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+}
+
+public machine step(
+    editor: @mutable |local_state|::State,
+    redo: bool8
+) {
+    let next: u64 = editor.history.next;
+    match {
+        next >= 16 -> {},
+        redo && editor.history.redo_count > 0 && editor.history.undo_count < 16 -> {
+            exchange(editor, next);
+            editor.history.next = (next + 1) % 16;
+            editor.history.redo_count = editor.history.redo_count - 1;
+            editor.history.undo_count = editor.history.undo_count + 1;
+        },
+        !redo && editor.history.undo_count > 0 && editor.history.redo_count < 16 -> {
+            let slot: u64 = (next + 15) % 16;
+            exchange(editor, slot);
+            editor.history.next = slot;
+            editor.history.undo_count = editor.history.undo_count - 1;
+            editor.history.redo_count = editor.history.redo_count + 1;
+        },
+        _ -> {}
+    };
+}
+
+machine exchange(
+    editor: @mutable |local_state|::State,
+    slot: u64
+)
+    requires slot < 16
+{
+    let current: |local_state|::Draft = snapshot(editor);
+    let restored: |local_state|::Draft = editor.history.entries[slot];
+    editor.history.entries[slot] = current;
+    editor.draft = restored.bytes;
+    editor.cursor = restored.cursor;
+    editor.length = restored.length;
+    editor.moving_vertically = false;
+    editor.dirty = true;
+}

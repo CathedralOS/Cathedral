@@ -1,5 +1,5 @@
+use document/history.omg;
 // A prefix is local editing state. Only the owner can authorize a transfer.
-use {omega}/language/core/math/nat.omg;
 use {text_input}/main.omg as text_input;
 use {protocol}/main.omg as protocol;
 use operations.omg;
@@ -8,6 +8,8 @@ use session/keys.omg;
 use session/session.omg;
 use document/document.omg;
 
+const UNDO_KEY: u64 = 40;
+const REDO_KEY: u64 = 39;
 const PREFIX: u64 = 14;
 const COPY_KEY: u64 = 17;
 const PASTE_KEY: u64 = 36;
@@ -44,14 +46,23 @@ public machine key(
             editor.prefix_channel = channel;
             |session|::after_input(editor)
         },
-        armed && (code == COPY_KEY || code == PASTE_KEY) && !editor.closing && editor.loaded -> {
+        armed && (code == COPY_KEY || code == PASTE_KEY || code == UNDO_KEY || code == REDO_KEY) && !editor.closing && editor.loaded -> {
             editor.prefix_channel = 0;
             editor.shortcut_channel = channel;
             editor.shortcut_key = code;
-            editor.phase = |local_state|::Phase::TextTransferred;
-            match code == COPY_KEY {
-                true -> |operations|::Command::CopyText { epoch: editor.epoch },
-                false -> |operations|::Command::PasteText { epoch: editor.epoch }
+            match {
+                code == COPY_KEY -> {
+                    editor.phase = |local_state|::Phase::TextTransferred;
+                    |operations|::Command::CopyText { epoch: editor.epoch }
+                },
+                code == PASTE_KEY -> {
+                    editor.phase = |local_state|::Phase::TextTransferred;
+                    |operations|::Command::PasteText { epoch: editor.epoch }
+                },
+                _ -> {
+                    |history|::step(editor, code == REDO_KEY);
+                    |session|::after_input(editor)
+                }
             }
         },
         _ -> {
@@ -68,48 +79,12 @@ public machine finish(
 ) -> |operations|::Command {
     match reply {
         |operations|::Reply::Pasted { length, bytes } -> {
-            match !editor.closing && editor.loaded && editor.cursor <= editor.length && editor.length <= 240 && length <= 240 - editor.length
-                    && length <= 40 && accepted(@bytes, length, 0) {
-                true -> insert(editor, @bytes, length, 0),
+            match !editor.closing && editor.loaded {
+                true -> |document|::paste(editor, @bytes, length),
                 false -> {}
             };
         },
         _ -> {}
     };
     |session|::after_input(editor)
-}
-
-machine accepted(
-    bytes: @[u8; 40],
-    length: u64,
-    index: u64
-) -> bool8
-    terminates by index -> |nat|::Nat::IncreasingTo(40u64)
-{
-    let valid: bool8 = index < 40 && |document|::accepted(bytes[index] as u64);
-    transition {
-        index >= length -> (true),
-        index < 40 && valid -> accepted(bytes, length, index + 1),
-        _ -> (false)
-    }
-}
-
-machine insert(
-    editor: @mutable |local_state|::State,
-    bytes: @[u8; 40],
-    length: u64,
-    index: u64
-)
-    terminates by index -> |nat|::Nat::IncreasingTo(40u64)
-{
-    match index < length && index < 40 {
-        true -> {
-            |document|::edit(editor, 0, bytes[index] as u64);
-        },
-        false -> {}
-    };
-    transition index < length && index < 40 {
-        true -> insert(editor, bytes, length, index + 1),
-        false -> {}
-    }
 }

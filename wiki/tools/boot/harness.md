@@ -234,8 +234,9 @@ build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 \
 On boot one the test turns Signal on, copies the status with F8 then C
 and closes Signal. After its slot is reclaimed the test launches Notes,
 checks its empty document and pastes with F8 then V. The rendered text
-must say `on` with the dirty indicator before F1 and the saved indicator
-after F1. Boot two toggles Signal back off and requires Notes to reopen
+must say `on` with the dirty indicator. F8 then Z must restore the empty
+saved state in one step. F8 then Y must restore the unsaved `on` text.
+Only F1 saves the result. Boot two toggles Signal back off and requires Notes to reopen
 its own saved copy of `on`. Both boots check the disk guards.
 The [hosted policy tests](../../../tools/hosted/matrix/bridge/clipboard_checks.omg)
 cover denial, expiry, replay, identity changes and malformed messages.

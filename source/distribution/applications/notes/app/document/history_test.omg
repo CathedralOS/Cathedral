@@ -1,0 +1,101 @@
+use state.omg as local_state;
+use document/history.omg;
+use document/encoding.omg;
+use document/document.omg;
+use {protocol}/main.omg as protocol;
+
+public trait HistoryTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine require(
+    condition: bool8
+)
+    crashes? Trap
+{
+    transition condition {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine atomic_paste()
+    satisfies HistoryTests::run
+{
+    mutable editor: |local_state|::State;
+    mutable bytes: [u8; 40];
+    bytes[0] = 111;
+    bytes[1] = 110;
+    |document|::edit(@mutable editor, 0, 101);
+    |document|::confirm(@mutable editor);
+    |document|::edit(@mutable editor, |protocol|::LEFT, 0);
+    |document|::paste(@mutable editor, @bytes, 2);
+    require(editor.length == 3 && editor.cursor == 2 && editor.draft[2] == 101);
+    editor.revision = 27;
+    editor.error = |protocol|::IO_ERROR;
+    |history|::step(@mutable editor, false);
+    require(editor.cursor == 0 && editor.length == 1 && !|document|::changed(@editor));
+    require(editor.error == |protocol|::IO_ERROR && editor.revision == 27);
+    bytes[1] = 255;
+    |document|::paste(@mutable editor, @bytes, 2);
+    |document|::edit(@mutable editor, 52, 0);
+    |history|::step(@mutable editor, true);
+    require(editor.length == 3 && editor.cursor == 2 && editor.draft[0] == 111 && editor.draft[1] == 110 && |document|::changed(@editor));
+    |history|::step(@mutable editor, false);
+    |document|::edit(@mutable editor, 0, 97);
+    |history|::step(@mutable editor, true);
+    require(editor.length == 2 && editor.draft[0] == 97 && editor.draft[1] == 101);
+    |document|::edit(@mutable editor, 52, 0);
+    |history|::step(@mutable editor, false);
+    require(editor.length == 2 && editor.cursor == 1);
+}
+
+machine bounded_history()
+    satisfies HistoryTests::run
+{
+    mutable editor: |local_state|::State;
+    repeat(@mutable editor, 18, 0);
+    require(editor.length == 18 && editor.history.undo_count == 16);
+    repeat(@mutable editor, 18, 1);
+    require(editor.length == 2 && editor.history.redo_count == 16);
+    repeat(@mutable editor, 18, 2);
+    require(editor.length == 18 && editor.history.redo_count == 0);
+    editor.loading = |local_state|::LoadMode::Reconcile;
+    |encoding|::empty(@mutable editor);
+    |history|::step(@mutable editor, false);
+    require(editor.length == 17);
+    editor.loading = |local_state|::LoadMode::ReplaceDraft;
+    |encoding|::empty(@mutable editor);
+    |history|::step(@mutable editor, false);
+    |history|::step(@mutable editor, true);
+    require(editor.length == 0 && editor.cursor == 0 && editor.history.redo_count == 0 && editor.history.undo_count == 0);
+
+    machine repeat(
+        editor: @mutable |local_state|::State,
+        count: u64,
+        action: u64
+    )
+        terminates by count
+    {
+        match count > 0 {
+            true -> {
+                match action {
+                    0 -> |document|::edit(editor, 0, 97),
+                    _ -> |history|::step(editor, action == 2)
+                };
+            },
+            false -> {}
+        };
+        transition count > 0 {
+            true -> repeat(editor, count - 1, action),
+            false -> {}
+        }
+    }
+}
