@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Share the display row bound and remove unreachable fallbacks
+
+- Keep one framebuffer chunk-length helper and one source for the scanout limits. Existing clipping and nonempty span preconditions prove the four removed tests. The Omega display service compiled without the four unreachable-arm diagnostics.
+- The full QEMU desktop baseline on bfa4d2df verified 2,337 records and the x64 replay passed Notes, Chooser and Omega UI. After cleanup both QEMU Signal clipboard boots passed, including actual text pixels after cold reopen.
+
 ### Check B+tree routing before trusting index pages
 
 - Check strict leaf and branch key order even with a cached digest, use binary search for the first greater separator, and check each separator against both adjacent leaves during offline verification and repacking. A gap left by deletion remains valid.
