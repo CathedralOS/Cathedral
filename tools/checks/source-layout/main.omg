@@ -589,29 +589,55 @@ machine check_omega_manifest(
     terminates?
     reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
 {
-    let rr: FileReadRes = blocks? read_entire_file(manifest_full, @mutable file_buf[..]);
-    transition rr.ok && rr.len <= FILE_BUF_CAP {
-        true -> blocks? scan_deps(root, rel_dir, manifest_full, file_buf, rr.len),
-        _ -> fail_read(manifest_full)
-    }
+    mutable product: |bytes|::PathBuf;
+    let initial: CountRes = blocks? scan_manifest(root, rel_dir, manifest_full, file_buf, @mutable product);
+    let outcome: CountRes = match {
+        !initial.ok || product.len == 0 -> initial,
+        product.len <= |bytes|::MAX_PATH_BYTES -> {
+            mutable nested: |bytes|::PathBuf;
+            let final_stage: CountRes = blocks? scan_manifest(root, rel_dir, @product.buf[0..product.len], file_buf, @mutable nested);
+            match {
+                !final_stage.ok -> final_stage,
+                nested.len != 0 -> fail_cap(manifest_full),
+                initial.count <= |omega_scan|::MAX_OMEGA_DEPS && final_stage.count <= |omega_scan|::MAX_OMEGA_DEPS ->
+                    CountRes { ok: true, count: initial.count + final_stage.count },
+                _ -> fail_cap(manifest_full)
+            }
+        },
+        _ -> fail_cap(manifest_full)
+    };
+    outcome
 
-    machine scan_deps(
+    machine scan_manifest(
         root: @[u8],
         rel_dir: @[u8],
-        manifest_full: @[u8],
-        file_buf: @mutable [u8; 262144],
-        len: u64
+        manifest: @[u8],
+        buffer: @mutable [u8; 262144],
+        product: @mutable |bytes|::PathBuf
     ) -> CountRes
-        requires len <= FILE_BUF_CAP
         blocks?
         terminates?
-        reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery
+        reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
+        let read: FileReadRes = blocks? read_entire_file(manifest, @mutable buffer[..]);
         mutable deps: |omega_scan|::OmegaDepList;
-        let scanned: bool8 = |omega_scan|::extract_omega_deps(@file_buf[0..len], @mutable deps);
-        transition scanned {
-            true -> blocks? walk_deps(root, rel_dir, manifest_full, file_buf, @deps, 0),
-            _ -> fail_cap(manifest_full)
+        let valid: bool8 = read.ok && read.len <= FILE_BUF_CAP && |omega_scan|::extract_omega_deps(@buffer[0..read.len], @mutable deps);
+        let entry: |omega_scan|::DepSpan = deps.product;
+        mutable directory: |bytes|::PathBuf;
+        let joined: bool8 = entry.len == 0 || (entry.start <= FILE_BUF_CAP && entry.len <= FILE_BUF_CAP - entry.start && |bytes|::path_join3(
+            root,
+            "source",
+            rel_dir,
+            @mutable directory
+        ) && directory.len <= |bytes|::MAX_PATH_BYTES && |bytes|::path_join2(
+            @directory.buf[0..directory.len],
+            @buffer[entry.start..entry.start + entry.len],
+            product
+        ));
+        transition {
+            !read.ok -> fail_read(manifest),
+            !valid || !joined -> fail_cap(manifest),
+            _ -> blocks? walk_deps(root, rel_dir, manifest, buffer, @deps, 0)
         }
     }
 

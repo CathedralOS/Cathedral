@@ -9,6 +9,7 @@ public data DepSpan [copy] {
 }
 
 public data OmegaDepList {
+    product: DepSpan;
     items: [DepSpan; 128];
     count: u64;
 }
@@ -104,6 +105,7 @@ public machine extract_omega_deps(
     reaches none
     terminates?
 {
+    out.product = DepSpan { start: 0, len: 0 };
     out.count = 0;
     text.length <= MAX_MANIFEST_BYTES && scan(text, 0, out)
 
@@ -126,11 +128,82 @@ public machine extract_omega_deps(
                 }
             },
             text[pos] == 35 && pos + 1 < text.length && text[pos + 1] == 34 -> false,
+            text.length - pos >= 16 && token(text, pos, "InterpretedBuild") -> product(text, pos + 16, out),
             text.length - pos >= 8 && token(text, pos, "location") -> candidate(text, pos + 8, 58, out),
             text.length - pos >= 4 && token(text, pos, "path") -> candidate(text, pos + 4, 40, out),
             _ -> scan(text, pos + 1, out)
         };
         valid
+    }
+
+    // An interpreted build hands its final dependency declarations to a
+    // second manifest in the same directory. Do not evaluate build code.
+    machine product(
+        text: @[u8],
+        cursor: u64,
+        out: @mutable OmegaDepList
+    ) -> bool8
+        requires cursor <= text.length && text.length <= MAX_MANIFEST_BYTES
+        terminates?
+    {
+        let field: u64 = after(text, cursor, 123);
+        let quote: u64 = match field <= text.length && text.length - field >= 5 && token(text, field, "entry") {
+            true -> after(text, field + 5, 58),
+            false -> text.length
+        };
+        let valid: bool8 = match out.product.len == 0 && quote < text.length && text[quote] == 34 {
+            true -> {
+                let end: u64 = closing_quote(text, quote + 1, true);
+                match end < text.length && quote + 1 < end && filename(@text[quote + 1..end], 0) {
+                    true -> {
+                        let next: u64 = trivia(text, end + 1, 0, false);
+                        let brace: u64 = match next < text.length && text[next] == 44 {
+                            true -> trivia(text, next + 1, 0, false),
+                            false -> next
+                        };
+                        out.product = DepSpan { start: quote + 1, len: end - quote - 1 };
+                        match brace < text.length && text[brace] == 125 {
+                            true -> scan(text, brace + 1, out),
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        };
+        valid
+
+        machine after(
+            text: @[u8],
+            cursor: u64,
+            punctuation: u8
+        ) -> u64
+            requires cursor <= text.length && text.length <= MAX_MANIFEST_BYTES
+            reaches none
+        {
+            let pos: u64 = trivia(text, cursor, 0, false);
+            let result: u64 = match pos < text.length && text[pos] == punctuation {
+                true -> trivia(text, pos + 1, 0, false),
+                false -> text.length
+            };
+            result
+        }
+
+        machine filename(
+            name: @[u8],
+            index: u64
+        ) -> bool8
+            requires index <= name.length
+            terminates by name.length - index
+        {
+            let valid: bool8 = match {
+                name.length - index == 4 && index > 0 -> name[index] == 46 && name[index + 1] == 111 && name[index + 2] == 109 && name[index + 3] == 103,
+                name.length - index > 4 && (name[index] == 45 || identifier_byte(name[index])) -> filename(name, index + 1),
+                _ -> false
+            };
+            valid
+        }
     }
 
     machine candidate(
@@ -192,7 +265,13 @@ public machine self_test(
         found.items[1].start,
         "test"
     );
-    ok && !extract_omega_deps("location: computed", @mutable found) && !extract_omega_deps("path(\"../unclosed", @mutable found) && !extract_omega_deps(
+    let staged: @[u8] = "/* InterpretedBuild */ BuildProduct::InterpretedBuild { entry /* source */ : \"final.omg\", } location: \"../one\"";
+    let second: bool8 = found.product.len == 0 && extract_omega_deps(staged, @mutable found) && found.count == 1 && found.product.len == 9 && found.product.start <= staged.length
+        && token(staged, found.product.start, "final.omg") && !extract_omega_deps("InterpretedBuild { entry: computed }", @mutable found) && !extract_omega_deps(
+        "InterpretedBuild { entry: \"../bad.omg\" }",
+        @mutable found
+    ) && !extract_omega_deps("InterpretedBuild { entry: \"a.omg\" } InterpretedBuild { entry: \"b.omg\" }", @mutable found);
+    ok && second && !extract_omega_deps("location: computed", @mutable found) && !extract_omega_deps("path(\"../unclosed", @mutable found) && !extract_omega_deps(
         "location: \"bad\\npath\"",
         @mutable found
     ) && !extract_omega_deps("location: \"\"", @mutable found) && !extract_omega_deps("/* missing end", @mutable found) && !extract_omega_deps(

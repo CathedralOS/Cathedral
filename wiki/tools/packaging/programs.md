@@ -92,10 +92,18 @@ installer selects the content of the release actually deployed.
 
 Use plain, relative, forward-slash paths in local `Source::Path` literals.
 The [manifest scanner](../../../tools/packaging/manifest-paths/scan.omg)
-follows up to 128 path entries per `build.omg`. Use a literal in each
+follows up to 128 path entries in each manifest. Use a literal in each
 `location` field. Computed paths and escapes in path strings stop input
 collection. This is a source convention for trusted projects. The tool
 does not evaluate arbitrary build code to discover dependencies.
+
+For a two-stage build, point `build.omg` at one sibling file with
+`BuildProduct::InterpretedBuild { entry: "product.omg" }`. Use letters,
+digits, underscores or hyphens in the filename before `.omg`. The
+packager and layout checker follow literal dependencies in both files.
+A missing, ambiguous or nested build entry fails the scan. See the QEMU
+runner's [first stage](../../../tools/boot/qemu/build.omg) and
+[product](../../../tools/boot/qemu/product.omg).
 
 Keep
 `build/omega-cxe/signal/program.cxe` and its `receipt.cxe.json` together

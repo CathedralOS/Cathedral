@@ -6,6 +6,13 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Include interpreted build dependencies in cache keys and layout checks
+
+- [Two-stage builds](wiki/tools/packaging/programs.md#build-identity-and-release-files) follow one literal sibling entry. The scanner rejects computed, nested, malformed and escaping declarations. Layout checks both sets of edges. The packager's input record now includes the QEMU runner's window-session and typography dependencies.
+- Tested missing, renamed, nested and out-of-tree entries, a userspace-to-kernel import and a new valid edge (959 to 960) in an isolated tree. A QEMU runner edit in the window session library forced a rebuild between two pairs of successful cache hits.
+- A separate Signal project's second manifest supplied all local dependencies. An edit there forced recompilation and reproduced the CXE after a comment change. Removing the entry failed packaging without replacing the image. Restored the manifest, installed the release and verified 2,501 records. The two cold guest runs on the same disk restored and changed state with intact guards and matching template and user revision 2.
+- Passed formatting, both scanner self-tests, 959 edges on the real tree, ABI and all 26 host checks. The new packager invalidated prior build records. A fresh kernel and standard desktop run are in progress.
+
 ### Keep the saved guest locked during F5 on Linux and macOS
 
 - F5 and the README use the direct harness launch on all hosts. A [shared list](tools/boot/window-session/environment.omg) passes display and sound settings to the interactive runner and QEMU only. The host self-test requires 256 MiB and direct launch. It refused staged macOS and wrong-memory Linux and Windows fixtures.

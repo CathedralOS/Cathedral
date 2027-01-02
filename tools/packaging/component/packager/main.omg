@@ -758,8 +758,17 @@ machine cmd_deps(
                     true -> |d|::p_append(@mutable cur, @roots.bytes[s..e]),
                     false -> false
                 };
+                mutable product: |d|::PathBuf;
+                mutable nested: |d|::PathBuf;
                 let ok_one: bool8 = match ok_c {
-                    true -> blocks? scan_manifest(src_root, pslice(@cur), roots),
+                    true ->
+                        blocks? scan_manifest(src_root, pslice(@cur), roots, "build.omg", @mutable product) && (product.len == 0 || (blocks? scan_manifest(
+                            src_root,
+                            pslice(@cur),
+                            roots,
+                            pslice(@product),
+                            @mutable nested
+                        ) && nested.len == 0)),
                     false -> false
                 };
                 match ok_one {
@@ -775,14 +784,16 @@ machine cmd_deps(
     machine scan_manifest(
         src_root: @[u8],
         pkg_dir: @[u8],
-        roots: @mutable RootSet
+        roots: @mutable RootSet,
+        filename: @[u8],
+        next: @mutable |d|::PathBuf
     ) -> bool8
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         mutable mpath: |d|::PathBuf;
-        let ok_j: bool8 = |d|::p_join(@mutable mpath, pkg_dir, "build.omg");
+        let ok_j: bool8 = |d|::p_join(@mutable mpath, pkg_dir, filename);
         mutable mtext: |d|::TextBuf;
         let ok_r: bool8 = ok_j && (blocks? read_text_file(pslice(@mpath), @mutable mtext));
         let outcome: bool8 = match ok_r {
@@ -790,7 +801,7 @@ machine cmd_deps(
                 let mlen: u64 = |d|::clamp_u64(mtext.len, |d|::TEXT_CAP);
                 let content: @[u8] = @mtext.bytes[0..mlen];
                 mutable paths: |scan|::OmegaDepList;
-                |scan|::extract_omega_deps(content, @mutable paths) && paths.count <= |scan|::MAX_OMEGA_DEPS && add_locs(
+                let scanned: bool8 = |scan|::extract_omega_deps(content, @mutable paths) && paths.count <= |scan|::MAX_OMEGA_DEPS && add_locs(
                     src_root,
                     pkg_dir,
                     content,
@@ -798,7 +809,15 @@ machine cmd_deps(
                     0,
                     paths.count,
                     roots
-                )
+                );
+                let product: |scan|::DepSpan = paths.product;
+                match {
+                    !scanned -> false,
+                    product.len == 0 -> true,
+                    product.start <= content.length && product.len <= content.length - product.start ->
+                        |d|::p_append(next, @content[product.start..product.start + product.len]),
+                    _ -> false
+                }
             },
             false -> false
         };

@@ -533,7 +533,9 @@ The [cache](../../../tools/boot/harness/projects/hosted_cache.omg) uses the same
 It covers the current suites' local Omega packages under `source/` and
 `tools/`, the compiler and measuring executables, the bundled Omega
 sources, `packages.tsv` and the test binary. The packager follows literal
-`location:` paths in `build.omg`. Use a fresh `native` or `both` run for
+`location:` paths in `build.omg` and the
+[second manifest](../packaging/programs.md#build-identity-and-release-files)
+of a two-stage build. Use a fresh `native` or `both` run for
 new dependency mechanisms or changes to the external toolchain or host
 environment. Keep one writer per output directory. Keep the compiler
 fixed during a run. A change reversed between measurements can go
