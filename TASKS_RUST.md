@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Give local hosted input its channel and focus group
+
+- The original Notes replay sent a key with no channel or group. Both old and optimized CXEs correctly ignored it. Share the desktop's single-seat encoder with the process fixtures. Keep delegated events on the original raw input path.
+- Raised the Notes burst to 96 press/release pairs so it still crosses the 16 million instruction limit with faster drawing. Both builds typed text, drained the queue, cancelled and discarded by pointer, saved and reopened identical pixels. Independent Chooser, Omega UI, Files, Folio and Jot process checks passed on Linux. Layout, ABI and desktop runner checks passed.
+
 ### Limit region cleanup to completed backing releases
 
 - Record the smallest half-open interval containing all regions that reached zero backing since the last drain. Empty turns skip the frame table entirely. UEFI rechecks actual backing and frame-list presence for every candidate. Keep allocation rollback direct and refund at most eight pages per accounting step.
