@@ -1,0 +1,414 @@
+// Four-level x86-64 guest page tables and RAM synchronization for the
+// macOS Hypervisor.framework backend.
+use {engine}/state.omg as cpu;
+use {tasks}/admission/geometry.omg;
+use {omega}/language/core/math/nat.omg;
+use ffi.omg;
+
+public const ARENA_SIZE: u64 = 0x420000u64;
+public const HEADER_GPA: u64 = 0x000000u64;
+public const PML4_GPA: u64 = 0x001000u64;
+public const PDPT_GPA: u64 = 0x002000u64;
+public const PD_GPA: u64 = 0x003000u64;
+public const PT_BASE_GPA: u64 = 0x004000u64;
+public const RAM_GPA: u64 = 0x100000u64;
+
+const PTE_PRESENT_USER: u64 = 5u64;
+const PTE_WRITE: u64 = 2u64;
+const PTE_NX: u64 = 0x8000000000000000u64;
+const SHARED_OFFSET: u64 = 3178496u64;
+const HIGH_SHARED_OFFSET: u64 = 3260416u64;
+
+// Install static upper page-table levels (PML4 -> PDPT -> PD[0..11]) once.
+public machine init_root_tables(
+    uva: u64
+)
+    reaches none
+{
+    _ = |ffi|::LibSystem::memset(uva, 0, 0x10000u64);
+    mutable pml4: [u64; 512];
+    mutable pdpt: [u64; 512];
+    mutable pd: [u64; 512];
+    // PML4[1] covers 0x0000_0080_0000_0000 .. 0x0000_00ff_ffff_ffff.
+    pml4[1] = PDPT_GPA | 7u64;
+    pdpt[0] = PD_GPA | 7u64;
+    fill_pd(@mutable pd, 0u64);
+    _ = |ffi|::LibSystem::copy_words_to_guest(uva +| PML4_GPA, @pml4, 4096u64);
+    _ = |ffi|::LibSystem::copy_words_to_guest(uva +| PDPT_GPA, @pdpt, 4096u64);
+    _ = |ffi|::LibSystem::copy_words_to_guest(uva +| PD_GPA, @pd, 4096u64);
+
+    machine fill_pd(
+        pd: @mutable [u64; 512],
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(12u64)
+        reaches none
+    {
+        match i < 12u64 {
+            true -> {
+                pd[i] = (PT_BASE_GPA +| (i *| 4096u64)) | 7u64;
+                match {
+                    _ -> fill_pd(pd, i + 1u64)
+                }
+            },
+            false -> {}
+        };
+    }
+}
+
+// Rebuild leaf page tables PT[0..11] to enforce exact Cathedral W^X and slot permissions.
+public machine build_leaf_tables(
+    uva: u64,
+    m: @|cpu|::Cpu
+)
+    terminates?
+    reaches none
+{
+    // Clear PT[0..11] (12 pages = 49152 bytes).
+    _ = |ffi|::LibSystem::memset(uva +| PT_BASE_GPA, 0, 49152u64);
+
+    // PT[0]: image segments at BASE .. BASE + 2 MiB.
+    mutable pt0: [u64; 512];
+    map_segments(@mutable pt0, m, 0u64);
+    _ = |ffi|::LibSystem::copy_words_to_guest(uva +| PT_BASE_GPA, @pt0, 4096u64);
+
+    // PT[1]: stack at m.low .. TOP (RW + NX).
+    mutable pt1: [u64; 512];
+    let stack_base: u64 = |cpu|::BASE +| 0x200000u64;
+    match m.low >= stack_base && m.low < |cpu|::TOP {
+        true -> {
+            let start_page: u64 = (m.low -| stack_base) / 4096u64;
+            let end_page: u64 = (|cpu|::TOP -| stack_base) / 4096u64;
+            map_stack(@mutable pt1, start_page, end_page);
+        },
+        false -> {}
+    };
+    _ = |ffi|::LibSystem::copy_words_to_guest(uva +| PT_BASE_GPA +| 4096u64, @pt1, 4096u64);
+
+    // PT[2..11]: active shared mapping slots.
+    map_slot(uva, m, 0u64);
+    map_slot(uva, m, 1u64);
+    map_slot(uva, m, 2u64);
+    map_slot(uva, m, 3u64);
+    map_slot4(uva, m);
+    map_slot(uva, m, 6u64);
+    map_slot(uva, m, 7u64);
+    map_slot(uva, m, 9u64);
+}
+
+machine map_segments(
+    pt0: @mutable [u64; 512],
+    m: @|cpu|::Cpu,
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    reaches none
+{
+    match i < m.image.count && i < 8u64 {
+        true -> {
+            let seg: |geometry|::UserSegment = m.image.segments[i];
+            let offset: u64 = seg.address -| |cpu|::BASE;
+            let pages: u64 = (seg.memory_size +| 4095u64) / 4096u64;
+            let first: u64 = offset / 4096u64;
+            let last: u64 = first +| pages;
+            let write_flag: u64 = match seg.writable {
+                true -> PTE_WRITE,
+                false -> 0u64
+            };
+            let nx_flag: u64 = match seg.executable {
+                true -> 0u64,
+                false -> PTE_NX
+            };
+            let flags: u64 = PTE_PRESENT_USER | write_flag | nx_flag;
+            match seg.address >= |cpu|::BASE && first < 512u64 && last <= 512u64 {
+                true -> fill_pt0(pt0, first, last, flags),
+                false -> {}
+            };
+            match {
+                _ -> map_segments(pt0, m, i + 1u64)
+            }
+        },
+        false -> {}
+    };
+}
+
+machine fill_pt0(
+    pt0: @mutable [u64; 512],
+    page: u64,
+    end: u64,
+    flags: u64
+)
+    terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    reaches none
+{
+    match page < end && page < 512u64 {
+        true -> {
+            pt0[page] = (RAM_GPA +| (page *| 4096u64)) | flags;
+            match {
+                _ -> fill_pt0(pt0, page + 1u64, end, flags)
+            }
+        },
+        false -> {}
+    };
+}
+
+machine map_stack(
+    pt1: @mutable [u64; 512],
+    page: u64,
+    end: u64
+)
+    terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    reaches none
+{
+    match page < end && page < 512u64 {
+        true -> {
+            pt1[page] = (RAM_GPA +| 0x200000u64 +| (page *| 4096u64)) | PTE_PRESENT_USER | PTE_WRITE | PTE_NX;
+            match {
+                _ -> map_stack(pt1, page + 1u64, end)
+            }
+        },
+        false -> {}
+    };
+}
+
+machine slot_ram_offset(
+    slot: u64
+) -> u64
+    reaches none
+{
+    transition slot >= 6u64 {
+        true -> HIGH_SHARED_OFFSET +| ((slot -| 6u64) *| 4096u64),
+        false -> SHARED_OFFSET +| (slot *| 4096u64)
+    }
+}
+
+machine map_slot(
+    uva: u64,
+    m: @|cpu|::Cpu,
+    slot: u64
+)
+    reaches none
+{
+    match slot <= 9u64 && (m.active & (1u64 << (slot & 15u64))) != 0u64 {
+        true -> {
+            let write_flag: u64 = match (slot & 1u64) == 0u64 {
+                true -> PTE_WRITE,
+                false -> 0u64
+            };
+            let entry: u64 = (RAM_GPA +| slot_ram_offset(slot)) | PTE_PRESENT_USER | write_flag | PTE_NX;
+            mutable page: [u64; 512];
+            page[slot] = entry;
+            let pt_gpa: u64 = PT_BASE_GPA +| ((2u64 +| slot) *| 4096u64);
+            _ = |ffi|::LibSystem::copy_words_to_guest(uva +| pt_gpa, @page, 4096u64);
+        },
+        false -> {}
+    };
+}
+
+machine map_slot4(
+    uva: u64,
+    m: @|cpu|::Cpu
+)
+    reaches none
+{
+    let pages: u64 = m.block / 4096u64;
+    match pages > 0u64 && pages <= 16u64 {
+        true -> {
+            mutable pt6: [u64; 512];
+            fill_slot4(@mutable pt6, 0u64, pages);
+            let pt_gpa: u64 = PT_BASE_GPA +| (6u64 *| 4096u64);
+            _ = |ffi|::LibSystem::copy_words_to_guest(uva +| pt_gpa, @pt6, 4096u64);
+        },
+        false -> {}
+    };
+
+    machine fill_slot4(
+        pt6: @mutable [u64; 512],
+        i: u64,
+        pages: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        reaches none
+    {
+        match i < pages && i < 16u64 {
+            true -> {
+                let ram_off: u64 = slot_ram_offset(4u64) +| (i *| 4096u64);
+                pt6[4u64 + i] = (RAM_GPA +| ram_off) | PTE_PRESENT_USER | PTE_WRITE | PTE_NX;
+                match {
+                    _ -> fill_slot4(pt6, i + 1u64, pages)
+                }
+            },
+            false -> {}
+        };
+    }
+}
+
+// Copy active guest RAM ranges from Cpu into the mmap'd hypervisor arena.
+public machine sync_to_guest(
+    uva: u64,
+    m: @|cpu|::Cpu,
+    full_image: bool8
+)
+    terminates?
+    reaches none
+{
+    copy_segments_to_guest(uva, m, full_image, 0u64);
+    let stack_off: u64 = m.low -| |cpu|::BASE;
+    let stack_len: u64 = |cpu|::TOP -| m.low;
+    match m.low >= |cpu|::BASE && stack_off < 3276800u64 && stack_len > 0u64 && stack_len <= 3276800u64 -| stack_off {
+        true -> {
+            _ = |ffi|::LibSystem::copy_to_guest(uva +| RAM_GPA +| stack_off, @m.ram[stack_off], stack_len);
+        },
+        false -> {}
+    };
+    copy_slot_to_guest(uva, m, 0u64);
+    copy_slot_to_guest(uva, m, 1u64);
+    copy_slot_to_guest(uva, m, 2u64);
+    copy_slot_to_guest(uva, m, 3u64);
+    match m.block > 0u64 && m.block <= 65536u64 {
+        true -> {
+            let off: u64 = 3194880u64;
+            _ = |ffi|::LibSystem::copy_to_guest(uva +| RAM_GPA +| off, @m.ram[off], m.block);
+        },
+        false -> {}
+    };
+    copy_slot_to_guest(uva, m, 6u64);
+    copy_slot_to_guest(uva, m, 7u64);
+    copy_slot_to_guest(uva, m, 9u64);
+}
+
+machine copy_segments_to_guest(
+    uva: u64,
+    m: @|cpu|::Cpu,
+    full_image: bool8,
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    reaches none
+{
+    match i < m.image.count && i < 8u64 {
+        true -> {
+            let seg: |geometry|::UserSegment = m.image.segments[i];
+            match full_image || seg.writable {
+                true -> {
+                    let off: u64 = seg.address -| |cpu|::BASE;
+                    let bytes: u64 = ((seg.memory_size +| 4095u64) / 4096u64) *| 4096u64;
+                    match seg.address >= |cpu|::BASE && off < 2097152u64 && bytes > 0u64 && bytes <= 2097152u64 -| off {
+                        true -> {
+                            _ = |ffi|::LibSystem::copy_to_guest(uva +| RAM_GPA +| off, @m.ram[off], bytes);
+                        },
+                        false -> {}
+                    };
+                },
+                false -> {}
+            };
+            match {
+                _ -> copy_segments_to_guest(uva, m, full_image, i + 1u64)
+            }
+        },
+        false -> {}
+    };
+}
+
+machine copy_slot_to_guest(
+    uva: u64,
+    m: @|cpu|::Cpu,
+    slot: u64
+)
+    reaches none
+{
+    match slot <= 9u64 && (m.active & (1u64 << (slot & 15u64))) != 0u64 {
+        true -> {
+            let off: u64 = slot_ram_offset(slot);
+            match off <= 3272704u64 {
+                true -> {
+                    _ = |ffi|::LibSystem::copy_to_guest(uva +| RAM_GPA +| off, @m.ram[off], 4096u64);
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+}
+
+// Copy writable guest RAM ranges back from the hypervisor arena into Cpu.
+public machine sync_from_guest(
+    uva: u64,
+    m: @mutable |cpu|::Cpu
+)
+    terminates?
+    reaches none
+{
+    copy_segments_from_guest(uva, m, 0u64);
+    let stack_off: u64 = m.low -| |cpu|::BASE;
+    let stack_len: u64 = |cpu|::TOP -| m.low;
+    match m.low >= |cpu|::BASE && stack_off < 3276800u64 && stack_len > 0u64 && stack_len <= 3276800u64 -| stack_off {
+        true -> {
+            _ = |ffi|::LibSystem::copy_from_guest(@mutable m.ram[stack_off], uva +| RAM_GPA +| stack_off, stack_len);
+        },
+        false -> {}
+    };
+    copy_slot_from_guest(uva, m, 0u64);
+    copy_slot_from_guest(uva, m, 2u64);
+    match m.block > 0u64 && m.block <= 65536u64 {
+        true -> {
+            let off: u64 = 3194880u64;
+            _ = |ffi|::LibSystem::copy_from_guest(@mutable m.ram[off], uva +| RAM_GPA +| off, m.block);
+        },
+        false -> {}
+    };
+    copy_slot_from_guest(uva, m, 6u64);
+}
+
+machine copy_segments_from_guest(
+    uva: u64,
+    m: @mutable |cpu|::Cpu,
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    reaches none
+{
+    match i < m.image.count && i < 8u64 {
+        true -> {
+            let seg: |geometry|::UserSegment = m.image.segments[i];
+            match seg.writable {
+                true -> {
+                    let off: u64 = seg.address -| |cpu|::BASE;
+                    let bytes: u64 = ((seg.memory_size +| 4095u64) / 4096u64) *| 4096u64;
+                    match seg.address >= |cpu|::BASE && off < 2097152u64 && bytes > 0u64 && bytes <= 2097152u64 -| off {
+                        true -> {
+                            _ = |ffi|::LibSystem::copy_from_guest(@mutable m.ram[off], uva +| RAM_GPA +| off, bytes);
+                        },
+                        false -> {}
+                    };
+                },
+                false -> {}
+            };
+            match {
+                _ -> copy_segments_from_guest(uva, m, i + 1u64)
+            }
+        },
+        false -> {}
+    };
+}
+
+machine copy_slot_from_guest(
+    uva: u64,
+    m: @mutable |cpu|::Cpu,
+    slot: u64
+)
+    reaches none
+{
+    match slot <= 9u64 && (slot & 1u64) == 0u64 && (m.active & (1u64 << (slot & 15u64))) != 0u64 {
+        true -> {
+            let off: u64 = slot_ram_offset(slot);
+            match off <= 3272704u64 {
+                true -> {
+                    _ = |ffi|::LibSystem::copy_from_guest(@mutable m.ram[off], uva +| RAM_GPA +| off, 4096u64);
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+}
