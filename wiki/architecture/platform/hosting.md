@@ -110,8 +110,12 @@ implementation evidence for the existing bounded protocol, not a new manifest fo
 
 ## Native app requests
 
-[Source](../../../source/platform/libraries/app-host/)
+A native app starts with a borrowed [kernel gate](../../../source/platform/libraries/user-runtime/kernel.omg).
+Its [runtime](runtime.md) reads the startup environment and establishes
+the owner connection. Follow [service acquisition](../../../source/platform/libraries/user-runtime/services/acquire.omg)
+to see how the app uses its granted connector. The [connection state machine](../../../source/platform/libraries/user-runtime/connection/main.omg)
+handles setup, exchange and release. A service declaration alone grants
+no authority.
 
-[main.omg](../../../source/platform/libraries/app-host/main.omg) defines the compatibility packet operations. For native programs follow the [runtime](runtime.md).
-This package supplies no services or ambient authority; each request uses the
-connections granted to that process by its immediate matrix.
+[Signal](../../../tools/packaging/examples/signal/main.omg) shows a complete
+entry point in a separate [app workspace](../../tools/packaging/programs.md#build-in-a-separate-workspace).

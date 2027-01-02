@@ -6,6 +6,14 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Retired the unused app-host packet interface
+
+No build plan or shipped program referred to the temporary Rust host
+packet package. The [hosting guide](wiki/architecture/platform/hosting.md#native-app-requests)
+now links to native entry, service acquisition and connection ownership.
+Source layout passed with all 959 Omega edges intact. Boundary checks
+passed for both architectures and both 120-entry gate tables.
+
 ### Independent workspace builds
 
 [Build Signal](wiki/tools/packaging/programs.md#build-in-a-separate-workspace)
