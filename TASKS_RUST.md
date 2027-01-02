@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Check offline CoW allocation ownership
+
+- [Full verification](wiki/tools/storage/volume.md#verify-allocation-ownership) now tracks each incoming tree or overflow reference, catches repeated ownership and checks the resulting map against the selected generation on open, comparison and repack. Point lookups also reject repeated overflow pages.
+- Volume CLI self-tests cover aliases, reserved/out-of-range pages, missed and orphan allocations and incomplete walks. Tested a separately generated, correctly sealed empty tree with page 10 marked allocated. The prior open and metadata inspection accepted it. Full open and compaction now fail with the original bytes intact. Reopened six desktop disks and the grown QEMU disk, and compacted and verified a separate 2,430-record 123 MiB engine. Changed-source formatting passed.
+
 ### Grow a populated CoW desktop volume beyond 64 MiB
 
 - [Storage layout](wiki/architecture/platform/storage.md#on-disk-layout-4096-byte-pages) now derives the shared host, guest, memory and packer bounds from the available superblock bytes. The 3,936-byte allocation map holds 31,488 pages (123 MiB). The allocator skips fully occupied bytes in the union of both maps. Old disks retain their offsets and encoding. Old binaries reject the larger geometry.

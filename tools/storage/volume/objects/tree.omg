@@ -2,6 +2,7 @@
 // positional 4-KiB file reads (`io.omg`) and `cathedral_storage_engine_format`.
 
 use {omega}/language/core/authority/filesystem_authority.omg as authority;
+use {omega}/language/core/collections/slice.omg as slices;
 use {system}/filesystem/filesystem.omg as fs;
 use {eng}/branch.omg;
 use {eng}/leaf.omg;
@@ -14,6 +15,9 @@ const MAX_DEPTH: u64 = 4u64;
 const MAX_OV_STEPS: u64 = 16u64;
 
 public data Cursor {
+    // Count incoming edges, not reads. Returning to a branch for its next
+    // child is not a second descent into that branch.
+    visited: |superblock|::AllocationMap;
     depth: u64;
     branch_pages: [u64; 4];
     branch_slots: [u64; 4];
@@ -30,6 +34,56 @@ public data NextOutcome [copy] {
     case Record(val_len: u64);
     case Exhausted;
     case Corrupt;
+}
+
+machine enter(
+    visited: @mutable |superblock|::AllocationMap,
+    page_index: u64,
+    page_count: u64
+) -> bool8
+    requires page_count <= |superblock|::MAX_PAGES
+{
+    let fresh: bool8 = match page_index >= 2 && page_index < page_count && !|superblock|::bitmap_is_allocated(visited, page_index) {
+        true -> {
+            |superblock|::bitmap_set(visited, page_index);
+            true
+        },
+        false -> false
+    };
+    fresh
+}
+
+machine reset(
+    cur: @mutable Cursor
+) {
+    let empty: |superblock|::AllocationMap;
+    cur.visited = empty;
+    |superblock|::bitmap_set(@mutable cur.visited, 0);
+    |superblock|::bitmap_set(@mutable cur.visited, 1);
+}
+
+public machine accounted(
+    cur: @Cursor,
+    expected: @|superblock|::AllocationMap
+) -> bool8 {
+    cur.done && |slices|::bytes_equal(@cur.visited.bytes[..], @expected.bytes[..])
+}
+
+public machine allocation_self_test(
+) -> bool8 {
+    mutable cur: Cursor;
+    reset(@mutable cur);
+    let fresh: bool8 = enter(@mutable cur.visited, 2, 6);
+    let unsafe_edge: bool8 = enter(@mutable cur.visited, 2, 6) || enter(@mutable cur.visited, 1, 6) || enter(@mutable cur.visited, 6, 6);
+    mutable map: |superblock|::AllocationMap = cur.visited;
+    let incomplete: bool8 = accounted(@cur, @map);
+    cur.done = true;
+    let exact: bool8 = accounted(@cur, @map);
+    |superblock|::bitmap_clear(@mutable map, 2);
+    let missing: bool8 = accounted(@cur, @map);
+    |superblock|::bitmap_set(@mutable map, 2);
+    |superblock|::bitmap_set(@mutable map, 4);
+    fresh && !unsafe_edge && !incomplete && exact && !missing && !accounted(@cur, @map)
 }
 
 machine read_engine_page(
@@ -62,7 +116,13 @@ machine descend_leftmost(
     terminates?
     reaches |authority|::FilesystemContentRead
 {
-    let ok: bool8 = blocks? read_engine_page(file, data_offset, page_count, page_idx, @mutable cur.leaf_page);
+    let ok: bool8 = enter(@mutable cur.visited, page_idx, page_count) && blocks? read_engine_page(
+        file,
+        data_offset,
+        page_count,
+        page_idx,
+        @mutable cur.leaf_page
+    );
     transition ok {
         true -> blocks? inspect_node(file, data_offset, page_count, page_idx, cur),
         _ -> false
@@ -191,6 +251,7 @@ public machine cursor_open(
     terminates?
     reaches |authority|::FilesystemContentRead
 {
+    reset(cur);
     cur.depth = 0u64;
     cur.leaf_count = 0u64;
     cur.leaf_used = 0u64;
@@ -368,6 +429,7 @@ machine read_overflow_chain(
     page_count: u64,
     first_page: u64,
     expected_len: u64,
+    visited: @mutable |superblock|::AllocationMap,
     out_val: @mutable [u8; 32768]
 ) -> bool8
     requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES
@@ -376,7 +438,7 @@ machine read_overflow_chain(
     reaches |authority|::FilesystemContentRead
 {
     mutable ov_buf: [u8; 4096];
-    blocks? walk(file, data_offset, page_count, first_page, 0u64, expected_len, 0u64, @mutable ov_buf, out_val)
+    blocks? walk(file, data_offset, page_count, first_page, 0u64, expected_len, 0u64, @mutable ov_buf, visited, out_val)
 
     machine walk(
         file: |fs|::File,
@@ -387,6 +449,7 @@ machine read_overflow_chain(
         expected_len: u64,
         steps: u64,
         ov_buf: @mutable [u8; 4096],
+        visited: @mutable |superblock|::AllocationMap,
         out_val: @mutable [u8; 32768]
     ) -> bool8
         requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len
@@ -397,7 +460,7 @@ machine read_overflow_chain(
         transition {
             pidx == 0u64 -> (written == expected_len),
             steps >= MAX_OV_STEPS -> false,
-            _ -> blocks? read_one(file, data_offset, page_count, pidx, written, expected_len, steps, ov_buf, out_val)
+            _ -> blocks? read_one(file, data_offset, page_count, pidx, written, expected_len, steps, ov_buf, visited, out_val)
         }
     }
 
@@ -410,6 +473,7 @@ machine read_overflow_chain(
         expected_len: u64,
         steps: u64,
         ov_buf: @mutable [u8; 4096],
+        visited: @mutable |superblock|::AllocationMap,
         out_val: @mutable [u8; 32768]
     ) -> bool8
         requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len && steps < MAX_OV_STEPS
@@ -417,9 +481,9 @@ machine read_overflow_chain(
         terminates?
         reaches |authority|::FilesystemContentRead
     {
-        let ok: bool8 = blocks? read_engine_page(file, data_offset, page_count, pidx, ov_buf);
+        let ok: bool8 = enter(visited, pidx, page_count) && blocks? read_engine_page(file, data_offset, page_count, pidx, ov_buf);
         transition ok {
-            true -> blocks? validate_one(file, data_offset, page_count, written, expected_len, steps, ov_buf, out_val),
+            true -> blocks? validate_one(file, data_offset, page_count, written, expected_len, steps, ov_buf, visited, out_val),
             _ -> false
         }
     }
@@ -432,6 +496,7 @@ machine read_overflow_chain(
         expected_len: u64,
         steps: u64,
         ov_buf: @mutable [u8; 4096],
+        visited: @mutable |superblock|::AllocationMap,
         out_val: @mutable [u8; 32768]
     ) -> bool8
         requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len && steps < MAX_OV_STEPS
@@ -441,7 +506,7 @@ machine read_overflow_chain(
     {
         let outcome: bool8 = match |overflow|::overflow_validate(ov_buf, page_count) {
             |overflow|::OverflowValidateOutcome::Valid { meta } ->
-                blocks? copy_one(file, data_offset, page_count, meta, written, expected_len, steps, ov_buf, out_val),
+                blocks? copy_one(file, data_offset, page_count, meta, written, expected_len, steps, ov_buf, visited, out_val),
             _ -> false
         };
         outcome
@@ -456,6 +521,7 @@ machine read_overflow_chain(
         expected_len: u64,
         steps: u64,
         ov_buf: @mutable [u8; 4096],
+        visited: @mutable |superblock|::AllocationMap,
         out_val: @mutable [u8; 32768]
     ) -> bool8
         requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len && steps < MAX_OV_STEPS
@@ -465,7 +531,7 @@ machine read_overflow_chain(
     {
         let clen: u64 = meta.chunk_len;
         transition clen >= 1u64 && clen <= 4040u64 && written <= 32768u64 && clen <= expected_len - written && clen <= 32768u64 - written {
-            true -> blocks? do_copy(file, data_offset, page_count, meta.next_page, clen, written, expected_len, steps, ov_buf, out_val),
+            true -> blocks? do_copy(file, data_offset, page_count, meta.next_page, clen, written, expected_len, steps, ov_buf, visited, out_val),
             _ -> false
         }
     }
@@ -480,6 +546,7 @@ machine read_overflow_chain(
         expected_len: u64,
         steps: u64,
         ov_buf: @mutable [u8; 4096],
+        visited: @mutable |superblock|::AllocationMap,
         out_val: @mutable [u8; 32768]
     ) -> bool8
         requires page_count <= |superblock|::MAX_PAGES
@@ -496,7 +563,7 @@ machine read_overflow_chain(
         reaches |authority|::FilesystemContentRead
     {
         copy_chunk(ov_buf, out_val, written, clen);
-        blocks? walk(file, data_offset, page_count, next_page, written + clen, expected_len, steps + 1u64, ov_buf, out_val)
+        blocks? walk(file, data_offset, page_count, next_page, written + clen, expected_len, steps + 1u64, ov_buf, visited, out_val)
     }
 
     machine copy_chunk(
@@ -720,7 +787,7 @@ public machine cursor_next(
         terminates?
         reaches |authority|::FilesystemContentRead
     {
-        let ok: bool8 = blocks? read_overflow_chain(file, data_offset, page_count, first_ov, total_len, out_val);
+        let ok: bool8 = blocks? read_overflow_chain(file, data_offset, page_count, first_ov, total_len, @mutable cur.visited, out_val);
         transition ok {
             true -> blocks? step_cursor(file, data_offset, page_count, cur, idx, cnt, next_off, total_len),
             _ -> NextOutcome::Corrupt
@@ -899,7 +966,7 @@ public machine verify_all_records(
         true -> blocks? loop_walk(file, data_offset, sb.page_count, sb.record_count, 0u64, false, @mutable cur, @mutable key, @mutable prev, @mutable val),
         _ -> false
     };
-    ok
+    ok && accounted(@cur, @sb.bitmap)
 
     machine loop_walk(
         file: |fs|::File,
@@ -1075,7 +1142,7 @@ public machine compare_all_records_at(
                 ),
             _ -> false
         };
-        ok
+        ok && accounted(@cur_a, @sb_a.bitmap) && accounted(@cur_b, @sb_b.bitmap)
     }
 
     machine loop_cmp(
@@ -1599,7 +1666,8 @@ public machine lookup_exact(
         terminates?
         reaches |authority|::FilesystemContentRead
     {
-        let ok: bool8 = blocks? read_overflow_chain(file, data_offset, page_count, first_page, total_len, out_val);
+        mutable visited: |superblock|::AllocationMap;
+        let ok: bool8 = blocks? read_overflow_chain(file, data_offset, page_count, first_page, total_len, @mutable visited, out_val);
         transition ok {
             true -> LookupOutcome::Found { val_len: total_len },
             _ -> LookupOutcome::Corrupt

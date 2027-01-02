@@ -80,6 +80,21 @@ restoration and checks the resize, copy, sync, file length and bytes.
 The command returns failure even after successful restoration. After an
 unverified restoration, keep the backup and check the disk offline.
 
+### Verify allocation ownership
+
+Use `open` to walk the entire selected generation. The
+[tree cursor](../../../tools/storage/volume/objects/tree.omg) records
+each branch, leaf and overflow page the first time it follows a reference.
+A duplicate reference, a page outside the volume, a live page marked free
+or an allocated page missing from the tree fails verification. Returning
+to a branch to read the next child is allowed. Only the two superblocks
+are reserved outside the tree. The comparison and repacking paths require
+the same accounting before accepting a copy.
+
+`inspect` reads metadata only. If it succeeds and `open` fails, preserve
+the disk and check the last backup separately. A valid checksum on a
+superblock cannot establish that every page has the correct owner.
+
 ### Grow an offline copy
 
 A volume extent contains the 8,192-byte envelope followed by 4 KiB pages.
