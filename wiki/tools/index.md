@@ -37,7 +37,7 @@ hardware, firmware or a complete guest.
 | Boot an image and watch the guest | [Choose a test](boot/harness.md#choosing-a-test) · [Firmware entry fixtures](hosted/boot.md) · [Linux measurements](hosted/measurements.md) |
 | Follow a native desktop action | [Workspace](desktop/overview.md) · [App admission](desktop/admission.md) · [Stock programs](desktop/stock.md) · [Files and windows](desktop/cabinet.md) · [Ask and Terminal](desktop/operations.md) · [Utilities](desktop/utilities.md) |
 | Replay an app without a desktop | [Session](hosted/session.md) · [Policy](hosted/policy.md) · [Chooser](hosted/chooser.md) · [Colors](hosted/colors.md) · [Notes](hosted/notes.md) · [Folio, Files and Jot](hosted/folio.md) |
-| Inspect rendering or execution | [x64 interpreter](hosted/x64.md) · [Omega UI](hosted/ui.md) · [Portable Colors](hosted/portable-colors.md) · [Rendering benchmark](hosted/rendering.md) |
+| Inspect rendering or execution | [App diagnostics](hosted/diagnostics.md) · [x64 interpreter](hosted/x64.md) · [Omega UI](hosted/ui.md) · [Portable Colors](hosted/portable-colors.md) · [Rendering benchmark](hosted/rendering.md) |
 | Check a package or hardware contract | [Source layout](checks/source-layout.md) · [Compiler and hosted checks](checks/canaries.md) · [QEMU EDU](checks/devices/edu-register.md) · [USB keyboard](checks/devices/usb-keyboard.md) |
 | Exercise ACPI | [Methods](checks/acpi/method.md) · [Upstream corpus](checks/acpi/method-upstream.md) · [Resource templates](checks/acpi/resource.md) |
 | Build an executable | [Process builder](packaging/programs.md) · [Components](packaging/components.md) · [ELF trimming](packaging/elf-trim.md) |

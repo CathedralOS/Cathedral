@@ -1,0 +1,224 @@
+use {format}/executable.omg;
+
+public const INVALID: u64 = 0xffffffffffffffff;
+
+public data Hit [copy] {
+    first: u64;
+    end: u64;
+    offset: u64;
+}
+
+machine same(
+    left: @[u8],
+    right: @[u8]
+) -> bool8 {
+    transition left.length == right.length {
+        true -> compare(left, right, 0),
+        false -> (false)
+    }
+
+    machine compare(
+        left: @[u8],
+        right: @[u8],
+        index: u64
+    ) -> bool8
+        requires left.length == right.length && index <= left.length
+        terminates by left.length - index
+    {
+        transition {
+            index == left.length -> (true),
+            index < left.length && left[index] == right[index] -> compare(left, right, index + 1),
+            _ -> (false)
+        }
+    }
+}
+
+// Parse only the 16 hexadecimal digits in a child fault report.
+public machine address_of(
+    raw: @[u8]
+) -> u64 {
+    transition raw.length == 16 {
+        true -> parse(raw, 0, 0),
+        false -> (INVALID)
+    }
+
+    machine parse(
+        raw: @[u8],
+        position: u64,
+        value: u64
+    ) -> u64
+        requires raw.length == 16 && position <= 16
+        terminates by 16u64 - position
+    {
+        transition position < 16 {
+            true -> digit(raw, position, value),
+            false -> (value)
+        }
+    }
+
+    machine digit(
+        raw: @[u8],
+        position: u64,
+        value: u64
+    ) -> u64
+        requires raw.length == 16 && position < 16
+        terminates by 16u64 - position
+    {
+        let byte: u64 = raw[position] as u64;
+        transition {
+            value > 0x0fffffffffffffff -> (INVALID),
+            byte >= 48 && byte <= 57 -> parse(raw, position + 1, (value << 4) | (byte - 48)),
+            byte >= 97 && byte <= 102 -> parse(raw, position + 1, (value << 4) | (byte - 87)),
+            byte >= 65 && byte <= 70 -> parse(raw, position + 1, (value << 4) | (byte - 55)),
+            _ -> (INVALID)
+        }
+    }
+}
+
+// CTHIMG01 links runtime entry code followed by the aligned component.
+// Never attribute runtime code, padding outside text or data to an app.
+public machine component_offset(
+    image: @[u8],
+    component: @[u8],
+    ip: u64
+) -> u64 {
+    mutable header: |executable|::Header;
+    let result_offset: u64 = match |executable|::decode(image, image.length, false, @mutable header) {
+        true -> locate(image, component, header.text, ip),
+        false -> (INVALID)
+    };
+    result_offset
+
+    machine locate(
+        image: @[u8],
+        component: @[u8],
+        text_length: u64,
+        ip: u64
+    ) -> u64 {
+        transition image.length >= 4096 && text_length <= image.length - 4096 && component.length <= text_length {
+            true -> validate(@image[4096..(4096 + text_length)], component, ip),
+            false -> (INVALID)
+        }
+    }
+
+    machine validate(
+        text: @[u8],
+        component: @[u8],
+        ip: u64
+    ) -> u64
+        requires component.length <= text.length
+    {
+        let start: u64 = text.length - component.length;
+        let valid: bool8 = start % 16 == 0 && ip >= |executable|::BASE && ip - |executable|::BASE >= start && ip - |executable|::BASE < text.length
+            && same(@text[start..text.length], component);
+        transition valid {
+            true -> (ip - |executable|::BASE - start),
+            false -> (INVALID)
+        }
+    }
+}
+
+data Row {
+    column: u64;
+    length: u64;
+    start: u64;
+    size: u64;
+}
+
+machine append(
+    row: @mutable Row,
+    byte: u8
+) -> bool8 {
+    let accepted: bool8 = match {
+        byte == 9 && row.column < 5 && row.length > 0 -> {
+            row.column = row.column + 1;
+            row.length = 0;
+            true
+        },
+        byte >= 32 && byte < 127 && row.length < 4096 -> {
+            row.length = row.length + 1;
+            match {
+                row.column != 2 && row.column != 3 -> true,
+                byte >= 48 && byte <= 57 && row.length <= 8 -> {
+                    let digit: u64 = (byte as u64) - 48;
+                    match row.column == 2 {
+                        true -> {
+                            row.start = row.start *| 10 +| digit;
+                        },
+                        false -> {
+                            row.size = row.size *| 10 +| digit;
+                        }
+                    };
+                    true
+                },
+                _ -> false
+            }
+        },
+        _ -> false
+    };
+    accepted
+}
+
+// Validate the rest of the map even after a hit. A second, overlapping
+// range or an incomplete final row invalidates the answer.
+public machine find(
+    table: @[u8],
+    offset: u64,
+    size: u64,
+    hit: @mutable Hit
+) -> bool8
+    terminates?
+{
+    let header: @[u8] = "omega-symbols-v1\nsymbol\tmachine_id\ttext_offset\tbyte_count\tlabel\tdeclaration\n";
+    hit.end = 0;
+    let ready: bool8 = table.length >= header.length && same(@table[0..header.length], header) && offset < size;
+    transition ready {
+        true -> records(@table[header.length..table.length], header.length, offset, size, 0, hit),
+        false -> (false)
+    }
+
+    machine records(
+        bytes: @[u8],
+        base: u64,
+        offset: u64,
+        size: u64,
+        previous_end: u64,
+        hit: @mutable Hit
+    ) -> bool8
+        terminates?
+    {
+        mutable row: Row;
+        let count: u64 = consume(bytes, 0, @mutable row);
+        let valid: bool8 = row.column == 5 && row.length > 0 && row.start >= previous_end && row.start <= size && row.size > 0 && row.size <= size - row.start;
+        match valid && row.start <= offset && offset < row.start +| row.size {
+            true -> {
+                hit.first = base;
+                hit.end = base +| count;
+                hit.offset = offset - row.start;
+            },
+            false -> {}
+        };
+        transition {
+            bytes.length == 0 -> (hit.end > 0),
+            valid && count < bytes.length -> records(@bytes[(count + 1)..bytes.length], base +| count +| 1, offset, size, row.start +| row.size, hit),
+            _ -> (false)
+        }
+    }
+
+    machine consume(
+        bytes: @[u8],
+        index: u64,
+        row: @mutable Row
+    ) -> u64
+        requires index <= bytes.length
+        terminates by bytes.length - index
+    {
+        let more: bool8 = index < bytes.length && bytes[index] != 10 && append(row, bytes[index]);
+        transition {
+            index == bytes.length -> (INVALID),
+            index < bytes.length && bytes[index] == 10 -> (index),
+            index < bytes.length && more -> consume(bytes, index + 1, row),
+            _ -> (INVALID)
+        }
+    }
+}

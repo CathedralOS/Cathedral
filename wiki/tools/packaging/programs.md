@@ -86,6 +86,8 @@ colors and positions.
 
 ### Build identity and release files
 
+For [child fault diagnosis](../hosted/diagnostics.md), archive
+`app.bin` and `native/omega-symbols.tsv` from the same component build.
 Keep the exact tested CXE and its receipt for installation and rollback.
 Omega's external local package identity includes the canonical package
 path. Copies of the same source in different checkout directories can

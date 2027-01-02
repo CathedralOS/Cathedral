@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Resolve a child instruction pointer against an external build
+
+- Added a Linux Omega tool and guide for matching the child fault IP to the exact retained CXE text, app.bin and local symbol table. Check the full sorted table including rows after the hit. Local debug names remain the developer's input.
+- Native/Psi tests passed. With an independently built Signal, address 0000008000023057 identified main.omg::copy_status at byte 7. A changed component, a truncated table, the runtime entry and a page-object address all returned status 1. Layout and ABI checks passed.
+
 ### One child fault per console record
 
 - Matrix and the channel probes now print the returned child fault in one bounded record. Keep the kernel exit format, observation rights and launch status unchanged. Share record packing across the Matrix probes.

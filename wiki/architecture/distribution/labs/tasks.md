@@ -34,6 +34,9 @@ one. The latter must have identical instruction and fault addresses.
 Both probes require the original byte to survive. The formatter also runs
 under `omega build --compare-tests --build-dir build/checks/fault source/platform/libraries/task-diagnostics/build.omg`.
 
+[Resolve a component instruction address](../../../tools/hosted/diagnostics.md)
+with the app's retained local build files.
+
 ## Standalone Omega process witness
 
 [Source](../../../../source/distribution/lab/user-entry/)
