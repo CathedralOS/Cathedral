@@ -10,21 +10,30 @@ the desktop or exercise physical devices.
 
 Use sibling checkouts of Cathedral, OsEmu `288e4c659c97a7d0895bedf4786a9618effb089e`
 and Silicon `b6e3eada50825f99018b6ab956cfe0deeecf7fb0`. The reference run used
-Cathedral `d48d3a5d` and Omega `759616677ecea7dd245f66ebfa406ae6cf7ba023`
-on Linux x86-64. Set `OMEGA_BIN`, `OMEGA_LIBRARY_ROOT` and `LLVM_BIN` to the
+the Cathedral kernel from `a7d6a7dd` built with Rust-hosted Omega
+`bfa4d2df61f2ac8094a5033ed0abb187163df869` on Linux x86-64 and existing
+OsEmu tools from the revisions above. Set `OMEGA_BIN`, `OMEGA_LIBRARY_ROOT` and `LLVM_BIN` to the
 compiler, matching library and LLVM binary directory. Set `QEMU` to the
 x86-64 QEMU executable and `OVMF` to the firmware path used by the harness.
 Start in Cathedral with the [harness built](harness.md).
 
+Use the staged boot file from the smoke directory. Running another mode
+can replace the kernel builder's shared output. The staged file stays
+with the serial log for that smoke run until you run smoke again. Skip
+the four OsEmu builds if you already have those tool revisions.
+
 ```sh
 set -eu
 build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 smoke 240000 256 "$QEMU" "$OVMF" "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
-efi="$PWD/build/boot-harness-rs/omega-kernel/out/cathedral.exe"
+smoke="$PWD/build/boot-harness-rs/smoke"
+efi="$smoke/esp/EFI/BOOT/BOOTX64.EFI"
 cd ../OsEmu
 "$OMEGA_BIN" build --build-dir build/check tools/boot-check/build.omg
 "$OMEGA_BIN" build --build-dir build/efi apps/efi/build.omg
 "$OMEGA_BIN" build --build-dir build/esp tools/esp/build.omg
 "$OMEGA_BIN" build --build-dir build/reset apps/reset/build.omg
+sed -n '/Hello from Omega/,$p' "$smoke/serial.log" > build/qemu.serial
+build/check/boot_check --full < build/qemu.serial
 build/efi/osemu_efi < "$efi" > build/direct.serial 2> build/direct.log
 grep 'kernel exit 0x10 ' build/direct.log
 build/check/boot_check --full < build/direct.serial
@@ -65,5 +74,5 @@ cmp build/kernel.serial build/joined.serial
 build/check/boot_check --full < build/joined.serial
 ```
 
-All three checker runs should report `PASS full 27/27 through Ring-3 fault ok`.
-The reference cold run and both restores exited at step `0x2d65a8fa`.
+All four checker runs should report `PASS full 27/27 through Ring-3 fault ok`.
+The reference cold run and both restores exited at step `0x2d470529`.

@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Replay the exact QEMU smoke image in OsEmu
+
+- Used Rust-hosted Omega bfa4d2df for the harness, UEFI kernel and external Signal project. Signal's CXE was byte-identical to the prior build. Passed all 26 host tool self-tests, layout with 968 package edges and the ABI boundary checks.
+- The QEMU smoke, OsEmu direct EFI, OVMF reset and restored transcript passed 27/27 each. Both resumes at step 680000000 matched byte for byte and retired at 0x2d470529, as did cold boot. Use the smoke ESP's own executable to avoid replaying an unrelated kernel after another harness mode.
+
 ### Close Notes from the keyboard
 
 - F8 then Q requests close. Up, Down and Enter operate the shared pointer dialog. Mark the selection by shape and color. Default to Cancel, skip unavailable saves and invalidate selections on focus loss or a different input stream.
