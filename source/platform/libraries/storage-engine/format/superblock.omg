@@ -6,9 +6,11 @@ use error.omg;
 use page.omg;
 
 public const MIN_PAGES: u64 = 4u64;
-public const MAX_PAGES: u64 = 16384u64; // 64 MiB at 4096 B/page
-public const BITMAP_BYTES: u64 = 2048u64;
-public const BITMAP_OFFSET: u64 = 128u64;
+// Keep the header, page numbers and checksum at their v1 offsets. The
+// original 2048-byte bitmap continues into the previously zero tail.
+public const BITMAP_OFFSET: u64 = |page|::BITMAP_OFFSET;
+public const BITMAP_BYTES: u64 = |page|::BITMAP_BYTES;
+public const MAX_PAGES: u64 = |page|::MAX_PAGES;
 public const ENGINE_VERSION: u64 = 1u64;
 
 // "CATH-KV-COW-V1\0\0"
@@ -16,13 +18,17 @@ const SUPER_MAGIC: [u8; 16] = [
     67u8, 65u8, 84u8, 72u8, 45u8, 75u8, 86u8, 45u8, 67u8, 79u8, 87u8, 45u8, 86u8, 49u8, 0u8, 0u8
 ];
 
+public data AllocationMap [copy] {
+    bytes: [u8; 3936];
+}
+
 public data Superblock [copy] {
     volume_id: [u8; 16];
     generation: u64;
     page_count: u64;
     root_page: u64;
     record_count: u64;
-    bitmap: [u8; 2048];
+    bitmap: AllocationMap;
 }
 
 public data SuperDecodeOutcome [copy] {
@@ -51,7 +57,7 @@ public machine superblock_slot(
 }
 
 public machine bitmap_is_allocated(
-    bitmap: @[u8; 2048],
+    bitmap: @AllocationMap,
     page_index: u64
 ) -> bool8
     requires page_index < MAX_PAGES
@@ -60,11 +66,11 @@ public machine bitmap_is_allocated(
     let bitmap_byte_index: u64 = page_index >> 3u64;
     let page_bit_index: u64 = page_index & 7u64;
     let page_bit_mask: u8 = (1u64 << page_bit_index) as u8;
-    (bitmap[bitmap_byte_index] & page_bit_mask) != 0u8
+    (bitmap.bytes[bitmap_byte_index] & page_bit_mask) != 0u8
 }
 
 public machine bitmap_set(
-    bitmap: @mutable [u8; 2048],
+    bitmap: @mutable AllocationMap,
     page_index: u64
 )
     requires page_index < MAX_PAGES
@@ -73,11 +79,11 @@ public machine bitmap_set(
     let bitmap_byte_index: u64 = page_index >> 3u64;
     let page_bit_index: u64 = page_index & 7u64;
     let page_bit_mask: u8 = (1u64 << page_bit_index) as u8;
-    bitmap[bitmap_byte_index] = bitmap[bitmap_byte_index] | page_bit_mask;
+    bitmap.bytes[bitmap_byte_index] = bitmap.bytes[bitmap_byte_index] | page_bit_mask;
 }
 
 public machine bitmap_clear(
-    bitmap: @mutable [u8; 2048],
+    bitmap: @mutable AllocationMap,
     page_index: u64
 )
     requires page_index < MAX_PAGES
@@ -87,14 +93,14 @@ public machine bitmap_clear(
     let page_bit_index: u64 = page_index & 7u64;
     let page_bit_mask: u8 = (1u64 << page_bit_index) as u8;
     let clear_bit_mask: u8 = 255u8 ^ page_bit_mask;
-    bitmap[bitmap_byte_index] = bitmap[bitmap_byte_index] & clear_bit_mask;
+    bitmap.bytes[bitmap_byte_index] = bitmap.bytes[bitmap_byte_index] & clear_bit_mask;
 }
 
 // Allocate the lowest page index >= 2 that is free in BOTH the committed snapshot
 // and the active staged transaction, guaranteeing committed pages are never overwritten.
 public machine bitmap_alloc_cow(
-    committed_bitmap: @[u8; 2048],
-    staged_bitmap: @mutable [u8; 2048],
+    committed_bitmap: @AllocationMap,
+    staged_bitmap: @mutable AllocationMap,
     page_count: u64
 ) -> AllocOutcome
     requires page_count >= MIN_PAGES && page_count <= MAX_PAGES
@@ -103,8 +109,8 @@ public machine bitmap_alloc_cow(
     scan_free_pages(committed_bitmap, staged_bitmap, 2u64, page_count)
 
     machine scan_free_pages(
-        committed_bitmap: @[u8; 2048],
-        staged_bitmap: @mutable [u8; 2048],
+        committed_bitmap: @AllocationMap,
+        staged_bitmap: @mutable AllocationMap,
         candidate_page_index: u64,
         page_count: u64
     ) -> AllocOutcome
@@ -119,8 +125,8 @@ public machine bitmap_alloc_cow(
     }
 
     machine check_candidate_page(
-        committed_bitmap: @[u8; 2048],
-        staged_bitmap: @mutable [u8; 2048],
+        committed_bitmap: @AllocationMap,
+        staged_bitmap: @mutable AllocationMap,
         candidate_page_index: u64,
         page_count: u64
     ) -> AllocOutcome
@@ -128,16 +134,21 @@ public machine bitmap_alloc_cow(
         reaches none
         terminates by candidate_page_index -> |nat|::Nat::IncreasingTo(page_count)
     {
-        let committed_page_is_allocated: bool8 = bitmap_is_allocated(committed_bitmap, candidate_page_index);
-        let staged_page_is_allocated: bool8 = bitmap_is_allocated(staged_bitmap, candidate_page_index);
-        transition !committed_page_is_allocated && !staged_page_is_allocated {
-            true -> reserve_candidate_page(staged_bitmap, candidate_page_index),
-            _ -> scan_free_pages(committed_bitmap, staged_bitmap, candidate_page_index + 1u64, page_count)
+        // A full byte in the union excludes all eight pages, including
+        // committed pages already freed by this unpublished transaction.
+        let index: u64 = candidate_page_index >> 3;
+        let occupied: u8 = committed_bitmap.bytes[index] | staged_bitmap.bytes[index];
+        let bit: u8 = (1u64 << (candidate_page_index & 7)) as u8;
+        transition {
+            (occupied & bit) == 0 -> reserve_candidate_page(staged_bitmap, candidate_page_index),
+            occupied == 255 && candidate_page_index % 8 == 0 && page_count - candidate_page_index >= 8 ->
+                scan_free_pages(committed_bitmap, staged_bitmap, candidate_page_index + 8, page_count),
+            _ -> scan_free_pages(committed_bitmap, staged_bitmap, candidate_page_index + 1, page_count)
         }
     }
 
     machine reserve_candidate_page(
-        staged_bitmap: @mutable [u8; 2048],
+        staged_bitmap: @mutable AllocationMap,
         candidate_page_index: u64
     ) -> AllocOutcome
         requires candidate_page_index >= 2u64 && candidate_page_index < MAX_PAGES
@@ -157,7 +168,7 @@ public machine superblock_new(
 {
     mutable vid: [u8; 16];
     copy_vid(@mutable vid, volume_id, 0u64);
-    mutable bm: [u8; 2048];
+    mutable bm: AllocationMap;
     // Reserve superblock pages 0 and 1.
     bitmap_set(@mutable bm, 0u64);
     bitmap_set(@mutable bm, 1u64);
@@ -266,7 +277,7 @@ public machine superblock_encode(
     |page|::put_u64_le(out, 48u64, superblock.page_count);
     |page|::put_u64_le(out, 56u64, superblock.root_page);
     |page|::put_u64_le(out, 64u64, superblock.record_count);
-    |page|::copy_slice_to_page(out, BITMAP_OFFSET, @superblock.bitmap[..], BITMAP_BYTES);
+    |page|::copy_slice_to_page(out, BITMAP_OFFSET, @superblock.bitmap.bytes[..], BITMAP_BYTES);
     |page|::seal_page(@|page|::DOMAIN_SUPER[..], out);
 }
 
@@ -417,7 +428,7 @@ public machine superblock_decode_into(
         reaches none
     {
         |page|::copy_page_to_slice(@mutable out.volume_id[..], 0u64, bytes, 24u64, 16u64);
-        |page|::copy_page_to_slice(@mutable out.bitmap[..], 0u64, bytes, BITMAP_OFFSET, BITMAP_BYTES);
+        |page|::copy_page_to_slice(@mutable out.bitmap.bytes[..], 0u64, bytes, BITMAP_OFFSET, BITMAP_BYTES);
         out.generation = generation;
         out.page_count = page_count;
         out.root_page = root_page_index;
@@ -493,8 +504,8 @@ public machine superblock_select_into(
         let slot_metadata_conflicts: bool8 = !slot_volume_ids_match || first_slot_superblock.page_count != expected_page_count || second_slot_superblock.page_count != expected_page_count
             || (first_slot_superblock.generation == second_slot_superblock.generation && (first_slot_superblock.root_page != second_slot_superblock.root_page
             || first_slot_superblock.record_count != second_slot_superblock.record_count || !|slice_ops|::bytes_equal(
-            @first_slot_superblock.bitmap[..],
-            @second_slot_superblock.bitmap[..]
+            @first_slot_superblock.bitmap.bytes[..],
+            @second_slot_superblock.bitmap.bytes[..]
         )));
         transition {
             !expected_volume_id_matches -> (1u64),

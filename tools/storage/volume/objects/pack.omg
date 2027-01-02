@@ -29,7 +29,7 @@ const MAX_FANOUT: u64 = 49u64;
 data AllocState [copy] {
     next_page: u64;
     page_count: u64;
-    bitmap: [u8; 2048];
+    bitmap: |superblock|::AllocationMap;
 }
 
 data LevelEntry [copy] {
@@ -66,7 +66,7 @@ machine alloc_init(
     ensures result.page_count == page_count
     reaches none
 {
-    mutable bm: [u8; 2048];
+    mutable bm: |superblock|::AllocationMap;
     |superblock|::bitmap_set(@mutable bm, 0u64);
     |superblock|::bitmap_set(@mutable bm, 1u64);
     AllocState { next_page: 2u64, page_count: page_count, bitmap: bm }
@@ -101,7 +101,7 @@ machine write_level_entry(
     idx: u64,
     entry: @LevelEntry
 ) -> bool8
-    requires idx < 16384u64
+    requires idx < |superblock|::MAX_PAGES
     blocks?
     terminates?
     reaches |authority|::FilesystemContentWrite
@@ -170,7 +170,7 @@ machine read_level_entry(
     idx: u64,
     out: @mutable LevelEntry
 ) -> bool8
-    requires idx < 16384u64
+    requires idx < |superblock|::MAX_PAGES
     blocks?
     terminates?
     reaches |authority|::FilesystemContentRead
@@ -312,7 +312,7 @@ machine flush_leaf(
         |page|::put_u64_le(@mutable lp.buf, 16u64, lp.off);
         |page|::seal_data_page(@mutable lp.buf);
         let p: u64 = alloc_one(alloc);
-        let ok: bool8 = match p >= 2u64 && p < |superblock|::MAX_PAGES && lp.leaf_count < 16384u64 {
+        let ok: bool8 = match p >= 2u64 && p < |superblock|::MAX_PAGES && lp.leaf_count < |superblock|::MAX_PAGES {
             true -> blocks? emit_leaf(dst, data_offset, p, lvl_file, lp),
             _ -> false
         };
@@ -326,7 +326,7 @@ machine flush_leaf(
         lvl_file: |fs|::File,
         lp: @mutable LeafPacker
     ) -> bool8
-        requires p < |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && lp.leaf_count < 16384u64
+        requires p < |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && lp.leaf_count < |superblock|::MAX_PAGES
         blocks?
         terminates?
         reaches |authority|::FilesystemContentWrite
@@ -761,7 +761,7 @@ machine build_branch_levels(
     count: u64,
     depth: u64
 ) -> u64
-    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && count <= 16384u64
+    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && count <= |superblock|::MAX_PAGES
     blocks?
     terminates?
     reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -798,14 +798,18 @@ machine build_branch_levels(
         count: u64,
         depth: u64
     ) -> u64
-        requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && count >= 2u64 && count <= 16384u64 && depth < 4u64
+        requires alloc.page_count <= |superblock|::MAX_PAGES
+            && data_offset <= 0x3fffffffffffffffu64
+            && count >= 2u64
+            && count <= |superblock|::MAX_PAGES
+            && depth < 4u64
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
         mutable br_buf: [u8; 4096];
         let next_count: u64 = blocks? pack_groups(dst, data_offset, alloc, cur_lvl, next_lvl, count, 0u64, 0u64, @mutable br_buf);
-        transition next_count >= 1u64 && next_count <= 16384u64 {
+        transition next_count >= 1u64 && next_count <= |superblock|::MAX_PAGES {
             true -> blocks? build_branch_levels(dst, data_offset, alloc, next_lvl, cur_lvl, next_count, depth + 1u64),
             _ -> 0u64
         }
@@ -824,9 +828,9 @@ machine build_branch_levels(
     ) -> u64
         requires alloc.page_count <= |superblock|::MAX_PAGES
             && data_offset <= 0x3fffffffffffffffu64
-            && count <= 16384u64
+            && count <= |superblock|::MAX_PAGES
             && pos <= count
-            && out_count <= 16384u64
+            && out_count <= |superblock|::MAX_PAGES
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -850,9 +854,9 @@ machine build_branch_levels(
     ) -> u64
         requires alloc.page_count <= |superblock|::MAX_PAGES
             && data_offset <= 0x3fffffffffffffffu64
-            && count <= 16384u64
+            && count <= |superblock|::MAX_PAGES
             && pos < count
-            && out_count <= 16384u64
+            && out_count <= |superblock|::MAX_PAGES
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -868,7 +872,8 @@ machine build_branch_levels(
                     }
                 )
         };
-        transition pos < 16384u64 && take >= 2u64 && take <= MAX_FANOUT && take <= rem && take <= 16384u64 - pos && out_count < 16384u64 {
+        transition pos < |superblock|::MAX_PAGES && take >= 2u64 && take <= MAX_FANOUT && take <= rem && take <= |superblock|::MAX_PAGES - pos
+                && out_count < |superblock|::MAX_PAGES {
             true -> blocks? emit_branch(dst, data_offset, alloc, cur_lvl, next_lvl, count, pos, take, out_count, br_buf),
             _ -> 0u64
         }
@@ -888,14 +893,14 @@ machine build_branch_levels(
     ) -> u64
         requires alloc.page_count <= |superblock|::MAX_PAGES
             && data_offset <= 0x3fffffffffffffffu64
-            && count <= 16384u64
+            && count <= |superblock|::MAX_PAGES
             && pos < count
-            && pos < 16384u64
+            && pos < |superblock|::MAX_PAGES
             && take >= 2u64
             && take <= MAX_FANOUT
             && take <= count - pos
-            && take <= 16384u64 - pos
-            && out_count < 16384u64
+            && take <= |superblock|::MAX_PAGES - pos
+            && out_count < |superblock|::MAX_PAGES
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -934,7 +939,7 @@ machine build_branch_levels(
         first_key: @|page|::KeyBuf,
         br_buf: @[u8; 4096]
     ) -> bool8
-        requires p < |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && out_count < 16384u64
+        requires p < |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && out_count < |superblock|::MAX_PAGES
         blocks?
         terminates?
         reaches |authority|::FilesystemContentWrite
@@ -955,7 +960,7 @@ machine build_branch_levels(
         i: u64,
         br_buf: @mutable [u8; 4096]
     ) -> bool8
-        requires pos < 16384u64 && take <= MAX_FANOUT && take <= 16384u64 - pos && i >= 1u64 && i <= take
+        requires pos < |superblock|::MAX_PAGES && take <= MAX_FANOUT && take <= |superblock|::MAX_PAGES - pos && i >= 1u64 && i <= take
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead
@@ -973,7 +978,7 @@ machine build_branch_levels(
         i: u64,
         br_buf: @mutable [u8; 4096]
     ) -> bool8
-        requires pos < 16384u64 && take <= MAX_FANOUT && take <= 16384u64 - pos && i >= 1u64 && i < take
+        requires pos < |superblock|::MAX_PAGES && take <= MAX_FANOUT && take <= |superblock|::MAX_PAGES - pos && i >= 1u64 && i < take
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead
@@ -1132,7 +1137,7 @@ public machine repack_volume(
             true -> blocks? flush_leaf(dst_file, |vol_hdr|::DATA_START, @mutable alloc, lvl_a, @mutable lp),
             _ -> false
         };
-        let root_page: u64 = match fl_ok && lp.leaf_count <= 16384u64 {
+        let root_page: u64 = match fl_ok && lp.leaf_count <= |superblock|::MAX_PAGES {
             true -> blocks? build_branch_levels(dst_file, |vol_hdr|::DATA_START, @mutable alloc, lvl_a, lvl_b, lp.leaf_count, 0u64),
             _ -> 0u64
         };
@@ -1455,7 +1460,9 @@ public machine cmd_rewrite_extent(
         |vol_hdr|::GeometryOutcome::Ok -> true,
         _ -> false
     };
-    let condition: bool8 = |bytes|::no_nul(path) && geom_old && geom_new && target_bytes >= old_bytes;
+    // Reject an unrepresentable target before creating a backup or scratch files.
+    let maximum: u64 = |vol_hdr|::DATA_START + |superblock|::MAX_PAGES * |page|::PAGE_BYTES;
+    let condition: bool8 = |bytes|::no_nul(path) && geom_old && geom_new && target_bytes >= old_bytes && target_bytes <= maximum;
     transition condition {
         true -> blocks? open_image(path, offset, old_bytes, target_bytes),
         _ -> fail_pack("compact/grow: invalid extent geometry or target smaller than source")

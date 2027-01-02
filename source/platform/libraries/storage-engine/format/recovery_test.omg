@@ -1,3 +1,4 @@
+use {omega}/language/core/math/nat.omg;
 use page.omg;
 use superblock.omg as sb;
 
@@ -53,7 +54,7 @@ machine interrupted_publication()
     crashes? Trap
 {
     let id: [u8; 16] = "recovery-fixture";
-    mutable state: |sb|::Superblock = |sb|::superblock_new(@id, 8192);
+    mutable state: |sb|::Superblock = |sb|::superblock_new(@id, |sb|::MAX_PAGES);
     mutable target: [u8; 4096];
     mutable committed: [u8; 4096];
     mutable replacement: [u8; 4096];
@@ -64,9 +65,9 @@ machine interrupted_publication()
     |sb|::bitmap_set(@mutable state.bitmap, 2);
     |sb|::superblock_encode(@state, @mutable committed);
     state.generation = 3;
-    state.root_page = 8191;
+    state.root_page = |sb|::MAX_PAGES - 1;
     |sb|::bitmap_clear(@mutable state.bitmap, 2);
-    |sb|::bitmap_set(@mutable state.bitmap, 8191);
+    |sb|::bitmap_set(@mutable state.bitmap, |sb|::MAX_PAGES - 1);
     |sb|::superblock_encode(@state, @mutable replacement);
     interrupt(@id, @committed, @replacement, @mutable target, 8);
 
@@ -82,12 +83,12 @@ machine interrupted_publication()
         terminates by remaining
     {
         mutable selected: |sb|::Superblock;
-        check(|sb|::superblock_select_into(committed, target, id, 8192, @mutable selected) == 0);
+        check(|sb|::superblock_select_into(committed, target, id, |sb|::MAX_PAGES, @mutable selected) == 0);
         let newest: bool8 = remaining == 0;
-        check(|sb|::bitmap_is_allocated(@selected.bitmap, 8191) == newest);
+        check(|sb|::bitmap_is_allocated(@selected.bitmap, |sb|::MAX_PAGES - 1) == newest);
         check(|sb|::bitmap_is_allocated(@selected.bitmap, 2) != newest);
         transition newest {
-            true -> check(selected.generation == 3 && selected.root_page == 8191),
+            true -> check(selected.generation == 3 && selected.root_page == |sb|::MAX_PAGES - 1),
             false -> write_sector(id, committed, replacement, target, remaining, selected.generation, selected.root_page)
         }
     }
@@ -116,8 +117,8 @@ machine allocation_during_replacement()
     satisfies RecoveryTests::run
     crashes? Trap
 {
-    mutable committed: [u8; 2048];
-    mutable staged: [u8; 2048];
+    mutable committed: |sb|::AllocationMap;
+    mutable staged: |sb|::AllocationMap;
     // Freeing an old page in the staged map cannot make it available
     // before publication. Nor may we allocate a staged page twice.
     |sb|::bitmap_set(@mutable committed, 2);
@@ -126,4 +127,44 @@ machine allocation_during_replacement()
     check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, 5) in |sb|::AllocOutcome::Page);
     check(|sb|::bitmap_is_allocated(@staged, 4));
     check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, 5) in |sb|::AllocOutcome::Full);
+}
+
+// Occupy all but the final bit using alternating ownership. A partial
+// last byte must never return a page beyond the requested geometry.
+machine allocation_at_limit()
+    satisfies RecoveryTests::run
+    crashes? Trap
+{
+    mutable committed: |sb|::AllocationMap;
+    mutable staged: |sb|::AllocationMap;
+    check(committed.bytes.length == |sb|::BITMAP_BYTES && |sb|::MAX_PAGES == 31488);
+    fill(@mutable committed, @mutable staged, 0);
+    staged.bytes[3935] = 42;
+    check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, |sb|::MAX_PAGES - 1) in |sb|::AllocOutcome::Full);
+    check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, |sb|::MAX_PAGES) in |sb|::AllocOutcome::Page);
+    check(|sb|::bitmap_is_allocated(@staged, |sb|::MAX_PAGES - 1));
+    check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, |sb|::MAX_PAGES) in |sb|::AllocOutcome::Full);
+    |sb|::bitmap_clear(@mutable staged, 16385);
+    check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, |sb|::MAX_PAGES) in |sb|::AllocOutcome::Page);
+    check(|sb|::bitmap_is_allocated(@staged, 16385));
+}
+
+machine fill(
+    committed: @mutable |sb|::AllocationMap,
+    staged: @mutable |sb|::AllocationMap,
+    index: u64
+)
+    terminates by index -> |nat|::Nat::IncreasingTo(3936u64)
+{
+    match index < 3936 {
+        true -> {
+            committed.bytes[index] = 85;
+            staged.bytes[index] = 170;
+        },
+        false -> {}
+    };
+    transition index < 3936 {
+        true -> fill(committed, staged, index + 1),
+        false -> {}
+    }
 }

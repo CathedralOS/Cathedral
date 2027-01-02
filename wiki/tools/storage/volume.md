@@ -80,6 +80,27 @@ restoration and checks the resize, copy, sync, file length and bytes.
 The command returns failure even after successful restoration. After an
 unverified restoration, keep the backup and check the disk offline.
 
+### Grow an offline copy
+
+A volume extent contains the 8,192-byte envelope followed by 4 KiB pages.
+The largest supported extent is **128,983,040 bytes**, including 123 MiB
+for the engine. The offset and the guards outside the extent are separate.
+Older builds reject disks with more than 16,384 engine pages. Keep the
+original image and its matching tools. The saved F5 path still uses a
+32 MiB extent. Try this on a separate offline copy of a guarded desktop
+test image.
+
+```sh
+volume-cli open copy.raw 4096 33554432
+volume-cli grow copy.raw 4096 33554432 128983040
+volume-cli open copy.raw 4096 128983040
+```
+
+The second open checks the grown tree. Compare the reported identity with
+the original, and keep the verified backup until the guest has reopened
+the data. Run the [two-boot growth test](../boot/harness.md#grow-the-volume-between-boots)
+to exercise the installed storage service.
+
 ## Installation and upgrades
 
 ```text

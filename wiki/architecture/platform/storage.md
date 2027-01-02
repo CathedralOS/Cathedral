@@ -130,8 +130,11 @@ in `[4064..4096]`.
 
 - **Pages 0 and 1 (`superblock.omg`)**: alternating dual superblocks containing
   the volume identity (`[u8; 16]`), strictly monotonic `generation`, `page_count`,
-  `root_page`, `record_count`, and a 2048-byte (16,384-page / 64 MiB) allocation
-  bitmap. Recovery validates both copies, rejects identity or same-generation
+  `root_page`, `record_count`, and a 3,936-byte (31,488-page / 123 MiB) allocation
+  bitmap. The [page layout](../../../source/platform/libraries/storage-engine/format/page.omg)
+  reserves bytes 128 through 4063 for the map. The first 2,048 bytes
+  retain their old meaning. Disks with up to 16,384 pages keep the tail
+  zero, as before. Recovery validates both copies, rejects identity or same-generation
   conflicts, and selects the highest intact generation.
 - **Leaf pages (`leaf.omg`)**: packed lexicographically sorted `(key, value)`
   entries (`key <= 64 B`). Values up to `256 B` live inline so structural
@@ -146,7 +149,8 @@ in `[4064..4096]`.
 
 `begin_write` stages a copy of the committed superblock. Every `put` and
 `remove` allocates only pages that are free in *both* the committed and staged
-bitmaps, writes checksummed replacement pages along the root-to-leaf path, and
+bitmaps, skips entire bytes where their union has no free bits,
+writes checksummed replacement pages along the root-to-leaf path, and
 never overwrites any page reachable from the committed root. `abort` or power
 loss before superblock flush discards uncommitted state with zero log replay.
 `commit` bumps `generation`, seals the staged superblock, and writes it to slot
@@ -178,7 +182,10 @@ omega build --tests --psi-work-budget 200000000 source/platform/contracts/storag
 ```
 
 The first suite interrupts a simulated 4 KiB publication after each
-512-byte sector. It checks selection against both allocation maps. The
+512-byte sector with the new root at the highest representable page.
+It checks both allocation maps, a full disk, a partial final byte and
+reuse above the old limit. The [growth test](../../tools/boot/harness.md#grow-the-volume-between-boots)
+checks desktop state on both sides of an offline repack. The
 second reopens a 16-page byte array while an 8,193-byte replacement is
 staged, after abort, and after commit. It also exhausts a five-page
 volume during an overflow write, retries with a smaller value and checks

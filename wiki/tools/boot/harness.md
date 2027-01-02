@@ -240,6 +240,23 @@ its own saved copy of `on`. Both boots check the disk guards.
 The [hosted policy tests](../../../tools/hosted/matrix/bridge/clipboard_checks.omg)
 cover denial, expiry, replay, identity changes and malformed messages.
 
+### Grow the volume between boots
+
+Use the same external Signal build as the clipboard test.
+
+```sh
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 \
+  desktop-signal-grow 600000 256 "$QEMU" "$OVMF" "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+```
+
+After the first boot saves both applications' state and checks the two
+disk guards, the harness runs [offline growth](../storage/volume.md#grow-an-offline-copy)
+on the populated disk and its independent guard reference. It changes the
+extent from 32 MiB to 128,983,040 bytes. The second guest must read the
+saved Signal state, commit a change, reopen Notes and pass the guard
+comparison at the new size. The disk, reference and backups live under
+`build/boot-harness-rs/desktop-signal-grow/`.
+
 ### Upgrade and roll back Signal
 
 Keep the original `build/signal.cxe`. In the external workspace, change

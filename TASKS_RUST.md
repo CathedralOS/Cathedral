@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Grow a populated CoW desktop volume beyond 64 MiB
+
+- [Storage layout](wiki/architecture/platform/storage.md#on-disk-layout-4096-byte-pages) now derives the shared host, guest, memory and packer bounds from the available superblock bytes. The 3,936-byte allocation map holds 31,488 pages (123 MiB). The allocator skips fully occupied bytes in the union of both maps. Old disks retain their offsets and encoding. Old binaries reject the larger geometry.
+- [desktop-signal-grow](wiki/tools/boot/harness.md#grow-the-volume-between-boots) passed QEMU TCG on Linux x86-64 with 256 MiB and Rust-built Omega e2847167. Repacked 2,441 records between boots. Signal reopened and changed its state and Notes retained its copy. Both guard checks and offline open passed. Independently grew a 2,430-record copy, compared the backup and both guards, checked old-reader refusal and rejected a one-page oversize format and grow without changing the image.
+- Four recovery and three transaction tests passed on Psi and native, including torn publication at the final bitmap byte and mixed committed/staged allocations. Both storage clients, layout, ABI checks, harness and volume CLI self-tests and formatting passed.
+
 ### Exchange text between an external app and Notes
 
 - [Stock clipboard](wiki/architecture/distribution/documents.md#desktop-clipboard) accepts one bounded Interaction request after F8 then C or V. The owner verifies parent-seat delivery, focus, epoch, incarnation, stream and interruption cycle. No storage authority, handles, kernel API or durable clipboard. [Notes](wiki/architecture/distribution/apps/notes.md) validates the entire paste before editing.
