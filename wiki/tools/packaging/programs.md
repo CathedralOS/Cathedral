@@ -166,6 +166,14 @@ The harness passes the compiler its library path, executable search path
 and package cache. When invoking the user builder directly, export
 `OMEGA_CACHE_DIR` for dependencies pinned to Git.
 
+On a cache miss the builder captures Omega's native publication line
+(`published native output to ...`). The component must publish one
+shared library directly under the requested native output directory.
+The builder checks that path before extracting the component. A missing,
+ambiguous or unrecognized publication fails the build. Stale libraries and
+old launchers in the directory cannot select the input. Keep the full
+build paths free of line breaks and pass absolute, normalized roots.
+
 For component reuse the harness supplies the library root and the
 `cathedral_omega_kernel` executable as the digest tool. The builder records
 the library source tree and `packages.tsv` alongside the local package

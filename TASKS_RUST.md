@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Select only the component Omega published for the current build
+
+- The user builder captures Omega's native publication line and accepts one shared library directly in the requested output directory. Removed directory enumeration authority and fallback selection of old outputs. Changes to the compiler's message format will require coordination.
+- Tested renamed shared libraries in a project with spaces, multiple stale libraries and a stale launcher. A missing runtime and a successful build without native output both failed packaging without replacing the previous CXE. Rebuilding the renamed product reproduced the new image. On a saved QEMU disk both releases launched as Lighthouse, loaded and saved across the update with unchanged guards and stock receipt.
+- Builder self-tests and host checks for macOS ARM64, Windows x64 and Linux ARM64 passed. Linux x86-64 layout, ABI, 26 hosted checks, full smoke and OsEmu 27/27 passed. The standard desktop run is in progress.
+
 ### Match the compiler's named host products
 
 The nested chat harness now launches the chat_leaf and chat_matrix products. Exercised bidirectional delivery at the default depths, 13 and 66 on Linux x86-64. A single zero was correctly rejected as an invalid root depth. Updated command examples across the tool guides using the names from the respective build manifests. The command examples for other host platforms were checked against product declarations, not all executed.

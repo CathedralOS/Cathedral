@@ -19,10 +19,10 @@ From the repository root run
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/host/elf-trim tools/packaging/elf-trim/build.omg
-.\build\host\elf-trim\omega-program.exe --cathedral --title NOTES build/omega-cxe/distribution/applications/notes/native/program.cxe build/preview.cxe
+.\build\host\elf-trim\cathedral_elf_trim.exe --cathedral --title NOTES build/omega-cxe/distribution/applications/notes/native/program.cxe build/preview.cxe
 ```
 
-On Linux use `--target linux_x86_64` and `build/host/elf-trim/omega-program`.
+On Linux use `--target linux_x86_64` and `build/host/elf-trim/cathedral_elf_trim`.
 The same command accepts a linked or trimmed Cathedral ELF as input.
 For an existing CXE the tool validates the file and changes only the
 resource slots. Use uppercase stock titles to select built-in artwork. For custom artwork
@@ -44,13 +44,16 @@ images before opening the destination. Use a fresh output path. Publication
 and version selection are separate steps. The harness uses
 `--stage-cathedral <input.cxe> <output.cxe>` to validate and copy an
 existing file byte for byte, including its original title and icon.
+Use `--check-cathedral <input.cxe>` for the same validation without writing
+a destination. The named installer runs this check before the desktop
+size limit and volume update.
 
 ## Build and run
 
 ```bash
-omega --target windows_x86_64 --build-dir build/host/elf-trim tools/packaging/elf-trim/build.omg
-./build/host/elf-trim/omega-program.exe --self-test
-./build/host/elf-trim/omega-program.exe [--title <text> | --title-hex <hex>] <source.elf> <dest.elf>
+omega build --target windows_x86_64 --build-dir build/host/elf-trim tools/packaging/elf-trim/build.omg
+./build/host/elf-trim/cathedral_elf_trim.exe --self-test
+./build/host/elf-trim/cathedral_elf_trim.exe [--title <text> | --title-hex <hex>] <source.elf> <dest.elf>
 ```
 
 Check cross-target portability on Linux x86-64:
@@ -66,7 +69,7 @@ pass the 24 payload bytes as 48 hex digits in file order. This example
 draws a white square covering the whole icon.
 
 ```sh
-build/host/elf-trim/omega-program --title SAMPLE --icon-hex ff00ff1f0000000000000000000000000000000000000000 app.elf sample.elf
+build/host/elf-trim/cathedral_elf_trim --title SAMPLE --icon-hex ff00ff1f0000000000000000000000000000000000000000 app.elf sample.elf
 ```
 
 Malformed icons fail before opening the output file. Generic kernel
