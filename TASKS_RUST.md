@@ -6,6 +6,11 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Observe durable writes through input and display recovery
+
+- The pressure workload returned 805 after the display restart. Both Matrix levels reported a slot-zero forwarding timeout while Colors persisted its change. Use the existing submit-once save protocol for all five provider toggles. Observe the final save status before verifying pixels and preserve the original deadlines.
+- QEMU `matrix-desktop-pressure-test` passed with the capped spinner and restored both private colors after cold boot on the revised retirement worker.
+
 ### Profile the startup of a supplied CXE
 
 - Added `cathedral_symbols --profile` with the ordinary x64 interpreter and verified component text. Index symbol ranges once and sample the next instruction before each 257-step slice. Keep the original budget and service restrictions.
