@@ -1,0 +1,211 @@
+// Offline removal of a named application. Retain its object, child data
+// and revision history. Only a matching stock executable may be retired.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {db_fmt}/records.omg;
+use {storage_c}/metadata.omg;
+use disk/engine.omg;
+use disk/volume.omg;
+use installer/roots.omg;
+use installer/store.omg;
+use installer/selections.omg;
+use io.omg;
+
+public machine retire(
+    eng: @mutable |engine|::Engine,
+    vol: @mutable |volume|::HostVolume,
+    users: @|roots|::U64List,
+    name: @[u8],
+    previous: @[u8; 32]
+) -> bool8
+    requires users.count <= |roots|::MAX_USERS
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+{
+    let valid: bool8 = users.count > 0 && users.items[0] == 3 && eligible(name);
+    transition valid {
+        true -> blocks? stage(eng, vol, users, name, previous),
+        _ -> false
+    }
+
+    machine stage(
+        eng: @mutable |engine|::Engine,
+        vol: @mutable |volume|::HostVolume,
+        users: @|roots|::U64List,
+        name: @[u8],
+        previous: @[u8; 32]
+    ) -> bool8
+        requires users.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    {
+        mutable marker: [u8; 40];
+        |io|::copy_bytes(@mutable marker[..], 0, "CATHOLD1", 0, 8);
+        |io|::copy_bytes(@mutable marker[..], 8, @previous[..], 0, 32);
+        let content: |store|::PutContentOutcome = blocks? |store|::store_put_bytes(eng, vol, 0, @marker[..]);
+        transition content {
+            |store|::PutContentOutcome::Ok { manifest, len } -> blocks? each_user(eng, vol, users, name, previous, @manifest, 0),
+            _ -> false
+        }
+    }
+
+    machine each_user(
+        eng: @mutable |engine|::Engine,
+        vol: @mutable |volume|::HostVolume,
+        users: @|roots|::U64List,
+        name: @[u8],
+        previous: @[u8; 32],
+        marker: @[u8; 32],
+        index: u64
+    ) -> bool8
+        requires users.count <= |roots|::MAX_USERS && index <= users.count
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    {
+        let done: bool8 = match index < users.count {
+            true -> {
+                let root: u64 = users.items[index];
+                let changed: bool8 = match blocks? |store|::store_named(eng, vol, 0, root, name) {
+                    |store|::OptU64::Some { value as id } -> blocks? retire_one(eng, vol, root, id, name, previous, marker),
+                    |store|::OptU64::None -> root != 3 && |selections|::skipped(root, name, "already absent"),
+                    _ -> false
+                };
+                match changed {
+                    true -> blocks? each_user(eng, vol, users, name, previous, marker, index + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        };
+        done
+    }
+
+    machine retire_one(
+        eng: @mutable |engine|::Engine,
+        vol: @mutable |volume|::HostVolume,
+        root: u64,
+        id: u64,
+        name: @[u8],
+        previous: @[u8; 32],
+        marker: @[u8; 32]
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    {
+        let retired: bool8 = match blocks? |store|::store_read_head(eng, vol, 0, id) {
+            |records|::HeadOutcome::Valid { head } ->
+                match {
+                    head.parent != root || id <= 6 -> false,
+                    !|io|::bytes_eq(@head.manifest[..], @previous[..]) -> root != 3 && |selections|::preserved(root, name, @head.manifest),
+                    head.revision == 0 || head.revision == 0xffffffffffffffffu64 -> false,
+                    _ ->
+                        blocks? |store|::store_is_program(eng, vol, 0, previous) && blocks? set_program_type(eng, vol, root, id, name, false)
+                            && blocks? |roots|::publish_revision(eng, vol, id, root, head.revision + 1, false, marker, 40) && blocks? |selections|::verify(
+                            eng,
+                            vol,
+                            root,
+                            name,
+                            marker
+                        )
+                },
+            _ -> false
+        };
+        retired
+    }
+}
+
+// Single names only. A subtree path would also need to check every
+// ancestor against the template. Bootstrap slots have a separate owner.
+machine eligible(
+    name: @[u8]
+) -> bool8
+    reaches none
+    terminates?
+{
+    let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, "application/x-app-state");
+    name.length > 0 && parsed in |metadata|::MetadataOutcome::Valid && !|io|::bytes_eq(name, "Desktop") && !|io|::bytes_eq(name, "Notes") && !|io|::bytes_eq(
+        name,
+        "Colors"
+    )
+}
+
+// Preserve the name index and the parent. Change the edge metadata and
+// both type-index entries inside the caller's CoW transaction.
+public machine set_program_type(
+    eng: @mutable |engine|::Engine,
+    vol: @mutable |volume|::HostVolume,
+    parent: u64,
+    id: u64,
+    name: @[u8],
+    executable: bool8
+) -> bool8
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    let active: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, "application/x-executable");
+    let retired: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, "application/x-app-state");
+    let ok: bool8 = match active {
+        |metadata|::MetadataOutcome::Valid { value as program } ->
+            match retired {
+                |metadata|::MetadataOutcome::Valid { value as state } ->
+                    match executable {
+                        true -> blocks? retype(eng, vol, parent, id, @state, @program, true),
+                        false -> blocks? retype(eng, vol, parent, id, @program, @state, false)
+                    },
+                _ -> false
+            },
+        _ -> false
+    };
+    ok
+
+    machine retype(
+        eng: @mutable |engine|::Engine,
+        vol: @mutable |volume|::HostVolume,
+        parent: u64,
+        id: u64,
+        old: @|metadata|::Metadata,
+        replacement: @|metadata|::Metadata,
+        allow_current: bool8
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let edge: [u8; 18] = |records|::edge_key(0, parent, id);
+        let before: [u8; 64] = |metadata|::encode(old);
+        let after: [u8; 64] = |metadata|::encode(replacement);
+        mutable actual: [u8; 64];
+        let valid: bool8 = match blocks? |engine|::engine_get(eng, vol, @edge[..], @mutable actual[..]) {
+            |engine|::GetOutcome::Found { len } -> len == 64,
+            _ -> false
+        };
+        let result_ok: bool8 = match {
+            !valid -> false,
+            allow_current && |io|::bytes_eq(@actual[..], @after[..]) -> true,
+            |io|::bytes_eq(@actual[..], @before[..]) -> {
+                let remove: [u8; 50] = |records|::type_key(0, parent, @old.media_type, id);
+                let add: [u8; 50] = |records|::type_key(0, parent, @replacement.media_type, id);
+                let removed: |engine|::RemoveOutcome = blocks? |engine|::engine_remove(eng, vol, @remove[..]);
+                let inserted: |engine|::PutOutcome = blocks? |engine|::engine_put(eng, vol, @add[..], "");
+                let replaced: |engine|::PutOutcome = blocks? |engine|::engine_put(eng, vol, @edge[..], @after[..]);
+                removed in |engine|::RemoveOutcome::Removed && inserted in |engine|::PutOutcome::Inserted && replaced in |engine|::PutOutcome::Replaced
+            },
+            _ -> false
+        };
+        result_ok
+    }
+}
+
+public machine self_test(
+) -> bool8
+    reaches none
+    terminates?
+{
+    eligible("Signal") && !eligible("") && !eligible("Notes") && !eligible("Colors") && !eligible("Desktop") && !eligible("../Signal") && !eligible("Folder/Signal")
+        && !eligible(".")
+}

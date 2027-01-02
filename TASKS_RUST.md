@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Remove and restore independently built applications
+
+- Offline `@retire` requires the exact template program manifest. It publishes a non-executable head, changes the type index, retains child data and preserves private copies. Retain the selected marker digest and original CXE for reinstallation. This is not secure erasure.
+- Added a three-boot `desktop-signal-remove` check with positive checks for the remaining Tone tile and restored data. Shared revision publication rejects a conflicting history insertion and exhausted revision counters.
+- Passed harness and volume self-tests, format checks, guarded QEMU `desktop-signal-remove`, `desktop-omega-ui` and full two-boot `desktop` including the offline record verifier. On disposable disks verified private Tone preservation, marker restoration and unchanged bytes after rejected stale and absent requests.
+
 ### External executable without storage authority
 
 The [Signal permission test](wiki/tools/boot/harness.md#check-the-storage-permission-boundary)

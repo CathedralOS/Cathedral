@@ -29,6 +29,31 @@ public machine run_signal(
     terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
 {
+    let absent: bool8 = |qmp|::bytes_eq(phase, "removed");
+    transition absent {
+        true -> blocks? removed(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf),
+        false -> blocks? active(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, reboot, phase, sbuf)
+    }
+}
+
+machine active(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    reboot: bool8,
+    phase: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     let upgraded: bool8 = |qmp|::bytes_eq(phase, "upgrade");
     let denied: bool8 = |qmp|::bytes_eq(phase, "denied");
     let reverted: bool8 = |qmp|::bytes_eq(phase, "rollback");
@@ -213,4 +238,68 @@ machine panel(
         png_s,
         @capture.bytes[0..|qmp|::clamp_u64(capture.len, 1024)]
     )
+}
+
+// With only Tone on the second page, its orange note takes the former
+// Signal slot and the page arrow moves left. Require both parts.
+machine removed(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
+    mutable page: |ppm|::QueryList;
+    |ppm|::q_init(@mutable page);
+    let ready: bool8 = blocks? |ses|::click(flow, qb, st, 797, 720) && |ppm|::q_add_px(@mutable page, 619, 720, 48, 57, 80) && |ppm|::q_add_px(
+        @mutable page,
+        625,
+        720,
+        255,
+        187,
+        136
+    ) && |ppm|::q_add_px(@mutable page, 635, 720, 48, 57, 80) && |ppm|::q_add_px(@mutable page, 697, 720, 186, 201, 229) && |ppm|::q_add_px(
+        @mutable page,
+        760,
+        720,
+        16,
+        24,
+        39
+    ) && blocks? |ses|::scan_q(
+        flow,
+        qb,
+        font,
+        st,
+        serial_s,
+        ppm_s,
+        png_s,
+        out_dir,
+        allowed_panic,
+        @page,
+        |ses|::SER_NONE,
+        "",
+        0,
+        0,
+        "Signal removed and Tone still present",
+        sbuf
+    );
+    mutable capture: |qmp|::SmallBuf;
+    let saved: bool8 = ready && |ses|::join_path(out_dir, "signal-removed.png", @mutable capture) && blocks? |ppm|::copy_file_stream(
+        png_s,
+        @capture.bytes[0..|qmp|::clamp_u64(capture.len, 1024)]
+    );
+    match saved {
+        true -> |console|::Console::write_line("PASS: Signal absent from the live catalogue, Tone still listed"),
+        false -> {}
+    };
+    saved
 }

@@ -193,42 +193,66 @@ public machine put_object_bytes(
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     {
         let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, id);
-        let rev: u64 = match hr {
-            |records|::HeadOutcome::Valid { head } ->
-                match head.revision < 0xFFFF_FFFF_FFFF_FFFFu64 {
-                    true -> head.revision + 1u64,
-                    false -> 1u64
-                },
-            _ -> 1u64
-        };
-        let is_new: bool8 = match hr {
-            |records|::HeadOutcome::Err { error } ->
-                match error {
-                    |db_err|::StoreError::Missing -> true,
-                    _ -> false
-                },
-            _ -> false
-        };
-        let h: |records|::Head = |records|::Head { revision: rev, manifest: $manifest, len: len, parent: parent };
-        let enc: [u8; 56] = |records|::encode_head(@h);
-        let hk: [u8; 10] = |records|::head_key(0u8, id);
-        let ek: [u8; 18] = |records|::event_key(0u8, id, rev);
-        let o1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @enc[..]);
-        let o2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @enc[..]);
-        let ok1: bool8 = match o1 {
-            |heng|::PutOutcome::Err { error } -> false,
-            _ -> true
-        };
-        let ok2: bool8 = match o2 {
-            |heng|::PutOutcome::Err { error } -> false,
-            _ -> true
-        };
-        let ok3: bool8 = match is_new {
-            true -> blocks? put_edge(eng, vol, parent, id),
-            false -> true
-        };
-        ok1 && ok2 && ok3
+        let next: u64 = next_revision(hr);
+        next != 0 && blocks? publish_revision(eng, vol, id, parent, next, next == 1, manifest, len)
     }
+}
+
+machine next_revision(
+    current: |records|::HeadOutcome
+) -> u64
+    reaches none
+{
+    let next: u64 = match current {
+        |records|::HeadOutcome::Valid { head } ->
+            match head.revision > 0 && head.revision < 0xFFFF_FFFF_FFFF_FFFFu64 {
+                true -> head.revision + 1,
+                false -> 0
+            },
+        |records|::HeadOutcome::Err { error } ->
+            match error {
+                |db_err|::StoreError::Missing -> 1,
+                _ -> 0
+            }
+    };
+    next
+}
+
+// A new object needs a fresh edge. An update keeps that edge and all
+// children. Both paths must append a fresh revision in this transaction.
+public machine publish_revision(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    id: u64,
+    parent: u64,
+    revision: u64,
+    is_new: bool8,
+    manifest: @[u8; 32],
+    size: u64
+) -> bool8
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    let head: |records|::Head = |records|::Head {
+        revision: revision,
+        manifest: $manifest,
+        len: size,
+        parent: parent
+    };
+    let encoded: [u8; 56] = |records|::encode_head(@head);
+    let head_key: [u8; 10] = |records|::head_key(0, id);
+    let event_key: [u8; 18] = |records|::event_key(0, id, revision);
+    let published: bool8 = match blocks? |heng|::engine_put(eng, vol, @head_key[..], @encoded[..]) {
+        |heng|::PutOutcome::Inserted -> is_new && revision == 1,
+        |heng|::PutOutcome::Replaced -> !is_new && revision > 1,
+        _ -> false
+    };
+    let appended: bool8 = published && match blocks? |heng|::engine_put(eng, vol, @event_key[..], @encoded[..]) {
+        |heng|::PutOutcome::Inserted -> true,
+        _ -> false
+    };
+    appended && (!is_new || blocks? put_edge(eng, vol, parent, id))
 
     machine put_edge(
         eng: @mutable |heng|::Engine,
@@ -244,8 +268,8 @@ public machine put_object_bytes(
         let empty: [u8; 0] = "";
         let o: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @tk[..], @empty[..]);
         let outcome: bool8 = match o {
-            |heng|::PutOutcome::Err { error } -> false,
-            _ -> true
+            |heng|::PutOutcome::Inserted -> true,
+            _ -> false
         };
         outcome
     }
@@ -432,4 +456,17 @@ public machine collect_stock_roots(
         $cur = key;
         blocks? loop_h(eng, vol, cur, found, hbuf, out)
     }
+}
+
+public machine revision_self_test(
+) -> bool8
+    reaches none
+{
+    mutable head: |records|::Head;
+    head.revision = 1;
+    let next: u64 = next_revision(|records|::HeadOutcome::Valid { head: head });
+    head.revision = 0xFFFF_FFFF_FFFF_FFFFu64;
+    next == 2 && next_revision(|records|::HeadOutcome::Valid { head: head }) == 0 && next_revision(|records|::HeadOutcome::Err {
+        error: |db_err|::StoreError::Corrupt
+    }) == 0 && next_revision(|records|::HeadOutcome::Err { error: |db_err|::StoreError::Missing }) == 1
 }

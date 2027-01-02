@@ -80,6 +80,18 @@ for replacement rules. `REALM_PROGRAM` lists candidates. `STOCK_SELECTED`
 identifies the template digest to pass on the next successful update.
 Use it only after a verified install. Diagnostics list private overrides.
 
+To remove a top-level named application from the launcher, supply
+`@retire` in place of the source and the exact selected manifest, for example
+
+```sh
+volume-cli install "$image" 4096 33554432 desktop 0 Signal @retire "$previous"
+```
+
+Keep the new `STOCK_SELECTED` digest for reinstallation, together with the
+CXE you want to restore. The installer preserves the app's children,
+history and private overrides. This operation does not erase data.
+Nested paths and the Desktop, Notes and Colors slots are excluded.
+
 Run the installer offline with exclusive access to the image and a trusted
 directory. [Backup and recovery](../../../tools/storage/installer/backup.omg)
 use the BLAKE3 digest of the entire input file, including bytes outside the

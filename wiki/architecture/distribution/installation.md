@@ -94,3 +94,15 @@ refresh when their staged records exceed the logical quota. Live/pinned excess
 still refuses the entire installation. This resolves the case where enough old
 revisions remained for Split's addition to cross the quota after the earlier
 stock-copy stage had already finished below it.
+
+## Retiring an application
+
+[Retirement](../../../tools/storage/installer/retirement.omg) requires the
+exact current executable manifest in the template. Matching copies get
+a non-executable revision containing `CATHOLD1` and the previous manifest
+digest. Publication changes the parent type index and head together.
+The object keeps its name, identity, children and revision history. Missing
+copies stay absent during retirement and differing private copies stay
+launchable. A later installation against the marker digest restores the
+executable type. Keep the release file for that operation. Retirement
+does not guarantee erasure or revoke separately installed copies.
