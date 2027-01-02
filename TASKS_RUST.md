@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Layout trait migration and detached hardware checks
+
+- Updated the remaining hardware facts, VirtIO, UEFI and callback fixture to the current Layout trait. Compared all 16 source files with a formatted baseline changing only the conformance name, redundant plan visibility and stale comment. The callback constant spells its concrete LayoutStorage carrier for native export.
+- Checked all three hardware packages for UEFI x86-64. Repaired the paging reviewer's generated executable path and documented the needed process environment. Reviewer self-test, detached target review and Linux exercise passed. The Windows x86-64 producer, consumer and host built and ran under Wine. The normal fixture returned 0 and an isolated producer accepting the wrong page count returned 2. Physical hardware was not exercised.
+- Fresh externally built application and both guarded desktop-signal boots passed on the updated platform comments and formatting.
+
 ### Concurrent tool preparation and saved desktop updates
 
 - The harness waits on a per-tool lock before checking the cache. Saved desktop preparation and use take a nonblocking adjacent disk lock shared with named installation. The low-level CLI, alternate file names and independently launched guests still require operator coordination.

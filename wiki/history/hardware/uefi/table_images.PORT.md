@@ -183,12 +183,12 @@ From a Linux checkout with Omega and Wine on the path:
 
 ```sh
 for part in producer consumer host; do
-    omega --target windows_x86_64 --build-dir "build/uefi-table-$part" \
+    omega build --target windows_x86_64 --build-dir "build/uefi-table-$part" \
         "tools/checks/uefi/table-image/$part/build.omg" || exit 1
 done
 cp build/uefi-table-producer/cathedral_mock_boot.dll build/uefi-table-host/
 cp build/uefi-table-consumer/cathedral_boot_consumer.dll build/uefi-table-host/
-(cd build/uefi-table-host && wine ./omega-program.exe)
+(cd build/uefi-table-host && wine ./cathedral_boot_fixture_host.exe)
 ```
 
 On Windows the same three build commands produce DLLs and an executable that
