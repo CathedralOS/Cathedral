@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Limit region cleanup to completed backing releases
+
+- Record the smallest half-open interval containing all regions that reached zero backing since the last drain. Empty turns skip the frame table entirely. UEFI rechecks actual backing and frame-list presence for every candidate. Keep allocation rollback direct and refund at most eight pages per accounting step.
+- Native and Psi agreed on two retirement tests and four scheduler tests. The final reader retained all 17 pages until surrender, then the worker refunded 8, 8 and 1. Full-capacity scheduler churn kept equal root turns and sibling rotation across 124 rounds.
+- QEMU `shared-ipc-test`, `ipc-test` and both boots of `matrix-desktop-pressure-test` passed with this kernel. The last workload used the separately committed provider-save fix after diagnosing return 805.
+
 ### Observe durable writes through input and display recovery
 
 - The pressure workload returned 805 after the display restart. Both Matrix levels reported a slot-zero forwarding timeout while Colors persisted its change. Use the existing submit-once save protocol for all five provider toggles. Observe the final save status before verifying pixels and preserve the original deadlines.

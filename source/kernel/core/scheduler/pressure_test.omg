@@ -115,3 +115,77 @@ public machine repeated_reclamation()
         cycle(s, i + 1);
     }
 }
+
+// Root 0 is a single ready task. Root 1 owns every remaining slot.
+// Replacing a leaf between turns must not buy its branch extra CPU or
+// move a continuously ready sibling behind the replacement.
+public machine full_pool_branch_fairness()
+    satisfies SchedulerPressure::run
+    crashes? Trap
+    terminates?
+{
+    mutable scheduler: |tasks|::Scheduler = |tasks|::scheduler_new(32);
+    fill(@mutable scheduler, 0);
+    check(|tasks|::scheduler_vacancy(@scheduler) in |shares|::SlotOutcome::None);
+    round(@mutable scheduler, 0);
+
+    machine fill(
+        scheduler: @mutable |tasks|::Scheduler,
+        slot: u64
+    )
+        requires slot <= 32
+        crashes? Trap
+        terminates by 32u64 - slot
+    {
+        match slot < 32 {
+            true -> {
+                check(slot < 2 || |tasks|::scheduler_set_parent(scheduler, slot, 1));
+                check(|tasks|::scheduler_admit(scheduler, slot) in |tasks|::AdmitOutcome::Ok);
+            },
+            false -> {}
+        };
+        transition slot < 32 {
+            true -> fill(scheduler, slot + 1),
+            false -> {}
+        }
+    }
+
+    machine round(
+        scheduler: @mutable |tasks|::Scheduler,
+        turn: u64
+    )
+        requires turn <= 124
+        crashes? Trap
+        terminates by 124u64 - turn
+    {
+        match turn < 124 {
+            true -> {
+                let next: u64 = 1 + turn % 31;
+                let now: u64 = turn * 2;
+                check(picked(|tasks|::scheduler_advance(scheduler, |tasks|::Event::Timer, now, true), 0));
+                check(picked(|tasks|::scheduler_advance(scheduler, |tasks|::Event::Timer, now, false), 0));
+                let replacement: u64 = 2 + ((turn + 11) % 30);
+                check(|tasks|::scheduler_cancel(scheduler, replacement));
+                check(|tasks|::scheduler_reap(scheduler, replacement));
+                check(picked(|tasks|::scheduler_vacancy(scheduler), replacement));
+                check(|tasks|::scheduler_admit(scheduler, replacement) in |tasks|::AdmitOutcome::Ok);
+                check(picked(|tasks|::scheduler_advance(scheduler, |tasks|::Event::Yield, now + 1, false), next));
+            },
+            false -> {}
+        };
+        transition turn < 124 {
+            true -> round(scheduler, turn + 1),
+            false -> {}
+        }
+    }
+
+    machine picked(
+        choice: |shares|::SlotOutcome,
+        expected: u64
+    ) -> bool8 {
+        transition choice {
+            |shares|::SlotOutcome::Some { slot } -> (slot == expected),
+            _ -> (false)
+        }
+    }
+}

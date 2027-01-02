@@ -72,3 +72,17 @@ validates both directions before changing either side.
 [Mapping policy](../../../source/kernel/core/user_tasks/memory/mappings.omg) decides which virtual slot a task can use.
 The [address-space ledger](../../../source/kernel/core/user_tasks/memory/region_slots.omg) tracks the backing pages
 and guards each mapping, seal and unmap.
+
+The last owner, peer or reader must leave before retirement refunds any
+backing. Each step refunds up to eight pages. Only the final nonzero-to-zero
+transition adds a candidate to the physical cleanup interval.
+[UEFI memory cleanup](../../../source/kernel/boot/uefi/runtime/execution/session_memory.omg)
+drains that interval before reuse, rechecks each charge and frame list,
+and frees the whole list once. Allocation rollback frees its partial list
+directly. An empty turn visits no region entries.
+
+Run `omega build --compare-tests source/kernel/core/user_tasks/build.omg`
+for [final-reader, refund and interval tests](../../../source/kernel/core/user_tasks/retirement_test.omg).
+The [scheduler pressure tests](../../../source/kernel/core/scheduler/pressure_test.omg)
+in `source/kernel/core/scheduler/build.omg` check equal root turns and sibling
+rotation across 124 rounds of slot replacement at full capacity.

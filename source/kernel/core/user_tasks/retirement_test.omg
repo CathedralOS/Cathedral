@@ -1,0 +1,82 @@
+use retirement.omg;
+use memory/regions.omg;
+use capacity/funding.omg;
+
+public trait RetirementTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    condition: bool8
+)
+    crashes? Trap
+{
+    transition condition {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine final_reader_and_batch_refunds()
+    satisfies RetirementTests::run
+{
+    mutable memory: |regions|::Regions;
+    mutable pending: |retirement|::Retirement;
+    mutable limits: [u64; 31];
+    limits[2] = 17;
+    mutable accounts: |funding|::Funding = |funding|::funding_new(limits);
+    check(|funding|::funding_charge(@mutable accounts, 2, 17) in |funding|::FundingStatus::Ok);
+    memory.entries[2231].has_account = true;
+    memory.entries[2231].account = 2;
+    memory.entries[2231].pages = 17;
+    |retirement|::retirement_set_backed(@mutable pending, 2231, 17);
+    |retirement|::retirement_hold(@mutable memory, 2231);
+    |retirement|::retirement_hold(@mutable memory, 2231);
+    |retirement|::retirement_hold(@mutable memory, 2231);
+    |retirement|::retirement_unref_later(@mutable pending, 2231);
+    |retirement|::retirement_unref_later(@mutable pending, 2231);
+    let held: |retirement|::ReclaimStep = |retirement|::retirement_settle(@mutable pending, @mutable memory, @mutable accounts);
+    check(held.done && held.refunded == 0 && memory.entries[2231].read_refs == 1);
+    check(!pending.retirement_pending && pending.total_backed == 17 && accounts.used[2] == 17);
+    check(|retirement|::retirement_take_unbacked(@mutable pending).end == 0);
+    |retirement|::retirement_unref_later(@mutable pending, 2231);
+    let first: |retirement|::ReclaimStep = |retirement|::retirement_settle(@mutable pending, @mutable memory, @mutable accounts);
+    check(!first.done && first.refunded == 8 && memory.entries[2231].retiring);
+    check(pending.retirement_pending && pending.total_backed == 9 && accounts.used[2] == 9);
+    check(|retirement|::retirement_take_unbacked(@mutable pending).end == 0);
+    let second: |retirement|::ReclaimStep = |retirement|::retirement_settle(@mutable pending, @mutable memory, @mutable accounts);
+    check(!second.done && second.refunded == 8 && pending.total_backed == 1 && accounts.used[2] == 1);
+    check(|retirement|::retirement_take_unbacked(@mutable pending).end == 0);
+    let last: |retirement|::ReclaimStep = |retirement|::retirement_settle(@mutable pending, @mutable memory, @mutable accounts);
+    check(last.done && last.refunded == 1 && !memory.entries[2231].retiring);
+    check(!pending.retirement_pending && pending.total_backed == 0 && accounts.used[2] == 0);
+    let released: |retirement|::UnbackedRange = |retirement|::retirement_take_unbacked(@mutable pending);
+    check(released.first == 2231 && released.end == 2232);
+    let again: |retirement|::ReclaimStep = |retirement|::retirement_reclaim_step(@mutable pending, @mutable memory, @mutable accounts, 2231);
+    check(again.done && again.refunded == 0);
+    check(|retirement|::retirement_take_unbacked(@mutable pending).end == 0);
+}
+
+machine combine_releases_before_drain()
+    satisfies RetirementTests::run
+{
+    mutable pending: |retirement|::Retirement;
+    |retirement|::retirement_set_backed(@mutable pending, 64, 1);
+    |retirement|::retirement_set_backed(@mutable pending, 63, 1);
+    |retirement|::retirement_set_backed(@mutable pending, 65, 1);
+    |retirement|::retirement_set_backed(@mutable pending, 66, 1);
+    |retirement|::retirement_set_backed(@mutable pending, 64, 0);
+    |retirement|::retirement_set_backed(@mutable pending, 63, 0);
+    |retirement|::retirement_set_backed(@mutable pending, 66, 0);
+    let released: |retirement|::UnbackedRange = |retirement|::retirement_take_unbacked(@mutable pending);
+    check(released.first == 63 && released.end == 67);
+    check(pending.total_backed == 1 && pending.backed_pages[65] == 1);
+    check(|retirement|::retirement_take_unbacked(@mutable pending).end == 0);
+}
