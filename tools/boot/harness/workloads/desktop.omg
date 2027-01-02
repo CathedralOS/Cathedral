@@ -324,6 +324,8 @@ machine run_desktop_boots<'a>(
     let rc1: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre1[..], memory_mib, qemu_exe, oa, staged, disk_arg);
     let outcome: i32 = match {
         rc1 != 0 -> rc1,
+        |u|::bytes_eq(mode, "desktop-signal-update") && !(blocks? |bnd|::replace_signal(repo, out_dir, |u|::pslice(@staged.disk_path), vcli_bin, false)) ->
+            |u|::fail("boot: Signal upgrade failed"),
         |u|::bytes_eq(mode, "desktop-omega-ui") && !(blocks? |stock_upgrade|::apply(repo, vcli_bin, out_dir, |u|::pslice(@staged.disk_path))) ->
             |u|::fail("boot: stock upgrade between desktop boots failed"),
         |modes|::is_desktop_latency(mode) && !(blocks? |qemu|::preserve_first_boot_serial(out_dir)) ->
@@ -332,9 +334,26 @@ machine run_desktop_boots<'a>(
             let sp2: @'a [u8] = |modes|::desktop_spec_for_mode(mode, true);
             let pre2: [@'a [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp2];
             let rc2: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre2[..], memory_mib, qemu_exe, oa, staged, disk_arg);
-            match rc2 == 0 && staged.has_verify {
-                true -> blocks? run_verify_desktop(repo, vcli_bin, |u|::pslice(@staged.verify_args_path)),
-                false -> rc2
+            match {
+                rc2 != 0 -> rc2,
+                |u|::bytes_eq(mode, "desktop-signal-update") -> {
+                    let reverted: bool8 = blocks? |bnd|::replace_signal(repo, out_dir, |u|::pslice(@staged.disk_path), vcli_bin, true);
+                    let rollback: [@'a [u8]; 7] = [
+                        "--run",
+                        out_dir,
+                        timeout_ms,
+                        font_hex,
+                        aux_bin,
+                        wl,
+                        "1,1,0,8,80,0,0,0|rollback|"
+                    ];
+                    match reverted {
+                        true -> blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @rollback[..], memory_mib, qemu_exe, oa, staged, disk_arg),
+                        false -> |u|::fail("boot: Signal rollback failed")
+                    }
+                },
+                staged.has_verify -> blocks? run_verify_desktop(repo, vcli_bin, |u|::pslice(@staged.verify_args_path)),
+                _ -> rc2
             }
         }
     };

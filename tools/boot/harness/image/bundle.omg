@@ -1263,6 +1263,7 @@ public machine accelerated_preview(
 machine stage_preview(
     repo: @[u8],
     image: @[u8],
+    output: @[u8],
     out_dir: @[u8],
     tp: @ToolPaths,
     dest: @mutable |u|::PathBuf
@@ -1272,14 +1273,8 @@ machine stage_preview(
     reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardError
 {
     mutable src: |u|::PathBuf;
-    let ready: bool8 = |u|::p_join(repo, image, @mutable src) && (blocks? |u|::is_regular_file(|u|::pslice(@src))) && |u|::p_join(
-        out_dir,
-        match tp.reuse {
-            true -> "programs/preview-refresh.cxe",
-            false -> "programs/preview.cxe"
-        },
-        dest
-    ) && (blocks? stage_native(repo, |u|::pslice(@src), |u|::pslice(dest), tp));
+    let ready: bool8 = |u|::p_join(repo, image, @mutable src) && (blocks? |u|::is_regular_file(|u|::pslice(@src))) && |u|::p_join(out_dir, output, dest)
+        && (blocks? stage_native(repo, |u|::pslice(@src), |u|::pslice(dest), tp));
     let outcome: bool8 = match ready {
         true -> true,
         false -> {
@@ -1310,22 +1305,81 @@ machine stage_preview(
     }
 }
 
-machine append_preview(
-    args: @mutable |u|::OutBuf,
-    path: @[u8],
-    install: bool8
+public machine signal_mode(
+    mode: @[u8]
 ) -> bool8
     reaches none
 {
-    path.length == 0 || (
-        |u|::o_append(args, "Preview\n") && |u|::o_append(args, path) && |u|::o_append(
-            args,
-            match install {
-                true -> "\n-\n",
-                false -> "\n"
-            }
-        )
+    |u|::bytes_eq(mode, "desktop-signal") || |u|::bytes_eq(mode, "desktop-signal-update")
+}
+
+machine stage_signal(
+    repo: @[u8],
+    mode: @[u8],
+    out_dir: @[u8],
+    tp: @ToolPaths,
+    original: @mutable |u|::PathBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardError
+{
+    mutable replacement: |u|::PathBuf;
+    blocks? stage_preview(repo, "build/signal.cxe", "programs/preview.cxe", out_dir, tp, original) && (!|u|::bytes_eq(mode, "desktop-signal-update")
+        || blocks? stage_preview(repo, "build/signal-update.cxe", "programs/signal-update.cxe", out_dir, tp, @mutable replacement))
+}
+
+// Rebuild the full installer request on the same offline disk. Only the
+// executable changes. The existing users, data and stock receipt travel together.
+public machine replace_signal(
+    repo: @[u8],
+    out_dir: @[u8],
+    disk: @[u8],
+    cli: @[u8],
+    rollback: bool8
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable plan: EntryPlan;
+    mutable raw: |u|::OutBuf;
+    mutable path: |u|::PathBuf;
+    mutable tools: ToolPaths;
+    mutable result: StageResult;
+    tools.reuse = true;
+    let program: @[u8] = match rollback {
+        true -> "programs/preview.cxe",
+        false -> "programs/signal-update.cxe"
+    };
+    |u|::p_join(out_dir, "preview-plan.tsv", @mutable path) && blocks? |u|::read_file_out(|u|::pslice(@path), @mutable raw) && raw.len < |u|::OUT_CAP
+        && preview_plan(|u|::oslice(@raw), @mutable plan) && plan.has_disk && plan.stock_desktop && fits_install(plan.prog_count, plan.realm_count, true)
+        && |u|::p_set(@mutable tools.volume_cli, cli) && |u|::p_join(out_dir, program, @mutable path) && blocks? write_and_install(
+        repo,
+        out_dir,
+        disk,
+        @plan,
+        @tools,
+        |u|::pslice(@path),
+        false,
+        true,
+        @mutable result
     )
+}
+
+machine append_preview(
+    args: @mutable |u|::OutBuf,
+    path: @[u8],
+    install: bool8,
+    prior: @[u8]
+) -> bool8
+    reaches none
+{
+    path.length == 0 || (|u|::o_append(args, "Preview\n") && |u|::o_append(args, path) && |u|::o_append(args, "\n") && (!install || |stock_receipt|::previous(
+        prior,
+        "Preview",
+        args
+    )))
 }
 
 // A full build owns the plan, EFI files and numbered desktop programs.
@@ -1380,7 +1434,14 @@ public machine refresh_preview(
         "elf-trim",
         @mutable tp.elf_trim
     )) && (blocks? existing(repo, target, "volume-cli", @mutable tp.volume_cli)) && (blocks? existing(repo, target, "qemu-runner", @mutable tp.qemu_runner))
-        && |u|::p_set(qr_bin, |u|::pslice(@tp.qemu_runner)) && (blocks? stage_preview(repo, "build/preview.cxe", out_dir, @tp, @mutable path));
+        && |u|::p_set(qr_bin, |u|::pslice(@tp.qemu_runner)) && (blocks? stage_preview(
+        repo,
+        "build/preview.cxe",
+        "programs/preview-refresh.cxe",
+        out_dir,
+        @tp,
+        @mutable path
+    ));
     tp.replacement = path;
     let ok: bool8 = ready && (blocks? install_or_reuse(repo, out_dir, mode, @plan, @tp, |u|::oslice(@raw), res));
     res.ok = ok;
@@ -1645,9 +1706,9 @@ machine stage_disk_volume(
         mutable preview: |u|::PathBuf;
         let extra: bool8 = match {
             tp.reuse -> |u|::p_set(@mutable preview, |u|::pslice(@tp.replacement)),
-            |u|::bytes_eq(mode, "desktop-signal") ->
-                plan.realm_count < MAX_REALM && blocks? stage_preview(repo, "build/signal.cxe", out_dir, tp, @mutable preview),
-            preview_mode(mode) -> plan.realm_count < MAX_REALM && blocks? stage_preview(repo, "build/preview.cxe", out_dir, tp, @mutable preview),
+            signal_mode(mode) -> plan.realm_count < MAX_REALM && blocks? stage_signal(repo, mode, out_dir, tp, @mutable preview),
+            preview_mode(mode) ->
+                plan.realm_count < MAX_REALM && blocks? stage_preview(repo, "build/preview.cxe", "programs/preview.cxe", out_dir, tp, @mutable preview),
             _ -> true
         };
         let outcome: bool8 = match ok_tr && extra && fits_install(plan.prog_count, plan.realm_count, preview.len != 0) {
@@ -1741,6 +1802,61 @@ machine stage_disk_volume(
         };
         outcome
     }
+}
+
+machine write_and_install(
+    repo: @[u8],
+    out_dir: @[u8],
+    disk_p: @[u8],
+    plan: @EntryPlan,
+    tp: @ToolPaths,
+    preview: @[u8],
+    write_verify: bool8,
+    reuse_disk: bool8,
+    res: @mutable StageResult
+) -> bool8
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
+{
+    mutable args_buf: |u|::OutBuf;
+    mutable args_path: |u|::PathBuf;
+    mutable at_arg: |u|::PathBuf;
+    mutable receipt: |stock_receipt|::Receipt;
+    let ok_w: bool8 = (blocks? |stock_receipt|::load(disk_p, reuse_disk, @mutable receipt)) && build_install_args(
+        out_dir,
+        disk_p,
+        plan,
+        |u|::oslice(@receipt.prior),
+        @mutable args_buf
+    ) && append_preview(@mutable args_buf, preview, true, |u|::oslice(@receipt.prior)) && |u|::p_join(
+        out_dir,
+        match tp.reuse {
+            true -> "preview-refresh.args",
+            false -> "install.args"
+        },
+        @mutable args_path
+    ) && (blocks? |u|::write_file(|u|::pslice(@args_path), |u|::oslice(@args_buf))) && |u|::p_set(@mutable at_arg, "@") && |u|::p_append(
+        @mutable at_arg,
+        |u|::pslice(@args_path)
+    );
+    let ok_v: bool8 = match ok_w && write_verify {
+        true -> {
+            let ok_vb: bool8 = build_verify_args(out_dir, disk_p, plan, @mutable args_buf) && append_preview(@mutable args_buf, preview, false, "")
+                && |u|::p_join(out_dir, "verify-desktop.args", @mutable res.verify_args_path) && (blocks? |u|::write_file(
+                |u|::pslice(@res.verify_args_path),
+                |u|::oslice(@args_buf)
+            ));
+            res.has_verify = ok_vb;
+            ok_vb
+        },
+        false -> ok_w
+    };
+    let outcome: bool8 = match ok_v {
+        true -> blocks? |stock_receipt|::install(repo, |u|::pslice(@tp.volume_cli), |u|::pslice(@at_arg), @receipt),
+        false -> false
+    };
+    outcome
 
     machine build_install_args(
         out_dir: @[u8],
@@ -1836,61 +1952,6 @@ machine stage_disk_volume(
                 }
             },
             false -> true
-        };
-        outcome
-    }
-
-    machine write_and_install(
-        repo: @[u8],
-        out_dir: @[u8],
-        disk_p: @[u8],
-        plan: @EntryPlan,
-        tp: @ToolPaths,
-        preview: @[u8],
-        write_verify: bool8,
-        reuse_disk: bool8,
-        res: @mutable StageResult
-    ) -> bool8
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
-    {
-        mutable args_buf: |u|::OutBuf;
-        mutable args_path: |u|::PathBuf;
-        mutable at_arg: |u|::PathBuf;
-        mutable receipt: |stock_receipt|::Receipt;
-        let ok_w: bool8 = (blocks? |stock_receipt|::load(disk_p, reuse_disk, @mutable receipt)) && build_install_args(
-            out_dir,
-            disk_p,
-            plan,
-            |u|::oslice(@receipt.prior),
-            @mutable args_buf
-        ) && append_preview(@mutable args_buf, preview, true) && |u|::p_join(
-            out_dir,
-            match tp.reuse {
-                true -> "preview-refresh.args",
-                false -> "install.args"
-            },
-            @mutable args_path
-        ) && (blocks? |u|::write_file(|u|::pslice(@args_path), |u|::oslice(@args_buf))) && |u|::p_set(@mutable at_arg, "@") && |u|::p_append(
-            @mutable at_arg,
-            |u|::pslice(@args_path)
-        );
-        let ok_v: bool8 = match ok_w && write_verify {
-            true -> {
-                let ok_vb: bool8 = build_verify_args(out_dir, disk_p, plan, @mutable args_buf) && append_preview(@mutable args_buf, preview, false)
-                    && |u|::p_join(out_dir, "verify-desktop.args", @mutable res.verify_args_path) && (blocks? |u|::write_file(
-                    |u|::pslice(@res.verify_args_path),
-                    |u|::oslice(@args_buf)
-                ));
-                res.has_verify = ok_vb;
-                ok_vb
-            },
-            false -> ok_w
-        };
-        let outcome: bool8 = match ok_v {
-            true -> blocks? |stock_receipt|::install(repo, |u|::pslice(@tp.volume_cli), |u|::pslice(@at_arg), @receipt),
-            false -> false
         };
         outcome
     }
@@ -1998,12 +2059,12 @@ public machine stage_profile(
                     || files_fixture(@mutable plan));
                 match ok_parse {
                     true -> {
-                        plan.cxe = |stock|::interactive(mode) || |u|::bytes_eq(mode, "desktop-files") || |u|::bytes_eq(mode, "desktop-signal");
+                        plan.cxe = |stock|::interactive(mode) || |u|::bytes_eq(mode, "desktop-files") || signal_mode(mode);
                         mutable marker: |u|::PathBuf;
                         mutable template: |u|::OutBuf;
-                        (blocks? build_pack_and_disk(repo, compiler, out_dir, mode, persistent_disk, @plan, tp, @mutable startup_env, res)) && (!preview_mode(mode)
-                            || (res.has_disk && |u|::p_join(out_dir, "preview-plan.tsv", @mutable marker) && |u|::o_append(@mutable template, "CXE\t1\n")
-                            && |u|::o_append(@mutable template, |u|::oslice(@entries_raw)) && (blocks? |u|::write_file(
+                        (blocks? build_pack_and_disk(repo, compiler, out_dir, mode, persistent_disk, @plan, tp, @mutable startup_env, res)) && ((!preview_mode(mode)
+                            && !|u|::bytes_eq(mode, "desktop-signal-update")) || (res.has_disk && |u|::p_join(out_dir, "preview-plan.tsv", @mutable marker)
+                            && |u|::o_append(@mutable template, "CXE\t1\n") && |u|::o_append(@mutable template, |u|::oslice(@entries_raw)) && (blocks? |u|::write_file(
                             |u|::pslice(@marker),
                             |u|::oslice(@template)
                         ))))

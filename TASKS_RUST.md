@@ -6,6 +6,19 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### External executable upgrade and rollback on a populated disk
+
+[desktop-signal-update](wiki/tools/boot/harness.md#upgrade-and-roll-back-signal)
+stages two independent CXEs and issues verified installer requests using
+the previous template selection between guarded boots. On Linux with
+Rust-built Omega e2847167 the harness self-test, format check and all
+three QEMU runs passed. Two separate external projects produced Signal
+with blue and purple panels. Preview selections were c99093af, d9bbb6ae,
+then c99093af. Verified 1996, 2434 and 2437 prepared records respectively.
+The second release reopened On and saved Off. The original then reopened
+Off and saved On again. This covers offline compatible revisions. Removal
+and incompatible state migration are separate work.
+
 ### Verified offline recovery images
 
 Install and hierarchy upgrades now share generation-specific full-image backups.

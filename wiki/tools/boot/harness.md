@@ -200,7 +200,7 @@ build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 \
   desktop-signal 600000 256 "$QEMU" "$OVMF" "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
 ```
 
-Only `desktop-signal` reads this file. It stages it at the Preview path
+The Signal modes stage this file at the Preview path
 on a disposable disk without touching `build/preview.cxe` or the saved
 interactive volume. The [test](../../../tools/boot/desktop/runner/workloads_signal.omg)
 waits for Signal's icon on the second catalogue page, launches it and
@@ -209,6 +209,28 @@ color and produce a fresh commit record. After close and reclamation
 the guest boots again on the same disk, verifies the changed state and
 switches back. Both boots check disk guards. Inspect `signal-on.png`
 and `signal-off.png` under `build/boot-harness-rs/desktop-signal/`.
+
+### Upgrade and roll back Signal
+
+Keep the original `build/signal.cxe`. In the external workspace, change
+`panel.color` in `source/signal/signal.omg` from `0x182637` to `0x362544`.
+Rebuild with the same `--build-app` command. After a successful build, run
+
+```sh
+cp "$project/build/omega-cxe/signal/program.cxe" build/signal-update.cxe
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 \
+  desktop-signal-update 600000 256 "$QEMU" "$OVMF" "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+```
+
+The harness checks both executables before boot. On one disposable disk,
+the first release saves On. After an offline install, the updated program
+must show On against the purple panel and save Off. Reinstalling the
+original program must then show Off against the original blue panel.
+The installer uses the last verified `STOCK_SELECTED Preview` manifest
+on each replacement. It keeps the user data on the current disk throughout.
+Each of the three QEMU processes checks the guard regions on exit.
+The updated screenshots are `signal-update-on.png` and `signal-update-off.png`
+in `build/boot-harness-rs/desktop-signal-update/`.
 
 ## Try an independently built app
 
@@ -492,7 +514,7 @@ disk verification can fall outside these intervals. Reject failed runs
 from a timing sample and retain their diagnostics. The serial, pixel and
 disk assertions still determine success.
 
-Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-signal`, `desktop-files`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
+Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-signal`, `desktop-signal-update`, `desktop-files`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 
 The `matrix-desktop-test` profile installs the nested Matrix and Colors probe in storage and runs a fresh boot followed by a cold boot on the same disk. `matrix-desktop-pressure-test` installs the spinner under the same nested Matrix and checks focus and scanout under its CPU ceiling. `matrix-database-test` checks both private data roots against the seeded image. `database-recovery-test` injects provider stalls and lost replies in the guest.
 

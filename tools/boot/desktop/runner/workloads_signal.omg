@@ -1,5 +1,5 @@
 // The fixture comes from an independent CXE. Exercise the ordinary paged
-// catalogue on both boots, without adding Signal to the stock profile.
+// catalogue on every boot, without adding Signal to the stock profile.
 use ppm.omg;
 use qmp.omg;
 use session.omg as ses;
@@ -22,12 +22,16 @@ public machine run_signal(
     out_dir: @[u8],
     allowed_panic: @[u8],
     reboot: bool8,
+    phase: @[u8],
     sbuf: @mutable |qmp|::SerialBuf
 ) -> bool8
     blocks?
     terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
 {
+    let upgraded: bool8 = |qmp|::bytes_eq(phase, "upgrade");
+    let reverted: bool8 = |qmp|::bytes_eq(phase, "rollback");
+    let expected_on: bool8 = reboot && !reverted;
     mutable icon: |ppm|::QueryList;
     |ppm|::q_init(@mutable icon);
     let page: bool8 = blocks? |ses|::click(flow, qb, st, 797, 720) && |ppm|::q_add_px(@mutable icon, 619, 720, 255, 102, 119) && |ppm|::q_add_px(
@@ -65,7 +69,8 @@ public machine run_signal(
         png_s,
         out_dir,
         allowed_panic,
-        reboot,
+        expected_on,
+        upgraded,
         0,
         sbuf
     );
@@ -80,7 +85,8 @@ public machine run_signal(
         png_s,
         out_dir,
         allowed_panic,
-        !reboot,
+        !expected_on,
+        upgraded,
         before_edit,
         sbuf
     );
@@ -123,6 +129,7 @@ machine panel(
     out_dir: @[u8],
     allowed_panic: @[u8],
     on: bool8,
+    upgraded: bool8,
     edit_offset: u64,
     sbuf: @mutable |qmp|::SerialBuf
 ) -> bool8
@@ -134,18 +141,28 @@ machine panel(
     |ppm|::q_init(@mutable expected);
     let left: u64 = 320;
     let right: u64 = 704;
-    let pattern: bool8 = match on {
-        true -> |ppm|::q_add_px(@mutable expected, left, 320, 24, 38, 55) && |ppm|::q_add_px(@mutable expected, right, 320, 65, 216, 172),
-        false -> |ppm|::q_add_px(@mutable expected, left, 320, 250, 105, 120) && |ppm|::q_add_px(@mutable expected, right, 320, 24, 38, 55)
+    let background_x: u64 = match on {
+        true -> left,
+        false -> right
+    };
+    let background: bool8 = match upgraded {
+        true -> |ppm|::q_add_px(@mutable expected, background_x, 320, 54, 37, 68),
+        false -> |ppm|::q_add_px(@mutable expected, background_x, 320, 24, 38, 55)
+    };
+    let pattern: bool8 = background && match on {
+        true -> |ppm|::q_add_px(@mutable expected, right, 320, 65, 216, 172),
+        false -> |ppm|::q_add_px(@mutable expected, left, 320, 250, 105, 120)
     };
     let evidence: u8 = match edit_offset == 0 {
         true -> |ses|::SER_NONE,
         false -> |ses|::SER_CONTAINS
     };
     mutable capture: |qmp|::SmallBuf;
-    let screenshot: @[u8] = match on {
-        true -> "signal-on.png",
-        false -> "signal-off.png"
+    let screenshot: @[u8] = match {
+        upgraded && on -> "signal-update-on.png",
+        upgraded -> "signal-update-off.png",
+        on -> "signal-on.png",
+        _ -> "signal-off.png"
     };
     pattern && blocks? |ses|::scan_q(
         flow,
