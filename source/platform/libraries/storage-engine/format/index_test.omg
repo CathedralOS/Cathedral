@@ -1,0 +1,115 @@
+use {omega}/language/core/math/nat.omg;
+use leaf.omg;
+use branch.omg;
+use page.omg;
+
+public trait IndexTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    match ok {
+        false -> {
+            crash Trap;
+        },
+        true -> {}
+    };
+}
+
+// A writer can produce a structurally intact but unordered page. Reseal
+// each malformed example so digest failure cannot mask an ordering bug.
+machine leaf_order()
+    satisfies IndexTests::run
+    crashes? Trap
+{
+    mutable block: [u8; 4096];
+    |page|::put_u64_le(@mutable block, 0, |page|::KIND_LEAF);
+    |page|::put_u64_le(@mutable block, 8, 2);
+    |page|::put_u64_le(@mutable block, 16, 43);
+    // Empty inline values. The shorter key sorts before its extension.
+    block[32] = 1;
+    block[36] = 97;
+    block[37] = 2;
+    block[41] = 97;
+    block[42] = 0;
+    |page|::seal_data_page(@mutable block);
+    check(|leaf|::leaf_validate(@block, 64) in |leaf|::LeafValidateOutcome::Valid);
+    block[36] = 98;
+    |page|::seal_data_page(@mutable block);
+    check(|leaf|::leaf_validate(@block, 64) in |leaf|::LeafValidateOutcome::Err);
+    block[37] = 1;
+    block[41] = 98;
+    |page|::put_u64_le(@mutable block, 16, 42);
+    |page|::seal_data_page(@mutable block);
+    check(|leaf|::leaf_validate(@block, 64) in |leaf|::LeafValidateOutcome::Err);
+    block[41] = 99;
+    check(|leaf|::leaf_validate_checked(@block, 64, true) in |leaf|::LeafValidateOutcome::Valid);
+    |page|::put_u64_le(@mutable block, 16, 40);
+    check(|leaf|::leaf_validate_checked(@block, 64, true) in |leaf|::LeafValidateOutcome::Err);
+}
+
+machine branch_order_and_routing()
+    satisfies IndexTests::run
+    crashes? Trap
+{
+    mutable block: [u8; 4096];
+    |page|::put_u64_le(@mutable block, 0, |page|::KIND_BRANCH);
+    |page|::put_u64_le(@mutable block, 8, 48);
+    |page|::put_u64_le(@mutable block, 16, 2);
+    separators(@mutable block, 0);
+    |page|::seal_data_page(@mutable block);
+    check(|branch|::branch_validate(@block, 64) in |branch|::BranchValidateOutcome::Valid);
+    // Separators are the even bytes 2..96. Exercise every child, both
+    // exact matches and gaps, including the two outermost children.
+    routes(@block, 0);
+    block[3808] = 94;
+    |page|::seal_data_page(@mutable block);
+    check(|branch|::branch_validate(@block, 64) in |branch|::BranchValidateOutcome::Err);
+    block[3808] = 93;
+    |page|::seal_data_page(@mutable block);
+    check(|branch|::branch_validate(@block, 64) in |branch|::BranchValidateOutcome::Err);
+}
+
+machine separators(
+    block: @mutable [u8; 4096],
+    slot: u64
+)
+    requires slot <= 48
+    terminates by slot -> |nat|::Nat::IncreasingTo(48)
+{
+    match slot < 48 {
+        true -> {
+            let start: u64 = 32 + 80 * slot;
+            |page|::put_u64_le(block, start, slot + 3);
+            |page|::put_u64_le(block, start + 8, 1);
+            block[start + 16] = ((slot + 1) * 2) as u8;
+        },
+        false -> {}
+    };
+    transition slot < 48 {
+        true -> separators(block, slot + 1),
+        false -> {}
+    }
+}
+
+machine routes(
+    block: @[u8; 4096],
+    value: u64
+)
+    requires value <= 97
+    crashes? Trap
+    terminates by value -> |nat|::Nat::IncreasingTo(97)
+{
+    let key: [u8; 1] = [value as u8];
+    let route: |branch|::BranchStep = |branch|::branch_descend(block, 48, @key[..]);
+    check(route.slot == value / 2 && route.child_page == value / 2 + 2);
+    transition value < 97 {
+        true -> routes(block, value + 1),
+        false -> {}
+    }
+}

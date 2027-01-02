@@ -569,6 +569,24 @@ public machine leaf_validate_checked(
         }
     }
 
+    // The next entry may be malformed. Read its length only after
+    // proving the header fits, then require a strictly larger key.
+    machine ordered_pair(
+        page: @[u8; 4096],
+        current: u64,
+        key_size: u64,
+        next: u64,
+        used: u64
+    ) -> bool8
+        requires current <= |page|::PAGE_USABLE && used >= ENTRY_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        reaches none
+    {
+        transition next <= used - ENTRY_HEADER_BYTES {
+            true -> |page|::keys_in_order(page, current + ENTRY_HEADER_BYTES, key_size, next + ENTRY_HEADER_BYTES, page[next] as u64),
+            false -> false
+        }
+    }
+
     machine check_leaf_overflow_flag(
         page: @[u8; 4096],
         entry_byte_offset: u64,
@@ -593,8 +611,16 @@ public machine leaf_validate_checked(
         reaches none
         terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        transition flags == ENTRY_FLAG_OVERFLOW {
-            true ->
+        let unordered: bool8 = entry_index + 1 < leaf_entry_count && !ordered_pair(
+            page,
+            entry_byte_offset,
+            key_byte_count,
+            entry_byte_offset + entry_byte_count,
+            used_leaf_byte_count
+        );
+        transition {
+            unordered -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
+            flags == ENTRY_FLAG_OVERFLOW ->
                 check_overflow_descriptor_bounds(
                     page,
                     entry_byte_offset,

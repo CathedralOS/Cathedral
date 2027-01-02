@@ -91,6 +91,13 @@ to a branch to read the next child is allowed. Only the two superblocks
 are reserved outside the tree. The comparison and repacking paths require
 the same accounting before accepting a copy.
 
+When the cursor moves between leaves, it checks the separator it crossed
+against the two adjacent records. The last key on the left must be
+strictly smaller. The first key on the right may equal the separator or
+be larger after a deletion. This detects a misplaced separator even when
+a sequential scan returns all the records in order. The CLI self-test
+exercises equality, a valid gap and misrouting in both directions.
+
 `inspect` reads metadata only. If it succeeds and `open` fails, preserve
 the disk and check the last backup separately. A valid checksum on a
 superblock cannot establish that every page has the correct owner.

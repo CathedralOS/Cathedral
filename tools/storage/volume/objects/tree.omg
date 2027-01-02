@@ -22,6 +22,7 @@ public data Cursor {
     branch_pages: [u64; 4];
     branch_slots: [u64; 4];
     branch_counts: [u64; 4];
+    last_key: |page|::KeyBuf;
     leaf_page: [u8; 4096];
     leaf_count: u64;
     leaf_used: u64;
@@ -398,7 +399,7 @@ machine advance_leaf(
         terminates?
         reaches |authority|::FilesystemContentRead
     {
-        transition next_slot <= key_count {
+        transition next_slot > 0 && next_slot <= key_count && key_count == cur.branch_counts[top] {
             true -> blocks? go_child(file, data_offset, page_count, top, next_slot, cur),
             _ -> false
         }
@@ -412,15 +413,48 @@ machine advance_leaf(
         next_slot: u64,
         cur: @mutable Cursor
     ) -> bool8
-        requires page_count <= |superblock|::MAX_PAGES && top < MAX_DEPTH && next_slot <= |branch|::MAX_BRANCH_KEYS
+        requires page_count <= |superblock|::MAX_PAGES && top < MAX_DEPTH && next_slot > 0 && next_slot <= |branch|::MAX_BRANCH_KEYS
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead
     {
         cur.branch_slots[top] = next_slot;
         let child: u64 = |branch|::branch_child_at(@cur.leaf_page, next_slot);
-        blocks? descend_leftmost(file, data_offset, page_count, child, cur)
+        let separator: |page|::KeyBuf = |branch|::branch_key_at(@cur.leaf_page, next_slot - 1);
+        let opened: bool8 = blocks? descend_leftmost(file, data_offset, page_count, child, cur);
+        opened && separates(@cur.last_key, @separator, @cur.leaf_page)
     }
+}
+
+// Each step between leaves crosses one separator, possibly several
+// levels up. Deleting a key can leave a separator in a gap. Require
+// last(left) < separator <= first(right), without requiring equality.
+machine separates(
+    last: @|page|::KeyBuf,
+    separator: @|page|::KeyBuf,
+    right: @[u8; 4096]
+) -> bool8
+    reaches none
+{
+    let size: u64 = right[|leaf|::LEAF_HEADER_BYTES] as u64;
+    let ordered: bool8 = match size <= |page|::MAX_KEY_BYTES && separator.len <= |page|::MAX_KEY_BYTES && key_gt(separator, last) {
+        true ->
+            !(|page|::compare_page_slice_with_key(right, |leaf|::LEAF_HEADER_BYTES + |leaf|::ENTRY_HEADER_BYTES, size, @separator.bytes[0..separator.len]) in |page|::Ordering::Less),
+        false -> false
+    };
+    ordered
+}
+
+public machine separator_self_test(
+) -> bool8 {
+    let last: |page|::KeyBuf = |page|::key_from_slice("a");
+    let gap: |page|::KeyBuf = |page|::key_from_slice("aa");
+    let first: |page|::KeyBuf = |page|::key_from_slice("b");
+    let beyond: |page|::KeyBuf = |page|::key_from_slice("ba");
+    mutable right: [u8; 4096];
+    let value: |leaf|::ValueDesc = |leaf|::ValueDesc { is_overflow: false, total_len: 0, overflow_page: 0 };
+    |leaf|::leaf_init_single("b", value, "", @mutable right);
+    separates(@last, @gap, @right) && separates(@last, @first, @right) && !separates(@last, @last, @right) && !separates(@last, @beyond, @right)
 }
 
 machine read_overflow_chain(
@@ -711,6 +745,12 @@ public machine cursor_next(
     {
         out_key.len = klen;
         |page|::copy_page_to_slice(@mutable out_key.bytes[..], 0u64, @cur.leaf_page, off + 4u64, klen);
+        match idx + 1 == cnt {
+            true -> {
+                cur.last_key = |page|::KeyBuf { len: klen, bytes: out_key.bytes };
+            },
+            false -> {}
+        };
         let val_off: u64 = off + 4u64 + klen;
         let next_off: u64 = val_off + ilen;
         transition {

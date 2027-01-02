@@ -145,6 +145,22 @@ in `[4064..4096]`.
   4032-byte `database-objects` content chunk occupies exactly one page and
   chunked manifests up to `32 KiB` chain cleanly.
 
+### Lookup and index validation
+
+The [leaf](../../../source/platform/libraries/storage-engine/format/leaf.omg)
+and [branch](../../../source/platform/libraries/storage-engine/format/branch.omg)
+readers require strictly increasing byte keys within each page. They also
+check ordering when a cache has already verified the digest. A shorter
+prefix sorts first. A duplicate or a reversal is corrupt, even if the
+page was sealed successfully. Lookup uses binary search over fixed-size
+branch slots. Equality routes right. A full branch takes at most six
+separator comparisons after validation. Packed leaf entries still use a
+sequential search.
+
+The [offline verifier](../../tools/storage/volume.md#volume-maintenance)
+also checks that separators route records to the correct child across
+pages. A single lookup only visits the selected path.
+
 ### Crash-safe Copy-on-Write transactions (`engine.omg`)
 
 `begin_write` stages a copy of the committed superblock. Every `put` and
@@ -171,17 +187,19 @@ The engine restores the staged allocation snapshot and requires reopening
 because an uncommitted leaf may already have changed. A capacity failure
 can still be retried in the same transaction.
 
-Run the [recovery](../../../source/platform/libraries/storage-engine/format/recovery_test.omg)
+Run the [index](../../../source/platform/libraries/storage-engine/format/index_test.omg),
+[recovery](../../../source/platform/libraries/storage-engine/format/recovery_test.omg)
 and [transaction](../../../source/platform/libraries/storage-engine/transaction_test.omg)
 tests from the repository root.
 
 ```sh
-omega build --tests --psi-work-budget 1000000000 source/platform/libraries/storage-engine/format/build.omg
+omega build --compare-tests --psi-work-budget 1000000000 source/platform/libraries/storage-engine/format/build.omg
 omega build --tests --psi-work-budget 1000000000 source/platform/libraries/storage-engine/build.omg
 omega build --tests --psi-work-budget 200000000 source/platform/contracts/storage/build.omg
 ```
 
-The first suite interrupts a simulated 4 KiB publication after each
+The first suite exercises every child of a 48-separator branch, prefix
+keys and deliberately resealed duplicates and reversals. It interrupts a simulated 4 KiB publication after each
 512-byte sector with the new root at the highest representable page.
 It checks both allocation maps, a full disk, a partial final byte and
 reuse above the old limit. The [growth test](../../tools/boot/harness.md#grow-the-volume-between-boots)

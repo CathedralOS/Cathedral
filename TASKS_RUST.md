@@ -6,6 +6,12 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Check B+tree routing before trusting index pages
+
+- Check strict leaf and branch key order even with a cached digest, use binary search for the first greater separator, and check each separator against both adjacent leaves during offline verification and repacking. A gap left by deletion remains valid.
+- Six format and three transaction cases agreed on Psi and native on bfa4d2df, including all 49 child routes, exact matches, gaps, duplicates and reversals. Compacted and reopened 4,734 records on 32 MiB and 2,442 on 123 MiB. In an isolated copy of the latter image, replaced the first root separator with the empty key and resealed the page. The old cursor accepted it. The new one rejected open and compact, leaving the entire disk unchanged.
+- All 26 host tools, layout, ABI, and both QEMU desktop-signal-clipboard boots passed with the new readers and the rebuilt standalone Signal. The latter checked service access, paste, undo and redo, explicit save and reopen.
+
 ### Replay the exact QEMU smoke image in OsEmu
 
 - Used Rust-hosted Omega bfa4d2df for the harness, UEFI kernel and external Signal project. Signal's CXE was byte-identical to the prior build. Passed all 26 host tool self-tests, layout with 968 package edges and the ABI boundary checks.

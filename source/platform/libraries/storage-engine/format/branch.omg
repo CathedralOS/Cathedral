@@ -290,8 +290,17 @@ public machine branch_validate_checked(
         let slot_byte_offset: u64 = slot_offset(separator_slot_index);
         let child_page_index: u64 = |page|::get_u64_le(page, slot_byte_offset);
         let separator_key_byte_count: u64 = |page|::get_u64_le(page, slot_byte_offset + 8u64);
-        transition child_page_index < 2u64 || child_page_index >= page_count || separator_key_byte_count > |page|::MAX_KEY_BYTES {
-            true -> (BranchValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
+        let unordered: bool8 = slot_byte_offset >= BRANCH_SLOT_BYTES && !|page|::keys_in_order(
+            page,
+            slot_byte_offset - BRANCH_SLOT_BYTES + 16,
+            |page|::get_u64_le(page, slot_byte_offset - BRANCH_SLOT_BYTES + 8),
+            slot_byte_offset + 16,
+            separator_key_byte_count
+        );
+        transition {
+            child_page_index < 2u64 || child_page_index >= page_count || separator_key_byte_count > |page|::MAX_KEY_BYTES ->
+                (BranchValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
+            unordered -> (BranchValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
             _ -> validate_remaining_separator_slots(page, separator_slot_index + 1u64, separator_key_count, page_count)
         }
     }
@@ -305,21 +314,23 @@ public machine branch_descend(
     requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
     reaches none
 {
-    walk_separator_slots(page, 0u64, key_count, key)
+    // Upper bound on the validated separators. A key equal to the
+    // separator belongs to its right child, including the last slot.
+    search(page, 0, key_count, key)
 
-    machine walk_separator_slots(
+    machine search(
         page: @[u8; 4096],
-        separator_slot_index: u64,
-        key_count: u64,
+        first: u64,
+        end: u64,
         key: @[u8]
     ) -> BranchStep
-        requires separator_slot_index <= key_count && key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
+        requires first <= end && end <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by separator_slot_index -> |nat|::Nat::IncreasingTo(key_count)
+        terminates by end -| first
     {
-        transition separator_slot_index < key_count {
-            true -> compare_separator_key(page, separator_slot_index, key_count, key),
-            _ -> descend(page, key_count)
+        transition first == end {
+            true -> descend(page, first),
+            false -> compare_middle(page, first, end, key)
         }
     }
 
@@ -333,24 +344,24 @@ public machine branch_descend(
         BranchStep { slot: slot, child_page: branch_child_at(page, slot) }
     }
 
-    machine compare_separator_key(
+    machine compare_middle(
         page: @[u8; 4096],
-        separator_slot_index: u64,
-        key_count: u64,
+        first: u64,
+        end: u64,
         key: @[u8]
     ) -> BranchStep
-        requires separator_slot_index < key_count && key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
+        requires first < end && end <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by separator_slot_index -> |nat|::Nat::IncreasingTo(key_count)
+        terminates by end -| first
     {
-        let slot_byte_offset: u64 = slot_offset(separator_slot_index);
-        let separator_key_length: u64 = |page|::min_u64(|page|::get_u64_le(page, slot_byte_offset + 8u64), |page|::MAX_KEY_BYTES);
-        // Compare separator key against lookup key:
-        // if sep > key (i.e. key < sep), descend into child at `separator_slot_index`.
-        let key_ordering: |page|::Ordering = |page|::compare_page_slice_with_key(page, slot_byte_offset + 16u64, separator_key_length, key);
-        transition key_ordering {
-            |page|::Ordering::Greater -> descend(page, separator_slot_index),
-            _ -> walk_separator_slots(page, separator_slot_index + 1u64, key_count, key)
+        let middle: u64 = (first + end) / 2;
+        let offset: u64 = slot_offset(middle);
+        let size: u64 = |page|::min_u64(|page|::get_u64_le(page, offset + 8), |page|::MAX_KEY_BYTES);
+        let order: |page|::Ordering = |page|::compare_page_slice_with_key(page, offset + 16, size, key);
+        transition {
+            middle < first || middle >= end -> descend(page, first),
+            order in |page|::Ordering::Greater -> search(page, first, middle, key),
+            _ -> search(page, middle + 1, end, key)
         }
     }
 }
