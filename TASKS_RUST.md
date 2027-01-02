@@ -6,6 +6,20 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Verified offline recovery images
+
+Install and hierarchy upgrades now share generation-specific full-image backups.
+Both new and reused snapshots must match the original length and BLAKE3 digest
+and be singly linked regular files. Failed install publication now checks recovery
+before reporting it. See [backup semantics](wiki/tools/storage/volume.md).
+
+Rust-built Omega e2847167 on Linux passed formatting, volume-cli self-tests,
+desktop-signal, desktop-omega-ui and desktop-storage-capacity. The full store
+was unchanged after two refusal boots. Disposable images reproduced the old
+same-size backup bug and verified rejection after corruption/truncation,
+two distinct retained generations, readback of oversized and truncated
+destinations after recovery, missing destination and link rejection. Power loss and concurrent writes remain untested.
+
 ### External Signal cold boot test
 
 [desktop-signal](wiki/tools/boot/harness.md#verify-an-external-cxe-across-cold-boots)

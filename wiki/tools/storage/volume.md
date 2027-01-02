@@ -80,6 +80,23 @@ for replacement rules. `REALM_PROGRAM` lists candidates. `STOCK_SELECTED`
 identifies the template digest to pass on the next successful update.
 Use it only after a verified install. Diagnostics list private overrides.
 
+Run the installer offline with exclusive access to the image and a trusted
+directory. [Backup and recovery](../../../tools/storage/installer/backup.omg)
+use the BLAKE3 digest of the entire input file, including bytes outside the
+volume. The siblings are `IMAGE.before-compact-<digest>.raw` for install,
+`IMAGE.before-hierarchy-<digest>.raw` for hierarchy changes and
+`IMAGE.before-realm-programs-<digest>.raw` for named program upgrades.
+Keep enough room for a full image per generation. Old fixed-name copies
+are left alone. A new or reused backup must be a singly linked regular
+file with the expected length and digest. A mismatch stops the operation
+before editing the image.
+
+If publication or cold verification fails during install, the installer
+attempts to restore the original file and checks the resulting length and
+digest. Even a successful restoration returns failure for the install.
+If recovery cannot be verified, retain the backup and check the image
+before launching the guest. Keep the matching stock receipt with the disk.
+
 For the store-backed Notes test, run
 `volume-cli verify-stored-notes <seed-image> <guest-image> <offset> <bytes>`.
 The seed is a separate copy taken after installing the two programs and before

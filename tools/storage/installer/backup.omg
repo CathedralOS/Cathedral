@@ -1,0 +1,315 @@
+// One recovery image per distinct input. Neither a fixed filename nor
+// an equal length establishes which generation a backup contains.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use io.omg;
+
+public data Purpose [copy] {
+    case Install;
+    case Hierarchy;
+    case Programs;
+}
+
+public machine preserve(
+    source: |fs|::File,
+    length: u64,
+    image: @[u8],
+    purpose: Purpose,
+    path: @mutable |io|::PathBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let hash: |io|::HashOutcome = blocks? |io|::hash_file_blake3(source, length);
+    let saved: bool8 = match hash {
+        |io|::HashOutcome::Ok { digest, total_len } ->
+            total_len == length && backup_path(image, purpose, @digest, path) && path.len <= |io|::PATH_CAP && blocks? create_or_verify_backup(
+                source,
+                length,
+                @digest,
+                @path.bytes[0..path.len]
+            ),
+        _ -> false
+    };
+    saved
+}
+
+machine backup_path(
+    image: @[u8],
+    purpose: Purpose,
+    digest: @[u8; 32],
+    path: @mutable |io|::PathBuf
+) -> bool8
+    reaches none
+{
+    let suffix: @[u8] = match purpose {
+        Purpose::Install -> ".before-compact-",
+        Purpose::Hierarchy -> ".before-hierarchy-",
+        Purpose::Programs -> ".before-realm-programs-"
+    };
+    mutable hex: [u8; 64];
+    |io|::encode_hex_32(digest, @mutable hex);
+    path.len = 0;
+    |io|::append_path(path, image) && |io|::append_path(path, suffix) && |io|::append_path(path, @hex[..]) && |io|::append_path(path, ".raw")
+}
+
+// Create a content-named backup if absent, or verify an existing backup matches
+// exact size and BLAKE3 digest.
+machine create_or_verify_backup(
+    src: |fs|::File,
+    orig_len: u64,
+    orig_hash: @[u8; 32],
+    backup_path: @[u8]
+) -> bool8
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let created: |fs|::OpenResult = blocks? |io|::create_new_rw(backup_path);
+    let result_ok: bool8 = match created {
+        |fs|::OpenResult::Ok { file } -> blocks? write_new(src, orig_len, file, orig_hash, backup_path),
+        |fs|::OpenResult::Error { kind } ->
+            match kind {
+                |fs|::ErrorKind::AlreadyExists -> blocks? verify_existing(orig_len, orig_hash, backup_path),
+                _ -> false
+            }
+    };
+    result_ok
+
+    machine write_new(
+        src: |fs|::File,
+        orig_len: u64,
+        destination: |fs|::File,
+        orig_hash: @[u8; 32],
+        backup_path: @[u8]
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let copied: bool8 = blocks? |io|::copy_file_range(src, 0u64, destination, 0u64, orig_len);
+        let sync_result: |fs|::UnitResult = blocks? |fs|::Filesystem::sync_data(destination);
+        let synced: bool8 = match sync_result {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        };
+        let closed: bool8 = succeeded(blocks? |fs|::Filesystem::close(destination));
+        let verified: bool8 = copied && synced && closed && blocks? verify_existing(orig_len, orig_hash, backup_path);
+        transition verified {
+            true -> (true),
+            _ -> blocks? cleanup(backup_path)
+        }
+    }
+
+    machine cleanup(
+        backup_path: @[u8]
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemNamespaceMutation
+    {
+        _ = blocks? |io|::remove_path(backup_path);
+        false
+    }
+
+    machine verify_existing(
+        orig_len: u64,
+        orig_hash: @[u8; 32],
+        backup_path: @[u8]
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let opened: |fs|::OpenResult = blocks? open_backup(backup_path, orig_len);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? check_contents(file, orig_len, orig_hash),
+            _ -> (false)
+        }
+    }
+
+    machine check_contents(
+        backup: |fs|::File,
+        orig_len: u64,
+        orig_hash: @[u8; 32]
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemMetadataQuery
+    {
+        let size: |io|::FileLenOutcome = blocks? |io|::file_len(backup);
+        let verified: bool8 = match size {
+            |io|::FileLenOutcome::Ok { len } -> len == orig_len && matches(orig_len, orig_hash, blocks? |io|::hash_file_blake3(backup, len)),
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(backup);
+        verified
+    }
+}
+
+machine succeeded(
+    result_code: |fs|::UnitResult
+) -> bool8
+    reaches none
+{
+    transition result_code {
+        |fs|::UnitResult::Ok -> true,
+        _ -> false
+    }
+}
+
+// Offline operation in a trusted directory. Reject aliases of the live image.
+machine open_backup(
+    path: @[u8],
+    length: u64
+) -> |fs|::OpenResult
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let valid_path: bool8 = |bytes|::no_nul(path);
+    transition valid_path {
+        true -> blocks? check_file(path, length),
+        _ -> |fs|::OpenResult::Error { kind: |fs|::ErrorKind::InvalidInput }
+    }
+
+    machine check_file(
+        path: @[u8],
+        length: u64
+    ) -> |fs|::OpenResult
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let valid: bool8 = match blocks? |fs|::Filesystem::symlink_metadata(path as + |paths|::Path) {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta) && meta.nlink == 1 && meta.length >= 0i64 && meta.length as u64 == length,
+            _ -> false
+        };
+        transition valid {
+            true -> blocks? |io|::open_ro(path),
+            _ -> |fs|::OpenResult::Error { kind: |fs|::ErrorKind::InvalidInput }
+        }
+    }
+}
+
+// Revalidate the input generation before resizing the live image. Only
+// report recovery after the complete synchronized image hashes correctly.
+public machine restore_install(
+    image: @[u8],
+    path: @[u8],
+    length: u64
+) -> bool8
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let opened: |fs|::OpenResult = blocks? open_backup(path, length);
+    transition opened {
+        |fs|::OpenResult::Ok { file } -> blocks? restore_from(file, image, path, length),
+        _ -> false
+    }
+
+    machine restore_from(
+        source: |fs|::File,
+        image: @[u8],
+        path: @[u8],
+        length: u64
+    ) -> bool8
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable expected: |io|::PathBuf;
+        let restored: bool8 = match blocks? |io|::hash_file_blake3(source, length) {
+            |io|::HashOutcome::Ok { digest, total_len } ->
+                total_len == length && backup_path(image, Purpose::Install, @digest, @mutable expected) && expected.len <= |io|::PATH_CAP && |io|::bytes_eq(
+                    path,
+                    @expected.bytes[0..expected.len]
+                ) && length <= 0x3fffffffffffffffu64 && blocks? restore_image(source, image, length, @digest),
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(source);
+        restored
+    }
+
+    machine restore_image(
+        source: |fs|::File,
+        image: @[u8],
+        length: u64,
+        digest: @[u8; 32]
+    ) -> bool8
+        requires length <= 0x3fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let opened: |fs|::OpenResult = blocks? |io|::open_rw(image);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? replace_contents(source, file, length, digest),
+            _ -> false
+        }
+    }
+
+    machine replace_contents(
+        source: |fs|::File,
+        image: |fs|::File,
+        length: u64,
+        digest: @[u8; 32]
+    ) -> bool8
+        requires length <= 0x3fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let written: bool8 = succeeded(blocks? |fs|::Filesystem::set_len(image, length as i64)) && blocks? |io|::copy_file_range(source, 0, image, 0, length)
+            && succeeded(blocks? |fs|::Filesystem::sync_data(image));
+        let verified: bool8 = match blocks? |io|::file_len(image) {
+            |io|::FileLenOutcome::Ok { len } -> written && len == length && matches(length, digest, blocks? |io|::hash_file_blake3(image, len)),
+            _ -> false
+        };
+        succeeded(blocks? |fs|::Filesystem::close(image)) && verified
+    }
+}
+
+machine matches(
+    length: u64,
+    expected: @[u8; 32],
+    actual: |io|::HashOutcome
+) -> bool8
+    reaches none
+{
+    let ok: bool8 = match actual {
+        |io|::HashOutcome::Ok { digest, total_len } -> total_len == length && |io|::bytes_eq(@digest[..], @expected[..]),
+        _ -> false
+    };
+    ok
+}
+
+public machine self_test(
+) -> bool8
+    reaches none
+    terminates?
+{
+    mutable original: [u8; 32];
+    mutable changed: [u8; 32];
+    changed[31] = 1;
+    mutable path: |io|::PathBuf;
+    let names: bool8 = backup_path("disk", Purpose::Hierarchy, @original, @mutable path) && path.len <= |io|::PATH_CAP && |io|::bytes_eq(
+        @path.bytes[0..path.len],
+        "disk.before-hierarchy-0000000000000000000000000000000000000000000000000000000000000000.raw"
+    ) && backup_path("disk", Purpose::Programs, @changed, @mutable path) && path.len <= |io|::PATH_CAP && |io|::bytes_eq(
+        @path.bytes[0..path.len],
+        "disk.before-realm-programs-0000000000000000000000000000000000000000000000000000000000000001.raw"
+    );
+    let correct: |io|::HashOutcome = |io|::HashOutcome::Ok { digest: original, total_len: 4096 };
+    let stale: |io|::HashOutcome = |io|::HashOutcome::Ok { digest: changed, total_len: 4096 };
+    names && matches(4096, @original, correct) && !matches(4096, @original, stale) && !matches(8192, @original, correct) && !matches(
+        4096,
+        @original,
+        |io|::HashOutcome::Err
+    )
+}

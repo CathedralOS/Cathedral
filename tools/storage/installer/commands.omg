@@ -13,6 +13,7 @@ use disk/volume.omg as hvol;
 use disk/engine.omg as heng;
 use installer/store.omg as hst;
 use installer/compact.omg;
+use installer/backup.omg;
 use installer/hierarchy.omg;
 use installer/refresh.omg;
 use installer/realms.omg;
@@ -299,42 +300,15 @@ public machine cmd_install(
     {
         let ready: bool8 = hdr.ready && hdr.length > 0u64 && offset <= orig_len && bytes <= orig_len - offset;
         transition ready {
-            true -> blocks? hash_bak(f, orig_len, hdr, args, base, image_path, offset, bytes, count, end, desktop),
+            true -> blocks? prepare_install(f, orig_len, hdr, args, base, image_path, offset, bytes, count, end, desktop),
             _ -> blocks? close_fail(f, "install: incomplete volume")
         }
     }
 
-    machine hash_bak(
+    machine prepare_install(
         f: |fs|::File,
         orig_len: u64,
         hdr: @|vol_hdr|::Header,
-        args: @|argv|::ArgList,
-        base: u64,
-        image_path: @[u8],
-        offset: u64,
-        bytes: u64,
-        count: u64,
-        end: u64,
-        desktop: bool8
-    ) -> bool8
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
-    {
-        let h: |io|::HashOutcome = blocks? |io|::hash_file_blake3(f, orig_len);
-        transition h {
-            |io|::HashOutcome::Ok { digest, total_len } ->
-                blocks? mk_paths(f, orig_len, hdr, @digest, args, base, image_path, offset, bytes, count, end, desktop),
-            _ -> blocks? close_fail(f, "install: failed hashing image")
-        }
-    }
-
-    machine mk_paths(
-        f: |fs|::File,
-        orig_len: u64,
-        hdr: @|vol_hdr|::Header,
-        digest: @[u8; 32],
         args: @|argv|::ArgList,
         base: u64,
         image_path: @[u8],
@@ -353,13 +327,11 @@ public machine cmd_install(
         mutable scr: |io|::PathBuf;
         mutable stg: |io|::PathBuf;
         mutable gc_p: |io|::PathBuf;
-        let ok1: bool8 = |compact|::make_compact_backup_path(image_path, digest, @mutable bak);
         let ok2: bool8 = |io|::make_sibling_path(image_path, ".scratch.tmp", @mutable scr);
         let ok3: bool8 = |io|::make_sibling_path(image_path, ".stage.tmp", @mutable stg);
         let ok4: bool8 = |io|::make_sibling_path(image_path, ".gc.tmp", @mutable gc_p);
-        let bak_ok: bool8 = match ok1 && ok2 && ok3 && ok4 && bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP
-                && gc_p.len <= |io|::PATH_CAP {
-            true -> blocks? |compact|::create_or_verify_backup(f, orig_len, digest, @bak.bytes[0..bak.len]),
+        let bak_ok: bool8 = match ok2 && ok3 && ok4 && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP {
+            true -> blocks? |backup|::preserve(f, orig_len, image_path, |backup|::Purpose::Install, @mutable bak),
             false -> false
         };
         _ = blocks? |fs|::Filesystem::close(f);
@@ -847,37 +819,20 @@ public machine cmd_upgrade_hierarchy(
     {
         mutable bak: |io|::PathBuf;
         mutable gc_p: |io|::PathBuf;
-        let has_adds: bool8 = add_start < args.count;
-        let ok1: bool8 = match has_adds {
-            true -> |io|::make_sibling_path(image_path, ".before-realm-programs.raw", @mutable bak),
-            false -> |io|::make_sibling_path(image_path, ".before-hierarchy.raw", @mutable bak)
+        let purpose: |backup|::Purpose = match add_start < args.count {
+            true -> |backup|::Purpose::Programs,
+            false -> |backup|::Purpose::Hierarchy
         };
-        let ok2: bool8 = |io|::make_sibling_path(image_path, ".gc.tmp", @mutable gc_p);
-        transition ok1 && ok2 && bak.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP {
-            true -> blocks? do_bak_and_edit(f, orig_len, @bak, @gc_p, args, add_start, offset, bytes),
-            _ -> fail("upgrade-hierarchy: path too long")
-        }
-    }
-
-    machine do_bak_and_edit(
-        f: |fs|::File,
-        orig_len: u64,
-        bak: @|io|::PathBuf,
-        gc_p: @|io|::PathBuf,
-        args: @|argv|::ArgList,
-        add_start: u64,
-        offset: u64,
-        bytes: u64
-    ) -> bool8
-        requires args.count <= |argv|::MAX_ARGS && add_start <= args.count && bak.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
-    {
-        let bak_ok: bool8 = blocks? |compact|::create_length_backup(f, orig_len, @bak.bytes[0..bak.len]);
-        transition bak_ok {
-            true -> blocks? open_v(f, bak, gc_p, args, add_start, offset, bytes),
-            _ -> fail("upgrade-hierarchy: backup failed")
+        let saved: bool8 = |io|::make_sibling_path(image_path, ".gc.tmp", @mutable gc_p) && blocks? |backup|::preserve(
+            f,
+            orig_len,
+            image_path,
+            purpose,
+            @mutable bak
+        );
+        transition saved && bak.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP {
+            true -> blocks? open_v(f, @bak, @gc_p, args, add_start, offset, bytes),
+            _ -> fail("upgrade-hierarchy: backup failed or existing backup differs")
         }
     }
 
